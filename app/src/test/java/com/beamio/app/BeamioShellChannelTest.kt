@@ -55,7 +55,7 @@ class BeamioShellChannelTest {
             "clearOfflineChatAlerts", "notifyBackgroundChat", "debugLog", "chatModuleAvailable", "chatModuleIsRunning",
         )
         assertEquals(kept, annotated)
-        assertEquals(30, BeamioShellChannel.ACTIONS.size) // +queryIncomingCallOutcome, +notifyVoiceMicReady, -scanRecoveryQr;
+        assertEquals(32, BeamioShellChannel.ACTIONS.size) // +V4 SDK Prepare/Forget on trusted BeamioShell.
         // +nativeIdentityCheck, +uiLockState (qa.8 public entries), +incomingCallUnlockShown (A3),
         // +dismissIncomingSystemCall (v46 §52), +nativeRecoverySubmit, +nativeRecoveryCancel, +shellCapabilities (192, r3sc R4/R5), +accountCreateRegister, +secureScreen (193, r3si item 63)
         for (name in BeamioShellChannel.ACTIONS.keys + listOf("chatModuleCommand", "chatModuleSignResponse")) {
@@ -67,7 +67,7 @@ class BeamioShellChannelTest {
         // Legacy-bridge invariant, amended 2026-11-23 (minimum exposure): the legacy bridge re-exposes every ACTION
         // except the new identity / unlock commands below, which never go out over the sensitive legacy bridge.
         // 192 (r3sc R4): the recovery actions and the capability query never go out over the legacy bridge either.
-        val legacyExcluded = setOf("nativeIdentityCheck", "uiLockState", "incomingCallUnlockShown", "nativeRecoverySubmit", "nativeRecoveryCancel", "shellCapabilities", "accountCreateRegister", "secureScreen")
+        val legacyExcluded = setOf("nativeIdentityCheck", "uiLockState", "incomingCallUnlockShown", "nativeRecoverySubmit", "nativeRecoveryCancel", "shellCapabilities", "accountCreateRegister", "secureScreen", "voiceEphemeralPrepare", "voiceEphemeralForget")
         assertTrue(BeamioShellChannel.ACTIONS.keys.containsAll(legacyExcluded))
         assertEquals(BeamioShellChannel.ACTIONS.keys - legacyExcluded + setOf("chatModuleCommand", "chatModuleSignResponse"), reexposed)
         // The excluded commands have no entry at all on the legacy subclass (nor on the base bridge, checked above).
@@ -89,7 +89,7 @@ class BeamioShellChannelTest {
         for (name in BeamioShellChannel.ACTIONS.keys - BeamioShellChannel.OFF_MAIN) assertTrue("dispatch $name", body.contains("\"$name\" ->"))
         // r3sc R4: the recovery actions are answered off the main thread by offMainCall only, never by handleShellCall.
         for (name in BeamioShellChannel.OFF_MAIN) assertFalse("main dispatch $name", body.contains("\"$name\" ->"))
-        val offMain = src.substring(src.indexOf("BeamioShellChannel.offMainCall = { call ->")).take(400)
+        val offMain = src.substring(src.indexOf("BeamioShellChannel.offMainCall = { call ->")).take(600)
         assertTrue(offMain.contains("ShellAccountCreateAction.REGISTER -> answerAccountRegister(call)"))
         assertTrue(offMain.contains("ShellAccountCreateAction.SECURE_SCREEN -> answerSecureScreen(call)"))
         assertTrue(offMain.contains("else -> answerRecoveryAction(call)"))

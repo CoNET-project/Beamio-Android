@@ -2188,6 +2188,27 @@ class MainActivity : ComponentActivity() {
         WalletCredentialGate.Channel.WEB_MESSAGE, isMainFrame = true, sourceOrigin = ChatOriginGate.TRUSTED, requireCapability = false,
     ) == WalletCredentialGate.Verdict.TRUSTED
 
+    /** V4 page bridge: only public channel material returns; the SDK retains every private key. */
+    private fun answerVoiceEphemeral(call: BeamioShellChannel.Decision.Call): JSONObject {
+        val ack = BeamioShellChannel.ack(call.action, call.reqId)
+        if (!shellTrusted()) return ack.put("ok", false).put("error", "not_ready")
+        val args = call.args
+        val allowed = if (call.action == "voiceEphemeralPrepare") setOf("role", "sid", "needPgp") else setOf("sid")
+        if (args.keys().asSequence().any { it !in allowed }) return ack.put("ok", false).put("error", "bad_request")
+        val sid = args.opt("sid") as? String ?: return ack.put("ok", false).put("error", "bad_request")
+        val result = if (call.action == "voiceEphemeralPrepare") {
+            val role = args.opt("role") as? String ?: return ack.put("ok", false).put("error", "bad_request")
+            val needPgp = args.opt("needPgp") as? Boolean ?: return ack.put("ok", false).put("error", "bad_request")
+            VoiceV4Keys.shared.prepare(role, sid, needPgp)
+        } else VoiceV4Keys.shared.forget(sid)
+        if (result.optBoolean("ok")) {
+            ack.put("ok", true).put("result", result)
+        } else {
+            ack.put("ok", false).put("error", result.optString("error", "not_ready"))
+        }
+        return ack
+    }
+
     /**
      * `accountCreateRegister` on window.BeamioShell (r3si item 63 (3) step 2). The SDK's answer for this reqId comes back only in the
      * BeamioShell reply (it carries the recovery code); every other SDK payload on the same delivery goes to the page as usual. The log holds
@@ -3921,6 +3942,7 @@ class MainActivity : ComponentActivity() {
             BeamioShellChannel.gateFor = { action -> ShellNoKeyGate.answer(action) }
             BeamioShellChannel.offMainCall = { call ->
                 when (call.action) {
+                    "voiceEphemeralPrepare", "voiceEphemeralForget" -> answerVoiceEphemeral(call)
                     ShellAccountCreateAction.REGISTER -> answerAccountRegister(call)
                     ShellAccountCreateAction.SECURE_SCREEN -> answerSecureScreen(call)
                     else -> answerRecoveryAction(call)

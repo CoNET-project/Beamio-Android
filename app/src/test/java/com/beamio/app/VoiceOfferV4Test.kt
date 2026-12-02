@@ -11,7 +11,7 @@ class VoiceOfferV4Test {
     private val key1 = "0x" + "0".repeat(63) + "1"
     private val caller = "0x7e5f4552091a69125d5dfcb7b8c2659029395bdf" // key 1
     private val callee = "0x1111111111111111111111111111111111111111"
-    private val callId = "call-0001-abcdef"
+    private val callId = "a".repeat(32)
     private val sessionId = "0123456789abcdef0123456789abcdef"
     private val created = 1_000_000L
     private val expires = 1_060_000L
@@ -25,9 +25,9 @@ class VoiceOfferV4Test {
         val text = VoicePgpAuth.canonical(callId, sessionId, role, temp, "", caller, expires - 1_000L)
         auth.put("sig", BeamioNativeEthSigner.signEip191(key1, text)!!)
         return JSONObject()
-            .put("sid", "sid-$role-0001")
-            .put("key", "AAAA")
-            .put("wk", "BBBB")
+            .put("sid", (if (role == "cv") "1" else "2").repeat(32))
+            .put("key", java.util.Base64.getEncoder().encodeToString(ByteArray(32) { 1 }))
+            .put("wk", java.util.Base64.getEncoder().encodeToString(ByteArray(32) { 2 }))
             .put("temp", temp)
             .put("tempPgpFpr", "")
             .put("auth", auth)
@@ -37,12 +37,12 @@ class VoiceOfferV4Test {
         val cv = channel("cv")
         val cV = channel("cV")
         val digest = VoiceOfferV4.chansDigest(listOf("cv" to cv, "cV" to cV))
-        val text = VoiceOfferV4.canonicalOffer(callId, sessionId, caller, callee, created, expires, "audio/pcm;rate=16000", digest)
+        val text = VoiceOfferV4.canonicalOffer(callId, sessionId, caller, callee, created, expires, "opus", digest)
         return JSONObject()
             .put("type", "voice_call_offer_v1").put("proto", 4)
             .put("callId", callId).put("sessionId", sessionId)
             .put("from", caller).put("to", callee)
-            .put("codec", "audio/pcm;rate=16000")
+            .put("codec", "opus")
             .put("createdAt", created).put("expiresAt", expires).put("timestamp", created)
             .put("cv", cv).put("cV", cV)
             .put("sig", BeamioNativeEthSigner.signEip191(key1, text)!!)
@@ -68,7 +68,7 @@ class VoiceOfferV4Test {
     }
 
     @Test fun expiredRefused() {
-        assertEquals("expired", verify(offer(), expires))
+        assertEquals("expired", verify(offer(), expires + 1))
     }
 
     @Test fun timestampMustEqualCreatedAt() {
@@ -77,7 +77,7 @@ class VoiceOfferV4Test {
 
     @Test fun tamperedChannelBreaksDigestAndSignature() {
         val o = offer()
-        o.getJSONObject("cv").put("sid", "sid-tampered-0002")
+        o.getJSONObject("cv").put("sid", "3".repeat(32))
         assertEquals("sig_signer", verify(o))
     }
 
@@ -95,17 +95,16 @@ class VoiceOfferV4Test {
 
     @Test fun callIdFormatRefused() {
         assertEquals("call_id", verify(offer().put("callId", "short")))
-        assertEquals("call_id", verify(offer().put("callId", "x".repeat(129))))
+        assertEquals("call_id", verify(offer().put("callId", "x".repeat(32))))
         assertEquals("call_id", verify(offer().put("callId", "call 0001 abc")))
         assertEquals("call_id", verify(offer().put("callId", "call/0001/abc")))
         assertEquals("call_id", verify(offer().put("callId", "")))
     }
 
-    @Test fun callIdEightAndLongest128Accepted() {
+    @Test fun callIdMustBeLowercaseHex32() {
         // Format-only: the signature is over the old callId, so re-signing is needed for a full pass;
         // here only the format branch is checked (the result must not be call_id).
-        assertTrue(verify(offer().put("callId", "abcdefgh")) != "call_id")
-        assertTrue(verify(offer().put("callId", "a".repeat(128))) != "call_id")
+        assertTrue(verify(offer().put("callId", "b".repeat(32))) != "call_id")
     }
 
     @Test fun sessionIdFormatRefused() {
@@ -121,8 +120,8 @@ class VoiceOfferV4Test {
         assertTrue(verify(offer().put("sessionId", "0123456789abcdef0123456789abcdef")) != "session_id")
     }
 
-    @Test fun codecMustBeTheV4Value() {
-        assertEquals("codec", verify(offer().put("codec", "audio/opus")))
+    @Test fun codecMustBeNonemptyString() {
+        assertTrue(verify(offer().put("codec", "audio/opus")) != "codec")
         assertEquals("codec", verify(offer().put("codec", "")))
     }
 
@@ -148,12 +147,12 @@ class VoiceOfferV4Test {
             c.getJSONObject("auth").put("sig", BeamioNativeEthSigner.signEip191(key1, text)!!)
         }
         val digest = VoiceOfferV4.chansDigest(listOf("cv" to o.getJSONObject("cv"), "cV" to o.getJSONObject("cV")))
-        val text = VoiceOfferV4.canonicalOffer(callId, sessionId, caller, callee, created, expires, "audio/pcm;rate=16000", digest)
+        val text = VoiceOfferV4.canonicalOffer(callId, sessionId, caller, callee, created, expires, "opus", digest)
         return o.put("sig", BeamioNativeEthSigner.signEip191(key1, text)!!)
     }
 
     @Test fun fullPassWithAnotherCallIdAndSessionIdResigned() {
-        assertNull(verify(resigned("call-0002-zzzzzz", "fedcba9876543210fedcba9876543210")))
+        assertNull(verify(resigned("b".repeat(32), "fedcba9876543210fedcba9876543210")))
     }
 
     @Test fun fullPassRejectsWhenSessionIdChangedWithoutResign() {

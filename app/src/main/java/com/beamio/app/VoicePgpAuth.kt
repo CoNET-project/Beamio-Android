@@ -52,7 +52,7 @@ object VoicePgpAuth {
         armorFingerprint: (String) -> String?,
         recover: (String, String) -> String?,
     ): Boolean {
-        if (!authShapeOk(auth) || !fprFormatOk(topTempPgpFpr)) return false
+        if (!authShapeOk(auth) || !fprFormatOk(topTempPgpFpr) || !VoiceV4Wire.address.matches(temp)) return false
         if (topTempPgpFpr.isEmpty() && tempPgpArmor.isNotEmpty()) return false
         if (topTempPgpFpr.isNotEmpty()) {
             val fp = armorFingerprint(tempPgpArmor) ?: return false
@@ -60,10 +60,10 @@ object VoicePgpAuth {
         } else {
             if (tempPgpArmor.isNotEmpty()) return false
         }
-        val from = auth.optString("from")
-        val sig = auth.optString("sig")
-        val validUntil = auth.optLong("validUntil", -1L)
-        if (from.isBlank() || sig.isBlank() || validUntil <= 0L) return false
+        val from = VoiceV4Wire.string(auth, "from") ?: return false
+        val sig = VoiceV4Wire.string(auth, "sig") ?: return false
+        val validUntil = VoiceV4Wire.uint(auth, "validUntil") ?: return false
+        if (!VoiceV4Wire.address.matches(from) || !VoiceV4Wire.signature.matches(sig)) return false
         if (!(nowMs <= validUntil && validUntil <= offerExpiresAt)) return false
         val text = canonical(callId, sessionId, channel, temp, topTempPgpFpr, from, validUntil)
         val signer = recover(text, sig) ?: return false

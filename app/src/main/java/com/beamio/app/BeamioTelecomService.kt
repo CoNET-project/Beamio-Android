@@ -1681,6 +1681,7 @@ class BeamioTelecomService : ConnectionService() {
             disconnectIncomingFor(ids, DisconnectCause.LOCAL)
             incomingPairs.remove(c)
             BeamioNativeVoiceSignaling.forgetOffer(c, s)
+            VoiceV4Keys.shared.forgetAll()
             Log.i(TAG, "dismissIncomingLocal ids=${ids.size} (local only, no uplink)")
             return true
         }
@@ -2441,6 +2442,7 @@ class BeamioTelecomService : ConnectionService() {
                     cancelIncomingNotifications(context, callId, sessionId)
                     // Stop native temporary voice channel; still notify PWA for dialer UI.
                     BeamioNativeVoiceChannel.stop()
+                    VoiceV4Keys.shared.forgetAll()
                     releaseChromeOwner(callId, sessionId)
                     BeamioNativeVoiceSignaling.clearActiveCall()
                     BeamioNativeVoiceSignaling.forgetOffer(callId, sessionId)
