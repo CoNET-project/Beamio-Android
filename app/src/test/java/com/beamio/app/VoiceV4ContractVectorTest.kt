@@ -3,8 +3,9 @@ package com.beamio.app
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
+import network.conet.chat.VoiceV4Wire as SdkVoiceV4Wire
 
-/** Executes the frozen, cross-language wire mutations against the host verifier. */
+/** Executes the frozen, cross-language wire mutations through the SDK authority. */
 class VoiceV4ContractVectorTest {
     private val wire by lazy {
         val bytes = checkNotNull(javaClass.classLoader?.getResourceAsStream("voice-v4/vectors/wire/offer-accept.json"))
@@ -15,14 +16,12 @@ class VoiceV4ContractVectorTest {
     private val caller get() = offer.getString("from")
     private val callee get() = offer.getString("to")
     private val now = 1796256002000L
-    private val recover: (String, String) -> String? = BeamioNativeEthSigner::recoverAddress
-    private val fpr: (String) -> String? = VoicePgpArmorFingerprint::of
 
     @Test fun frozenOfferAndAcceptVerify() {
-        assertNull(VoiceOfferV4.verify(offer, callee, now, recover, fpr))
+        assertNull(VoiceV4Admission.offerError(offer, callee, now))
         val pay = accept.getJSONObject("cv_pay")
-        assertEquals(callee, recover(VoiceAcceptV4.payCanonical(pay.getString("temp"), pay.getLong("notAfter"), pay.getLong("maxBytes"), pay.getLong("maxSeconds")), pay.getString("sig"))?.lowercase())
-        assertNull(VoiceAcceptV4.verify(accept, offer, caller, now, recover, fpr))
+        assertEquals(callee, SdkVoiceV4Wire.recover(SdkVoiceV4Wire.payCanonical(pay), pay.getString("sig")))
+        assertNull(VoiceV4Admission.acceptError(offer, accept, caller, now))
     }
 
     @Test fun offerMutationsFailClosed() {
@@ -35,9 +34,9 @@ class VoiceV4ContractVectorTest {
         )
         mutations.forEachIndexed { index, mutate ->
             val candidate = offer.also(mutate)
-            assertNotNull("offer mutation $index", VoiceOfferV4.verify(candidate, callee, now, recover, fpr))
+            assertNotNull("offer mutation $index", VoiceV4Admission.offerError(candidate, callee, now))
         }
-        assertNotNull(VoiceOfferV4.verify(offer, callee, offer.getLong("createdAt") - 300001, recover, fpr))
+        assertNotNull(VoiceV4Admission.offerError(offer, callee, offer.getLong("createdAt") - 300001))
     }
 
     @Test fun acceptPayMutationsFailClosed() {
@@ -50,9 +49,9 @@ class VoiceV4ContractVectorTest {
         )
         mutations.forEachIndexed { index, mutate ->
             val candidate = accept.also(mutate)
-            assertNotNull("accept mutation $index", VoiceAcceptV4.verify(candidate, offer, caller, now, recover, fpr))
+            assertNotNull("accept mutation $index", VoiceV4Admission.acceptError(offer, candidate, caller, now))
         }
         val otherOffer = offer.put("sig", "0x" + "0".repeat(130))
-        assertNotNull(VoiceAcceptV4.verify(accept, otherOffer, caller, now, recover, fpr))
+        assertNotNull(VoiceV4Admission.acceptError(otherOffer, accept, caller, now))
     }
 }

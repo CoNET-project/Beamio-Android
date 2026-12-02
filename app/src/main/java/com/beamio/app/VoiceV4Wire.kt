@@ -36,7 +36,7 @@ internal object VoiceV4Wire {
         if (!base64(string(c, "key") ?: return false) || !base64(string(c, "wk") ?: return false)) return false
         if (!address.matches(string(c, "temp") ?: return false)) return false
         val fpr = string(c, "tempPgpFpr") ?: return false
-        if (!VoicePgpAuth.fprFormatOk(fpr)) return false
+        if (fpr.isNotEmpty() && !Regex("^[0-9a-f]{40}$").matches(fpr)) return false
         if (c.has("tempPgpArmor") && string(c, "tempPgpArmor") == null) return false
         return c.optJSONObject("auth") != null
     }

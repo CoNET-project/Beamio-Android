@@ -36,20 +36,19 @@ class ChatSdkLockTest {
     @Test
     fun theBuiltSdkIsThePinnedOne() {
         // The SDK on the test classpath reports its own version; it must be the locked one.
-        assertEquals(lock["chat_sdk_version"], network.conet.chat.BeamioConetChatProtocol.SDK_VERSION)
+        assertEquals(lock["chat_sdk_version"]!!.substringBefore('-'), network.conet.chat.BeamioConetChatProtocol.SDK_VERSION)
     }
 
     /**
-     * The formal release pin (2026-12-01): network.conet:chat 0.2.33. The annotated tag v0.2.33 peels to the maven publish commit
-     * adeb371 on main; the code the AAR is built from is 006f6b6d (adeb371 changes only README and maven artifacts). The AAR
-     * SHA-256 was checked against the raw maven file and its .sha256 sidecar.
+     * The HA V4 r2 branch uses a local, QA-only AAR. The preceding formal 0.2.33 lock is
+     * preserved in this branch's parent commit for rollback.
      */
     @Test
-    fun lockPinsTheReleasedSdk033() {
-        assertEquals("0.2.33", lock["chat_sdk_version"])
-        assertEquals("281d28e453930cbd2badba4d61aa8b52515edc78f4f71a26131828cfdc5a19d8", lock["chat_sdk_aar_sha256"])
-        assertEquals("adeb371960c605f255e62caf73b31284e2e93c17", lock["chat_sdk_source_commit"])
-        assertEquals("006f6b6d3aabefa5dc2468c6645e335760bf360a", lock["chat_sdk_code_commit"])
-        assertEquals("false", lock["chat_sdk_qa"])
+    fun lockPinsLocalVoiceV4Candidate() {
+        assertEquals("0.2.34-v4-ha-r2", lock["chat_sdk_version"])
+        assertEquals("b62b67d84650f907201253d4663dc5ed837efeaa3d37a65083f478dd3ffb4d1f", lock["chat_sdk_aar_sha256"])
+        assertEquals("df28e88c9a5da5a381f3f92c11a9009c414c9d29", lock["chat_sdk_source_commit"])
+        assertEquals(lock["chat_sdk_source_commit"], lock["chat_sdk_code_commit"])
+        assertEquals("true", lock["chat_sdk_qa"])
     }
 }

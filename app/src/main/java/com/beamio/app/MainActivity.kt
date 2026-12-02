@@ -1342,6 +1342,19 @@ class MainActivity : ComponentActivity() {
                 val sessionId = body.optString("sessionId")
                 val peerAddress = body.optString("peerAddress")
                 val prepareId = body.optString("prepareId").trim()
+                if (body.optInt("dialerProto", 0) == 4) {
+                    val offer = body.optJSONObject("offer") ?: return@runOnUiThread
+                    val localEoa = network.conet.chat.BeamioChatPgpStore.load(applicationContext)?.eoa?.trim()?.lowercase()
+                        ?: return@runOnUiThread
+                    if (offer.optString("from") != localEoa || offer.optString("to") != peerAddress ||
+                        offer.optString("callId") != callId || offer.optString("sessionId") != sessionId ||
+                        VoiceV4Admission.offerError(offer, peerAddress, System.currentTimeMillis()) != null) return@runOnUiThread
+                    // P/SDK same-artifact signaling and channel handoff must be ready before Telecom starts.
+                    MainActivity.dispatchSystemCallAction("callEnded", callId, sessionId, applicationContext)
+                    dropPreparedScreen(prepareId, reason = "v4_pending")
+                    if (InCallScreenModel.cancelPrepared()) InCallActivity.finishIfShowing()
+                    return@runOnUiThread
+                }
                 // A dial (voice v3) carries dialerProto; the dialer opens no channel
                 // until the callee's accept arrives on our mailbox.
                 if (body.optInt("dialerProto", 0) != 3) {
@@ -1430,6 +1443,19 @@ class MainActivity : ComponentActivity() {
                 val peerAddress = body.optString("peerAddress").trim()
                 val to = body.optString("to").trim()
                 val offerProto = body.optInt("proto", 0)
+                if (offerProto == 4) {
+                    val offer = body.optJSONObject("offer") ?: return@runOnUiThread
+                    val localEoa = network.conet.chat.BeamioChatPgpStore.load(applicationContext)?.eoa?.trim()?.lowercase()
+                        ?: return@runOnUiThread
+                    if (to != localEoa || offer.optString("from") != peerAddress ||
+                        offer.optString("callId") != callId || offer.optString("sessionId") != sessionId ||
+                        VoiceV4Admission.offerError(offer, localEoa, System.currentTimeMillis()) != null) return@runOnUiThread
+                    // Verified V4 still cannot ring until the PWA/SDK runtime handoff is integrated.
+                    return@runOnUiThread
+                }
+                // The V4 path must carry an SDK-authenticated full offer before Telecom rings.
+                // Until the candidate SDK/PWA handoff is integrated, only the existing V3 route is live.
+                if (offerProto != 3) return@runOnUiThread
                 Log.i(
                     "BeamioVoiceCall",
                     "WebView incoming call payload parsed callIdPresent=" +
@@ -2201,10 +2227,11 @@ class MainActivity : ComponentActivity() {
             val needPgp = args.opt("needPgp") as? Boolean ?: return ack.put("ok", false).put("error", "bad_request")
             VoiceV4Keys.shared.prepare(role, sid, needPgp)
         } else VoiceV4Keys.shared.forget(sid)
-        if (result.optBoolean("ok")) {
-            ack.put("ok", true).put("result", result)
+        val pageResult = VoiceV4BridgeReply.result(call.action, result)
+        if (pageResult != null) {
+            ack.put("ok", true).put("result", pageResult)
         } else {
-            ack.put("ok", false).put("error", result.optString("error", "not_ready"))
+            ack.put("ok", false).put("error", if (result.opt("ok") == true) "not_ready" else result.optString("error", "not_ready"))
         }
         return ack
     }

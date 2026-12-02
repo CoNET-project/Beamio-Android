@@ -1,44 +1,28 @@
 package com.beamio.app
 
+import network.conet.chat.VoiceV4EndFrameGate
 import org.json.JSONObject
 
-/** Authenticates the established CVC2 end frame before any Telecom or media state changes. */
+/** Binds an authenticated SDK end action to this call's receiving channel. */
 class VoiceV4HangupGate(
-    private val callId: String,
-    private val sessionId: String,
-    private val peerEoa: String,
+    callId: String,
+    sessionId: String,
+    peerEoa: String,
     private val peerRole: Int,
     private val inboundSids: Set<String>,
 ) {
     companion object {
-        // Provisional T_sys policy: separate from the 25s link-loss and 300s offer windows.
-        // The protocol owner must replace these after device clock/transport measurements (§8.1).
-        const val AT_PAST_MS = 60_000L
-        const val AT_FUTURE_MS = 5_000L
-        private val FIELDS = setOf("type", "callId", "sessionId", "from", "at", "seq", "sig")
-
-        fun canonical(frame: JSONObject): String = VoiceFrameV2.canonicalText(
-            frame.getString("type"), frame.getString("callId"), frame.getString("sessionId"),
-            frame.getString("from"), frame.getLong("at"), frame.getLong("seq"),
-        )
+        const val AT_PAST_MS = VoiceV4EndFrameGate.MAX_PAST_MS
+        const val AT_FUTURE_MS = VoiceV4EndFrameGate.MAX_FUTURE_MS
+        fun canonical(frame: JSONObject): String = VoiceV4EndFrameGate.canonical(frame)
     }
-    private val accepted = HashMap<String, Long>()
-    private var ended = false
 
-    /** Returns true exactly once for a signed, fresh end from this call's peer and direction. */
+    private val sdkGate = VoiceV4EndFrameGate(callId, sessionId, peerEoa, peerRole)
+
+    /** True once only; caller must immediately end media, Telecom and page, then Forget local sid. */
     @Synchronized fun accept(sid: String, role: Int, headerSeq: Long, frame: JSONObject, nowMs: Long): Boolean {
-        if (ended || sid !in inboundSids || role != peerRole || !VoiceV4Wire.keys(frame, FIELDS)) return false
-        if (VoiceV4Wire.string(frame, "type") != "voice_end_v1" ||
-            VoiceV4Wire.string(frame, "callId") != callId || VoiceV4Wire.string(frame, "sessionId") != sessionId ||
-            VoiceV4Wire.string(frame, "from") != peerEoa) return false
-        val at = VoiceV4Wire.uint(frame, "at") ?: return false
-        val seq = VoiceV4Wire.uint(frame, "seq") ?: return false
-        val sig = VoiceV4Wire.string(frame, "sig") ?: return false
-        if (seq == 0L || seq != headerSeq || seq <= (accepted[sid] ?: 0L) ||
-            at < nowMs - AT_PAST_MS || at > nowMs + AT_FUTURE_MS || !VoiceV4Wire.signature.matches(sig)) return false
-        if (BeamioNativeEthSigner.recoverAddress(canonical(frame), sig)?.lowercase() != peerEoa) return false
-        accepted[sid] = seq
-        ended = true
-        return true
+        if (sid !in inboundSids || role != peerRole || headerSeq !in 0L..0xffff_fffeL) return false
+        // CVC2 header seq and signed control seq are independent r2 counters.
+        return sdkGate.admit(frame, role, nowMs)
     }
 }

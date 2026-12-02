@@ -41,4 +41,15 @@ class VoiceV4HangupGateTest {
         assertFalse(gate.accept(sid, 0, 1, frame, o.getLong("createdAt") + VoiceV4HangupGate.AT_PAST_MS + 3000))
         assertTrue(gate.accept(sid, 0, 1, frame, o.getLong("createdAt") + 3000))
     }
+
+    @Test fun mediaHeaderSequenceIsIndependentFromSignedControlSequence() {
+        val o = wire.getJSONObject("offer")
+        val signed = crypto.getJSONObject("endFrame")
+        val sid = o.getJSONObject("cv").getString("sid")
+        val gate = VoiceV4HangupGate(o.getString("callId"), o.getString("sessionId"), o.getString("from"), 0, setOf(sid))
+        val frame = JSONObject().put("type", "voice_end_v1").put("callId", o.getString("callId"))
+            .put("sessionId", o.getString("sessionId")).put("from", o.getString("from"))
+            .put("at", o.getLong("createdAt") + 2000).put("seq", 1).put("sig", signed.getString("sig"))
+        assertTrue(gate.accept(sid, 0, 9, frame, o.getLong("createdAt") + 3000))
+    }
 }

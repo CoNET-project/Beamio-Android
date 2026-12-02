@@ -1,5 +1,7 @@
 # Voice V4 Android 宿主 HA：跨包接线 Task Packet（2026-12-02）
 
+> 历史 r1 阶段记录；r2 当前状态与 SDK 本地锁见 [HA-R2-INTEGRATION.md](HA-R2-INTEGRATION.md)。
+
 ## 目标与现状
 
 起点 `778462bd5727d74ce372d35e11aa2a9f800f7974`，新工作树 `.worktrees/Android/call-v4-host`，分支 `feat/call-v4-android-host`。冻结契约来自 `beamio-chat-sdk/spec/voice-v4/CONTRACT-V4.md` @ `7ba4d8f8913a1b3962e7fa879a9af63888e735aa`，副本 `app/src/test/resources/voice-v4/` 的 `SHA256SUMS` 哈希为 `a1d91ac34647cf9c8240858d316490e0b17f8a5417a0f7de934436607c1c1807`。本包只本地改动和测试；SDK 锁仍为 `0.2.33`，AAR SHA256 `281d28e453930cbd2badba4d61aa8b52515edc78f4f71a26131828cfdc5a19d8`。
