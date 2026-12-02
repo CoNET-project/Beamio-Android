@@ -4,7 +4,7 @@
 
 起点 `778462bd5727d74ce372d35e11aa2a9f800f7974`，新工作树 `.worktrees/Android/call-v4-host`，分支 `feat/call-v4-android-host`。冻结契约来自 `beamio-chat-sdk/spec/voice-v4/CONTRACT-V4.md` @ `7ba4d8f8913a1b3962e7fa879a9af63888e735aa`，副本 `app/src/test/resources/voice-v4/` 的 `SHA256SUMS` 哈希为 `a1d91ac34647cf9c8240858d316490e0b17f8a5417a0f7de934436607c1c1807`。本包只本地改动和测试；SDK 锁仍为 `0.2.33`，AAR SHA256 `281d28e453930cbd2badba4d61aa8b52515edc78f4f71a26131828cfdc5a19d8`。
 
-当前已实现并以 JVM 向量运行：严格 V4 offer、accept 与四份 pay 的签名及闭集校验；`BeamioShell` 受信主帧的 `Prepare/Forget` → SDK 四入口适配；同 sid 重复拒绝、超时迟到清理、Telecom 终态清理；独立 24 字节大端 CVC2 编解码；绑定 EOA、call/session、方向、sid、`at` 和递增 seq 的挂断门禁。`at` 暂为过去 60 秒、未来 5 秒，集中在 `VoiceV4HangupGate`；这是待实测参数，不等同 25 秒失联兜底。CVC2 仅采用明文头偏移 4–7 的序号，未加第二序号。以上是宿主基础组件，**尚未接入实际 V4 端到端收发**。
+当前已实现并以 JVM 向量运行：严格 V4 offer、accept 与四份 pay 的签名及闭集校验；`BeamioShell` 受信主帧的 `Prepare/Forget` → SDK 四入口适配；同 sid 重复拒绝、超时迟到清理；独立 24 字节大端 CVC2 编解码；绑定 EOA、call/session、方向、sid、`at` 和递增 seq 的挂断门禁。`at` 暂为过去 60 秒、未来 5 秒，集中在 `VoiceV4HangupGate`；这是待实测参数，不等同 25 秒失联兜底。CVC2 仅采用明文头偏移 4–7 的序号，未加第二序号。以上是宿主基础组件，**尚未接入实际 V4 端到端收发**。
 
 ## 最小证据与阻点
 
@@ -12,6 +12,7 @@
 2. `BeamioNativeVoiceChannel.kt` 的通道与媒体均取 `ActiveCall.v3`，`BeamioVoiceV3.Own` 持有 `tkHex`，`listenCommand` 自行用私钥签名；现有 `BeamioVoiceChannelV2.kt` 用 28 字节小端明文头及 `HMAC(wk, locator‖blob)`。冻结 V4 要求 SDK 私钥不出、四通道各自 sid、24 字节大端头及 `HMAC(wk, AES block)`。旧媒体路径不能改名复用。
 3. 新的 `BeamioShell` 桥回包暂为 `ack.result={ok:true,channel}`；PWA 当前只登记动作名，实际 V4 调用与解包尚待五包联调。`TempSig/DecryptInner` 只在宿主原生路径调用，不经页面桥。
 4. 冻结契约 §8 的 `at` 容差与 §126「blob 最前 4 字节」仍待协议负责人按同一实际制品收口。当前选择单一头内序号，不宣称解决跨端布局冲突。冻结副本只读，任何更新须接口席重出向量和 SHA。
+5. Astra 只读复核指出 `Forget` 必须按本通已绑定 sid 清理；未形成 V4 会话前，不能在 Telecom 终态使用全局 `forgetAll`。适配器超时后须在旧 Prepare 结束及清理前锁住同 sid，媒体接收重放窗口须按最高序号推进，而非到达顺序淘汰。此两项已作为基础组件修正，仍待真实通话联验。
 
 ## 给 Astra 的决策问题与初判
 

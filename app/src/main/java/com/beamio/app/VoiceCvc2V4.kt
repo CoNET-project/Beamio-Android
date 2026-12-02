@@ -84,7 +84,7 @@ object VoiceCvc2V4 {
         @Synchronized fun accept(seq: Long): Boolean {
             if (seq !in 0..MAX_SEQ || (highest >= keep && seq < highest - keep) || !seen.add(seq)) return false
             if (seq > highest) highest = seq
-            if (seen.size > keep) seen.remove(seen.first())
+            if (highest >= keep) seen.removeIf { it < highest - keep }
             return true
         }
     }

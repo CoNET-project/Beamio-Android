@@ -27,6 +27,7 @@ class VoiceEphemeralSdkAdapterTest {
         assertEquals("bad_request", adapter.prepare("caller", sid, false).getString("error"))
         assertTrue(adapter.tempSig(sid, "message").getBoolean("ok"))
         assertTrue(adapter.forget(sid).getBoolean("ok"))
+        assertTrue(adapter.forget("f".repeat(32)).getBoolean("ok"))
         assertEquals("unknown_sid", adapter.decryptInner(sid, "armor").getString("error"))
         assertEquals(1, erased.get())
     }
@@ -45,6 +46,7 @@ class VoiceEphemeralSdkAdapterTest {
         }
         val adapter = VoiceEphemeralSdkAdapter(api, 20)
         assertEquals("timeout", adapter.prepare("caller", sid, true).getString("error"))
+        assertEquals("bad_request", adapter.prepare("caller", sid, true).getString("error"))
         release.countDown()
         assertTrue(erased.await(2, TimeUnit.SECONDS))
         assertEquals("unknown_sid", adapter.tempSig(sid, "x").getString("error"))

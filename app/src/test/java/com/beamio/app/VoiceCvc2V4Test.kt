@@ -32,4 +32,13 @@ class VoiceCvc2V4Test {
         blob[22] = (blob[22].toInt() xor 1).toByte()
         assertThrows(IllegalArgumentException::class.java) { VoiceCvc2V4.open(blob, key, wk, locator) }
     }
+
+    @Test fun outOfOrderArrivalDoesNotEvictAStillValidSequence() {
+        val seen = VoiceCvc2V4.SeenSeq(3)
+        assertTrue(seen.accept(2))
+        assertTrue(seen.accept(3))
+        assertTrue(seen.accept(1))
+        assertTrue(seen.accept(4))
+        assertFalse(seen.accept(2))
+    }
 }

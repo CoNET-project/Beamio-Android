@@ -42,6 +42,7 @@ internal class VoiceEphemeralSdkAdapter(
             if (expired.get()) {
                 // A timed-out prepare must never resurrect a call. SDK Forget is idempotent.
                 runCatching { api.forget(sid) }
+                preparing.remove(sid)
             } else {
                 done.complete(result)
             }
@@ -66,26 +67,36 @@ internal class VoiceEphemeralSdkAdapter(
             }
         } catch (_: TimeoutException) {
             expired.set(true)
-            worker.execute { runCatching { api.forget(sid) } }
+            worker.execute {
+                runCatching { api.forget(sid) }
+                if (done.isDone) preparing.remove(sid)
+            }
             fail("timeout")
         } catch (_: Exception) {
             expired.set(true)
-            worker.execute { runCatching { api.forget(sid) } }
+            worker.execute {
+                runCatching { api.forget(sid) }
+                if (done.isDone) preparing.remove(sid)
+            }
             fail("not_ready")
         } finally {
-            preparing.remove(sid)
+            if (!expired.get()) preparing.remove(sid)
         }
     }
 
     fun forget(sid: String): JSONObject {
         if (!VoiceV4Wire.id.matches(sid)) return fail("bad_request")
-        synchronized(lock) { cancelled.add(sid); owned.remove(sid) }
-        return runCatching { api.forget(sid) }.getOrElse { fail("not_ready") }
-    }
-
-    fun forgetAll() {
-        val sids = synchronized(lock) { (owned + preparing).toSet().also { cancelled.addAll(it); owned.removeAll(it) } }
-        sids.forEach { sid -> worker.execute { runCatching { api.forget(sid) } } }
+        val known = synchronized(lock) {
+            val held = owned.remove(sid) || sid in preparing
+            if (held) cancelled.add(sid)
+            held
+        }
+        if (!known) return JSONObject().put("ok", true)
+        val done = CompletableFuture<JSONObject>()
+        worker.execute { done.complete(runCatching { api.forget(sid) }.getOrElse { fail("not_ready") }) }
+        return try { done.get(timeoutMs, TimeUnit.MILLISECONDS) }
+        catch (_: TimeoutException) { fail("timeout") }
+        catch (_: Exception) { fail("not_ready") }
     }
 
     fun tempSig(sid: String, text: String): JSONObject = call(sid) { api.tempSig(sid, text) }
