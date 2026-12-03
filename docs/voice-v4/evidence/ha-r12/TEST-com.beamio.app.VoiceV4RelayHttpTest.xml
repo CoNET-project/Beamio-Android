@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<testsuite name="com.beamio.app.VoiceV4RelayHttpTest" tests="4" skipped="0" failures="0" errors="0" timestamp="2026-12-03T07:29:14.419Z" time="5.03">
+  <testcase name="postSseAndColdFetchRejectSameAndCrossOriginRedirects" classname="com.beamio.app.VoiceV4RelayHttpTest" time="0.021" />
+  <testcase name="loopbackSseNeedsExplicitReadyAndStopsDeliveringAfterCancel" classname="com.beamio.app.VoiceV4RelayHttpTest" time="5.008" />
+  <testcase name="cancelledHandleNeverOpensLoopbackTransport" classname="com.beamio.app.VoiceV4RelayHttpTest" time="0.0" />
+  <testcase name="deniesMalformedOriginsForPostSseAndColdFetchBeforeConnection" classname="com.beamio.app.VoiceV4RelayHttpTest" time="0.001" />
+</testsuite>
