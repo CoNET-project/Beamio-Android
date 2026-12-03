@@ -1,6 +1,6 @@
 package com.beamio.app
 
-import network.conet.chat.VoiceV4Cvc2Codec
+import network.conet.chat.VoiceV4RelaySession
 import network.conet.chat.VoiceV4Wire
 import org.json.JSONObject
 
@@ -9,6 +9,7 @@ internal class VoiceV4ChannelState private constructor(
     private val offer: JSONObject,
     private val accept: JSONObject,
     private val localEoa: String,
+    private val decoder: VoiceV4RelaySession,
     val ownVoiceSid: String,
     val ownVideoSid: String,
     val peerVoiceSid: String,
@@ -65,9 +66,8 @@ internal class VoiceV4ChannelState private constructor(
     /** SSE carries B only. No header window advances until control authentication succeeds. */
     @Synchronized fun receive(sid: String, blob: ByteArray, nowMs: Long): Receive? {
         if (ended) return null
-        val channel = channels[sid] ?: return null
-        val decoded = VoiceV4Cvc2Codec.decodeSseBlob(blob, sid, channel.getString("key"), inboundRole)
-            ?: return null
+        if (sid !in channels) return null
+        val decoded = decoder.decodeRelayBlob(sid, blob) ?: return null
         val header = decoded.header
         if ((header.kind == 0 && sid != ownVoiceSid) || (header.kind == 1 && sid != ownVideoSid)) return null
         if (!windows.getValue(sid).mayAdmit(header.seq)) return null
@@ -134,10 +134,11 @@ internal class VoiceV4ChannelState private constructor(
             if (localEoa != offer.optString("from") && localEoa != offer.optString("to")) return null
             if (VoiceV4Admission.offerError(offer, offer.optString("to"), nowMs) != null ||
                 VoiceV4Admission.acceptError(offer, accept, offer.optString("from"), nowMs) != null) return null
+            val decoder = VoiceV4RelaySession.open(offer, accept, localEoa, nowMs) ?: return null
             val caller = localEoa == offer.getString("from")
             val own = if (caller) offer else accept
             val peer = if (caller) accept else offer
-            return VoiceV4ChannelState(JSONObject(offer.toString()), JSONObject(accept.toString()), localEoa,
+            return VoiceV4ChannelState(JSONObject(offer.toString()), JSONObject(accept.toString()), localEoa, decoder,
                 own.getJSONObject(if (caller) "cv" else "ev").getString("sid"),
                 own.getJSONObject(if (caller) "cV" else "eV").getString("sid"),
                 peer.getJSONObject(if (caller) "ev" else "cv").getString("sid"),
