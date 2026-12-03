@@ -1,0 +1,15 @@
+{
+  "command": "./gradlew --offline :app:testReleaseUnitTest -PchatSdkNativeKey=true -PchatSdkLocalRepo=<local QA Maven> --no-daemon",
+  "si_source_sha256": "0c3c60235273afdf333457803afe13d6027fef86b0540fdf2db9be60fd2fa404",
+  "si_http_sse": "127.0.0.1 ephemeral port, original voiceForward.ts functions, route OpenPGP substituted",
+  "suites": 119,
+  "tests": 753,
+  "failures": 0,
+  "errors": 0,
+  "skipped": 9,
+  "selected_xml": {
+    "TEST-com.beamio.app.VoiceV4CallRuntimeTest.xml": "a61a0e60977d5e0d346b7ea9b81bc0deba74a4f206d861d1bd7dd73eaf6bdbdd",
+    "TEST-com.beamio.app.VoiceV4SiHttpLoopbackTest.xml": "f4d5014ad2f1c384a2e7f0411adf8af732c72cb9bfd525066b24757e88882b9c",
+    "TEST-com.beamio.app.VoiceV4AnswerIntentTest.xml": "7589f83d86a3a0211b100d72243b8de1113aa27712219ab3113ca7a0ab3adcba"
+  }
+}

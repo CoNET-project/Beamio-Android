@@ -27,12 +27,13 @@ internal object VoiceV4RelayHttp {
         }
     }
 
-    fun post(entryIp: String, armored: String): VoiceV4RelayReply {
+    fun post(entryIp: String, armored: String,
+             urlFor: (String) -> String? = BeamioSiCipherPost::postUrl): VoiceV4RelayReply {
         if (!com.beamio.app.qa.QaWriteGuard.nativeWriteAllowed("voice-v4-post", entryIp))
             return VoiceV4RelayReply.Unknown
         var connection: HttpURLConnection? = null
         return try {
-            val url = BeamioSiCipherPost.postUrl(entryIp) ?: return VoiceV4RelayReply.Unknown
+            val url = urlFor(entryIp) ?: return VoiceV4RelayReply.Unknown
             connection = (URL(url).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 connectTimeout = 6_000
