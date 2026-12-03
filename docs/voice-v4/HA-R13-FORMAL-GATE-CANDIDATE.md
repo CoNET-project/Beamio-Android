@@ -82,6 +82,28 @@ passed with the legacy 0.53.75 freeze and the QA AAR. Both variants contained
 one merged ZIP with the locked SHA256 and empty V4 fields. The direct formal
 verification still refused the QA AAR after its digest matched the SDK lock.
 
+## APK and AAB terminal inputs
+
+The APK package task now requires its compression producer and checks the assets
+directory that AGP passes to that task. The AAB signing task requires the bundle
+package producer and checks the intermediate bundle that AGP passes to the signer.
+Both terminal tasks check the consumed bytes before writing and disable
+up-to-date and build-cache reuse. The candidate uses the typed AGP 9.2.1
+task inputs and a pinned read-only verifier.
+
+The four producer-excluded dry runs on `69bcabcdfc6aec33b103fbbb969454d8555eb5ae`
+returned exit 0 and included the terminal packaging or signing task. The revised
+ordinary dry runs returned exit 0 in all four cases and listed each producer
+before its consumer. The four corresponding exclusion probes returned exit 1
+before any terminal task ran.
+
+The terminal verifier passed eight isolated fixture tests, including an approved
+source ZIP paired with stale APK compressed assets or a stale unsigned AAB.
+The unchanged source asset gate passed in both stale fixtures, and the terminal
+verifier refused both inputs. Both real release and store compression tasks
+produced the single locked 0.53.75 ZIP in the expected AGP wrapper. The candidate
+did not execute APK packaging, intermediary AAB creation, or bundle signing.
+
 Independent review should reproduce the Gradle cases and check mixed tasks,
 input replacement and stale-cache behavior. After the
 shared checker lands, repeat the synthetic matrix against its real candidate

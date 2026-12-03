@@ -727,6 +727,17 @@ fun voiceV4FormalBinding(): Map<String, Any?> {
     return result
 }
 val voiceV4FormalResult by lazy { voiceV4FormalBinding() }
+fun verifyTerminalPwaInput(mode: String, artifact: File) {
+    val script = rootProject.file("scripts/verify-android-formal-packaging-input.py")
+    if (!script.isFile || sha256(script) != "c34b339a4b748324a98c1e2a568917dd470719c2ebf025f8eb9f08e7d39933c8") {
+        throw GradleException("formal terminal PWA input verifier pin mismatch")
+    }
+    val process = ProcessBuilder("python3", "-I", script.path, mode, artifact.path, "--sha256", embeddedPwaZipSha256)
+        .directory(rootProject.projectDir).redirectErrorStream(true).start()
+    val output = process.inputStream.bufferedReader().readText().trim()
+    if (process.waitFor() != 0) throw GradleException("formal terminal PWA input refused: $output")
+    logger.lifecycle(output)
+}
 fun requireVoiceV4FormalBinding() {
     if (chatSdkLock["chat_sdk_qa"] != "false") {
         throw GradleException("formal release/store packaging requires chat_sdk_qa=false")
@@ -821,7 +832,11 @@ androidComponents {
         val generatorName = "generate${variantSuffix}BuildConfig"
         val generator = tasks.matching { it.name == generatorName }
         val mergedAssets = variant.artifacts.get(com.android.build.api.artifact.SingleArtifact.ASSETS)
-        val packagingNames = setOf("package$variantSuffix", "package${variantSuffix}Bundle", "sign${variantSuffix}Bundle")
+        val apkPackage = "package$variantSuffix"
+        val bundlePackage = "package${variantSuffix}Bundle"
+        val bundleSign = "sign${variantSuffix}Bundle"
+        val packagingNames = setOf(apkPackage, bundlePackage, bundleSign)
+        val terminalProducers = mapOf(apkPackage to "compress${variantSuffix}Assets", bundleSign to bundlePackage)
         val requiredTasks = listOf(
             generatorName, "merge${variantSuffix}Assets", "verifyChatSdkLock", "verifyPwaEmbedLock",
             "verifyPwaGatePins", "verifyShellPwaVersion", "verifyVoiceV4FormalBinding",
@@ -829,7 +844,8 @@ androidComponents {
         val taskPrefix = "${project.path}:"
         gradle.taskGraph.whenReady {
             if (packagingNames.any { hasTask(taskPrefix + it) }) {
-                val missing = requiredTasks.filterNot { hasTask(taskPrefix + it) }
+                val activeProducers = terminalProducers.filterKeys { hasTask(taskPrefix + it) }.values
+                val missing = (requiredTasks + activeProducers).distinct().filterNot { hasTask(taskPrefix + it) }
                 if (missing.isNotEmpty()) {
                     throw GradleException("formal ${variant.name} packaging requires tasks in the build graph: ${missing.joinToString()}")
                 }
@@ -840,6 +856,11 @@ androidComponents {
             if (name in packagingNames) {
                 dependsOn(generator, verifyVoiceV4FormalBinding)
                 inputs.dir(mergedAssets)
+                if (name in terminalProducers) {
+                    dependsOn(terminalProducers.getValue(name))
+                    outputs.doNotCacheIf("Formal packaging verifies the consumed PWA asset before writing") { true }
+                    outputs.upToDateWhen { false }
+                }
                 doFirst {
                     requireVoiceV4FormalBinding()
                     val config = generator.single().outputs.files.asFileTree.matching { include("**/BuildConfig.java") }.singleFile
@@ -859,6 +880,18 @@ androidComponents {
                         sha256(expectedZip) != embeddedPwaZipSha256
                     ) {
                         throw GradleException("merged ${variant.name} assets do not contain exactly the locked PWA ZIP")
+                    }
+                    when (name) {
+                        apkPackage -> {
+                            val apk = this as? com.android.build.gradle.tasks.PackageAndroidArtifact
+                                ?: throw GradleException("formal APK asset input is unavailable for $path")
+                            verifyTerminalPwaInput("apk-compressed-assets", apk.assets.get().asFile)
+                        }
+                        bundleSign -> {
+                            val signer = this as? com.android.build.gradle.internal.tasks.FinalizeBundleTask
+                                ?: throw GradleException("formal AAB intermediate input is unavailable for $path")
+                            verifyTerminalPwaInput("aab-intermediary", signer.intermediaryBundleFile.get().asFile)
+                        }
                     }
                 }
             }
