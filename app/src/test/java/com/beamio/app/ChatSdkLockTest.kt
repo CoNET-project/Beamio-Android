@@ -40,15 +40,15 @@ class ChatSdkLockTest {
     }
 
     /**
-     * The HA V4 r5 branch uses a local, QA-only AAR. The preceding formal 0.2.33 lock is
+     * The HA V4 SI origin fix uses a local, QA-only AAR. The previous r9 lock is
      * preserved in this branch's parent commit for rollback.
      */
     @Test
     fun lockPinsLocalVoiceV4Candidate() {
-        assertEquals("0.2.35-v4-ha-r5", lock["chat_sdk_version"])
-        assertEquals("635cddba66fee24f97c784f240613cfc5eaee6203bbf8458e0990c01bfa37879", lock["chat_sdk_aar_sha256"])
-        assertEquals("500c6b6e6705250ed9be15227d02c1785c4e1ef5", lock["chat_sdk_source_commit"])
-        assertEquals("1461485bc6e413e3967b53d120e6af321860d056", lock["chat_sdk_code_commit"])
+        assertEquals("0.2.35-v4-ha-origin", lock["chat_sdk_version"])
+        assertEquals("ae69b53c1ce8f8c1632612a8a5a64658ac366014a453e46ddd76dd576f98fbc3", lock["chat_sdk_aar_sha256"])
+        assertEquals("93ffbfe8c500ffb8174f8e80d098fd7766b7d2fa", lock["chat_sdk_source_commit"])
+        assertEquals("93ffbfe8c500ffb8174f8e80d098fd7766b7d2fa", lock["chat_sdk_code_commit"])
         assertEquals("true", lock["chat_sdk_qa"])
     }
 }

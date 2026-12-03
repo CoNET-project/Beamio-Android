@@ -13,12 +13,11 @@
 # chat_sdk_source_commit is adeb371 (the tag and published main). chat_sdk_code_commit is 006f6b6d: the code the AAR is built from.
 # adeb371 changes only README and the maven artifacts relative to 006f6b6d (replaces 0.2.32 aa56cd0).
 # The AAR SHA-256 was checked against the raw maven file and its .sha256 sidecar.
-# HA Voice V4 r5 local integration only. Supply -PchatSdkLocalRepo with the task Maven directory.
-# Source record commit 500c6b6e6705250ed9be15227d02c1785c4e1ef5; code commit 1461485bc6e413e3967b53d120e6af321860d056 was clean at build time.
-# Rollback: restore this file from parent commit 0242a55d8ef145c60f9d36e9d1edfd81b4467e82
-# (formal 0.2.33, AAR 281d28e453930cbd2badba4d61aa8b52515edc78f4f71a26131828cfdc5a19d8).
-chat_sdk_version=0.2.35-v4-ha-r5
-chat_sdk_aar_sha256=635cddba66fee24f97c784f240613cfc5eaee6203bbf8458e0990c01bfa37879
-chat_sdk_source_commit=500c6b6e6705250ed9be15227d02c1785c4e1ef5
-chat_sdk_code_commit=1461485bc6e413e3967b53d120e6af321860d056
+# Local HA IPv4/IPv6-address routing metadata with validated HTTPS SI origins. Supply the task Maven directory.
+# QA-only AAR built from clean SDK code 93ffbfe8c500ffb8174f8e80d098fd7766b7d2fa.
+# Rollback: restore the r9 lock from 42e01ef980d9551063b256d5bf1b5ec4a74ec205.
+chat_sdk_version=0.2.35-v4-ha-origin
+chat_sdk_aar_sha256=ae69b53c1ce8f8c1632612a8a5a64658ac366014a453e46ddd76dd576f98fbc3
+chat_sdk_source_commit=93ffbfe8c500ffb8174f8e80d098fd7766b7d2fa
+chat_sdk_code_commit=93ffbfe8c500ffb8174f8e80d098fd7766b7d2fa
 chat_sdk_qa=true
