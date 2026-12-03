@@ -143,10 +143,11 @@ class BeamioTelecomService : ConnectionService() {
         request: ConnectionRequest,
     ): Connection {
         val callId = request.address?.schemeSpecificPart.orEmpty()
+        val sessionId = request.extras?.getString(EXTRA_SESSION_ID).orEmpty()
         BeamioCallTiming.mark("telecom-onCreateOutgoingConnection")
         // The status-bar call chip only appears for a CallStyle ongoing notification.
         BeamioCallForegroundService.showOngoingCall(this, callId, "")
-        return BeamioConnection(this, callId, "", "", "", incoming = false)
+        return BeamioConnection(this, callId, "", "", sessionId, incoming = false)
     }
 
     private class BeamioConnection(
@@ -321,6 +322,7 @@ class BeamioTelecomService : ConnectionService() {
         override fun onDisconnect() {
             if (disconnectAcknowledged) return
             disconnectAcknowledged = true
+            if (MainActivity.onVoiceV4SystemAction(context, "callEnded", callId, sessionId)) return
             if (!incoming) {
                 completeIncomingUserAction(context, "callEnded", callId, sessionId, fromTelecom = true)
                 return
@@ -1626,6 +1628,7 @@ class BeamioTelecomService : ConnectionService() {
          */
         fun endNativeHangup(context: Context, callId: String, sessionId: String) {
             val id = callId.ifBlank { sessionId }
+            if (MainActivity.onVoiceV4SystemAction(context, "callEnded", id, sessionId)) return
             Log.i(TAG, "endNativeHangup (no uplink; page event nativeCallHangup) idPresent=${id.isNotBlank()}")
             completeIncomingUserAction(context, "callEnded", id, sessionId, fromTelecom = false, uplink = false)
             MainActivity.emitNativeCallHangup(id, sessionId)
@@ -1639,6 +1642,33 @@ class BeamioTelecomService : ConnectionService() {
             val id = callId.ifBlank { sessionId }
             Log.i(TAG, "endLocalSystemCall (no uplink) idPresent=${id.isNotBlank()}")
             completeIncomingUserAction(context, "callEnded", id, sessionId, fromTelecom = false, uplink = false)
+        }
+
+        /** Quiet V4 terminal cleanup. Every connection and UI removal is scoped to this call. */
+        internal fun endVoiceV4(context: Context, callId: String, sessionId: String) {
+            val ids = listOf(callId, sessionId).filter { it.isNotBlank() }.distinct()
+            val keys = ids.map { settleKey("callEnded", it) }
+            settledCallActions.addAll(keys)
+            persistSettled(context, keys)
+            cancelIncomingRingTimeout(callId, sessionId)
+            cancelPendingSetActive(callId, sessionId)
+            ids.forEach { id ->
+                val connection = activeConnections.remove(id)
+                connection?.acknowledgeQuietDisconnect()
+                connection?.let { runCatching { it.setDisconnected(DisconnectCause(DisconnectCause.LOCAL)); it.destroy() } }
+                shownCallers.remove(id)
+                submittedIncomingCalls.remove(id)
+                incomingPairs.remove(id)
+            }
+            releaseChromeOwner(callId, sessionId)
+            cancelIncomingNotifications(context, callId, sessionId)
+            IncomingCallActivity.finishIfMatching(callId, sessionId)
+            if (InCallScreenModel.matches(callId, sessionId)) {
+                InCallScreenModel.end()
+                InCallActivity.finishIfMatching(callId, sessionId)
+                MainActivity.hideInCallReturnPill()
+            }
+            if (activeConnections.isEmpty()) BeamioCallForegroundService.stop(context)
         }
 
         fun end(context: Context, callId: String, sessionId: String = "") {
@@ -2172,6 +2202,22 @@ class BeamioTelecomService : ConnectionService() {
             // this Answer: never accept or start a call with no peer.
             if (action == "callAnswered" && isIncomingCancelled(callId, sessionId, endedId)) {
                 dropAnswerForClosedCall(context, endedId, sessionId)
+                return
+            }
+            if (MainActivity.onVoiceV4SystemAction(context, action, callId, sessionId)) {
+                if (action == "callAnswered") {
+                    cancelIncomingRingTimeout(callId, sessionId)
+                    BeamioIncomingRingtone.stopFor(listOf(callId, sessionId), action)
+                    val keys = listOf(callId, sessionId).filter { it.isNotBlank() }.distinct()
+                    val settled = keys.map { settleKey(action, it) }
+                    settledCallActions.addAll(settled)
+                    persistSettled(context, settled)
+                    IncomingCallActivity.finishIfMatching(callId, sessionId)
+                    cancelIncomingNotifications(context, callId, sessionId)
+                    // The system Answer ends RINGING. The page is marked active only on four verified channels.
+                    val connection = activeConnections[callId] ?: activeConnections[sessionId]
+                    if (connection?.state == Connection.STATE_RINGING) runCatching { connection.setActive() }
+                }
                 return
             }
             // Peer signaling BEFORE settle short-circuit (iOS parity).

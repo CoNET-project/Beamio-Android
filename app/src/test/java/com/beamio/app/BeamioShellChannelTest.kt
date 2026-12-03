@@ -75,7 +75,8 @@ class BeamioShellChannelTest {
             assertFalse("$name must not be on the legacy bridge", Regex("fun\\s+$name\\s*\\(").containsMatchIn(legacy))
         }
         assertTrue(src.contains("if (BuildConfig.LEGACY_SENSITIVE_BRIDGE) CashTreesJsBridgeLegacy() else CashTreesJsBridge()"))
-        assertTrue(src.contains("BeamioShellChannel.attach(this) { call, gate -> handleShellCall(jsBridge, call, gate) }"))
+        assertTrue(src.contains("BeamioShellChannel.attach(this, pageEpoch = { voiceV4PageEpoch }, afterReply ="))
+        assertTrue(src.contains("{ call, gate -> handleShellCall(jsBridge, call, gate) }"))
     }
 
     @Test

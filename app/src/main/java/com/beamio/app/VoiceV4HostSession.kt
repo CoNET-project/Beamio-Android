@@ -1,0 +1,304 @@
+package com.beamio.app
+
+import org.json.JSONObject
+
+/** Owns the single V4 call of a trusted WebView. Telecom and the bridge enter the same ledger. */
+internal class VoiceV4HostSession(
+    private val ledger: VoiceV4BridgeLedger,
+    private val caller: VoiceV4CallerOffer,
+    private val callee: VoiceV4CalleeAccept,
+    private val answer: VoiceV4AnswerIntent,
+    private val platform: Platform,
+    private val clock: () -> Long = System::currentTimeMillis,
+) {
+    interface Platform {
+        fun account(): String?
+        fun event(body: JSONObject)
+        fun ring(call: VoiceV4BridgeLedger.Call, peer: String)
+        fun dial(call: VoiceV4BridgeLedger.Call, peer: String, prepareId: String)
+        fun promote(call: VoiceV4BridgeLedger.Call, peer: String, runtime: VoiceV4CallRuntime)
+        fun end(call: VoiceV4BridgeLedger.Call)
+        fun later(delayMs: Long, action: () -> Unit)
+        fun work(action: () -> Unit)
+        fun transport(call: VoiceV4BridgeLedger.Call, peer: String, payer: String, active: () -> Unit,
+                      terminal: (String) -> Unit): VoiceV4CallRuntime.Port
+        fun sign(account: String, text: String): String?
+    }
+
+    private class Running(val call: VoiceV4BridgeLedger.Call, val deadline: Long) {
+        @Volatile var systemStarted = false
+        @Volatile var active = false
+        @Volatile var runtime: VoiceV4CallRuntime? = null
+        var verifiedAccept: JSONObject? = null
+        var constructing = false
+    }
+
+    @Volatile private var current: Running? = null
+    private var readyAccount: String? = null
+
+    @Synchronized fun ready(account: String): Boolean {
+        if (platform.account() != account || !VoiceV4Wire.address.matches(account)) return false
+        if (readyAccount != account) {
+            invalidate()
+            ledger.setRuntimeReady(account, true)
+            readyAccount = account
+        }
+        platform.event(JSONObject().put("action", "voiceV4NativeReady").put("eoa", account).put("ready", true))
+        replayUnlock()
+        return true
+    }
+
+    @Synchronized fun invalidate() {
+        current?.let { finish(it, "connection_lost", false) }
+        readyAccount = null
+        ledger.invalidateRuntime()
+        caller.invalidate()
+    }
+
+    fun owns(callId: String, sessionId: String): Boolean =
+        current?.call?.let { it.sessionId == sessionId && (it.callId == callId || it.sessionId == callId) } == true
+
+    fun isActive(callId: String, sessionId: String): Boolean =
+        owns(callId, sessionId) && current?.active == true
+
+    fun identity(callId: String, sessionId: String): VoiceV4BridgeLedger.Call? =
+        current?.call?.takeIf { it.sessionId == sessionId && (it.callId == callId || it.sessionId == callId) }
+
+    fun createOffer(reqId: Any, args: JSONObject): JSONObject {
+        val ack = BeamioShellChannel.ack("voiceV4CreateOffer", reqId)
+        if (current != null || args.opt("eoa") != platform.account()) return refused(ack, "runtime_unavailable")
+        val signed = VoiceV4BridgeAction.createOffer(reqId, args, ledger, caller, clock())
+        if (signed.opt("ok") != true) return signed
+        val offer = signed.getJSONObject("result").getJSONObject("offer")
+        val identity = JSONObject().put("callId", offer.getString("callId")).put("sessionId", offer.getString("sessionId"))
+            .put("eoa", offer.getString("from")).put("generation", signed.getString("generation"))
+        val call = ledger.find(identity) ?: return refused(ack, "stale_generation")
+        synchronized(this) {
+            if (current != null || platform.account() != call.eoa || ledger.retainedOffer(call) == null) {
+                ledger.terminal(call, "local_hangup")
+                caller.end(call)
+                return refused(ack, "runtime_unavailable")
+            }
+            retain(call, offer)
+        }
+        return signed
+    }
+
+    @Synchronized fun dial(args: JSONObject): String? {
+        val item = current ?: return "stale_generation"
+        val offer = ledger.retainedOffer(item.call) ?: return "stale_generation"
+        if (!live(item) || offer.optString("from") != item.call.eoa ||
+            !offer.similarTo(args.optJSONObject("offer"))) return "stale_generation"
+        VoiceSystemCallHandoff.v4DialError(args, item.call.eoa, clock())?.let { return it }
+        if (!item.systemStarted) {
+            item.systemStarted = true
+            platform.dial(item.call, offer.getString("to"), args.getString("prepareId"))
+        }
+        startTransport(item)
+        return null
+    }
+
+    @Synchronized fun incoming(args: JSONObject): String? {
+        val account = readyAccount?.takeIf { it == platform.account() } ?: return "runtime_unavailable"
+        VoiceSystemCallHandoff.v4IncomingError(args, account, clock())?.let { return it }
+        val offer = args.getJSONObject("offer")
+        if (clock() >= offer.getLong("createdAt") + 60_000L) return "expired_offer"
+        current?.let {
+            return if (owns(args.getString("callId"), args.getString("sessionId")) &&
+                offer.similarTo(ledger.retainedOffer(it.call))) null else "busy"
+        }
+        val call = answer.retainVerifiedOffer(account, offer, clock()) ?: return "invalid_offer"
+        retain(call, offer).systemStarted = true
+        platform.ring(call, offer.getString("from"))
+        return null
+    }
+
+    private fun retain(call: VoiceV4BridgeLedger.Call, offer: JSONObject): Running {
+        val item = Running(call, minOf(offer.getLong("expiresAt"), offer.getLong("createdAt") + 60_000L))
+        current = item
+        platform.later((item.deadline - clock()).coerceAtLeast(0)) {
+            synchronized(this) {
+                if (current === item && !item.active) finish(item, "connection_lost")
+            }
+        }
+        return item
+    }
+
+    @Synchronized fun systemAnswer(callId: String, sessionId: String): Boolean {
+        val item = current?.takeIf { owns(callId, sessionId) } ?: return false
+        if (live(item) && answer.answer(item.call, clock()) != null) {
+            replayUnlock()
+            return true
+        }
+        if (answer.request(item.call, clock()) == null) finish(item, "connection_lost")
+        return true
+    }
+
+    @Synchronized fun replayUnlock() {
+        val item = current ?: return
+        if (!live(item) || item.verifiedAccept != null) return
+        answer.request(item.call, clock())?.let { platform.event(it.put("action", "incomingCallUnlockRequest")) }
+    }
+
+    fun shown(args: JSONObject): Boolean = answer.shown(args, clock())
+    fun bindUnlock(args: JSONObject, reqId: Long, kind: String): Boolean =
+        platform.account() == args.opt("eoa") && answer.bindUnlock(args, reqId, clock(), kind)
+    fun finishUnlock(args: JSONObject, ack: JSONObject): Boolean =
+        platform.account() == args.opt("eoa") && answer.unlockAcknowledged(args, ack, clock())
+    fun unlockFailed(args: JSONObject, reqId: Long) = answer.unlockFailed(args, reqId)
+
+    fun decrypt(reqId: Any, args: JSONObject): JSONObject {
+        if (args.opt("eoa") != platform.account()) return refused(BeamioShellChannel.ack("voiceV4DecryptInner", reqId), "stale_generation")
+        return VoiceV4BridgeAction.decryptInner(reqId, args, ledger)
+    }
+
+    @Synchronized fun command(action: String, reqId: Any, args: JSONObject): JSONObject {
+        val ack = BeamioShellChannel.ack(action, reqId)
+        val item = current ?: return refused(ack, "stale_generation")
+        if (!live(item) || ledger.find(args) != item.call) return refused(ack, "stale_generation")
+        val keys = args.keys().asSequence().toSet()
+        val identity = setOf("eoa", "callId", "sessionId", "generation")
+        if (keys != if (action == "voiceV4AcceptReceived") identity + setOf("offer", "accept") else identity)
+            return refused(ack, "bad_request")
+        val id = when (reqId) { is Int -> reqId.toLong(); is Long -> reqId; else -> return refused(ack, "bad_request") }
+        ack.put("generation", item.call.generation)
+        if (!ledger.bindRequest(item.call, id, action)) return refused(ack, "duplicate_request")
+        return when (action) {
+            "voiceV4ResumeAnswer" -> {
+                if (answer.resume(args, clock()) != item.call) refused(ack, "answer_not_authorized")
+                else ack.put("ok", true).put("result", JSONObject().put("phase", "answer_authorized"))
+            }
+            "voiceV4AcceptReceived" -> {
+                val offer = args.optJSONObject("offer") ?: return refused(ack, "bad_request")
+                val accept = args.optJSONObject("accept") ?: return refused(ack, "bad_request")
+                val error = ledger.acceptReceived(item.call, offer, accept, clock())
+                if (error != null) refused(ack, error)
+                else {
+                    item.verifiedAccept = JSONObject(accept.toString())
+                    ack.put("ok", true).put("result", JSONObject().put("phase", "verified_accept"))
+                }
+            }
+            "voiceV4Hangup" -> {
+                if (!item.active || item.runtime == null) refused(ack, "not_active")
+                else ack.put("ok", true).put("result", JSONObject())
+            }
+            else -> refused(ack, "unknown_command")
+        }
+    }
+
+    /** Called only after the trusted bridge sends the matching ACK. */
+    @Synchronized fun afterAck(action: String, args: JSONObject, ack: JSONObject) {
+        val item = current ?: return
+        if (ack.opt("ok") != true || ack.opt("generation") != item.call.generation || ledger.find(args) != item.call ||
+            !live(item)) return
+        when (action) {
+            "voiceV4ResumeAnswer" -> platform.work {
+                val event = callee.build(item.call, clock()) { current === item && live(item) && answer.authorized(item.call) }
+                synchronized(this) {
+                    if (current !== item) return@synchronized
+                    if (event == null || !live(item)) {
+                        finish(item, "connection_lost")
+                        return@synchronized
+                    }
+                    if (item.verifiedAccept != null) return@synchronized
+                    item.verifiedAccept = event.getJSONObject("accept")
+                    platform.event(event)
+                    startTransport(item)
+                }
+            }
+            "voiceV4AcceptReceived" -> startTransport(item)
+            "voiceV4Hangup" -> platform.work { item.runtime?.hangup(clock()) }
+        }
+    }
+
+    @Synchronized fun localEnd(callId: String, sessionId: String, beforeConnectOnly: Boolean): Boolean {
+        val item = current?.takeIf { owns(callId, sessionId) } ?: return false
+        if (!beforeConnectOnly || !item.active) finish(item, "local_hangup")
+        return true
+    }
+
+    private fun startTransport(item: Running) {
+        val accept = item.verifiedAccept ?: return
+        if (!item.systemStarted || item.constructing) return
+        val offer = ledger.retainedOffer(item.call) ?: return
+        item.constructing = true
+        platform.work {
+            val peer = if (offer.getString("from") == item.call.eoa) offer.getString("to") else offer.getString("from")
+            val port = platform.transport(item.call, peer, accept.getString("from"), active = {
+                synchronized(this) {
+                    if (current === item && live(item)) {
+                        item.active = true
+                        item.runtime?.let { platform.promote(item.call, peer, it) }
+                        platform.event(binding(item.call, "voiceV4CallPhase").put("phase", "active"))
+                    }
+                }
+            }, terminal = { cause ->
+                synchronized(this) { finish(item, cause) }
+            })
+            val runtime = VoiceV4CallRuntime.create(offer, accept, item.call.eoa, clock(), offer.getLong("createdAt"),
+                port, { platform.sign(item.call.eoa, it) }, clock)
+            val installed = synchronized(this) {
+                if (current !== item || !live(item) || runtime == null) {
+                    port.close()
+                    if (current === item) finish(item, "connection_lost")
+                    false
+                } else {
+                    item.runtime = runtime
+                    true
+                }
+            }
+            if (!installed || runtime == null) return@work
+            if (runCatching { runtime.start(clock()) }.getOrNull() != true) {
+                synchronized(this) { finish(item, "connection_lost") }
+                return@work
+            }
+            scheduleTick(item)
+        }
+    }
+
+    private fun scheduleTick(item: Running) {
+        platform.later(1_000) {
+            if (current === item) {
+                if (!live(item)) synchronized(this) { finish(item, "connection_lost") }
+                else {
+                    platform.work { if (current === item) item.runtime?.tick(clock()) }
+                    scheduleTick(item)
+                }
+            }
+        }
+    }
+
+    private fun live(item: Running): Boolean =
+        (item.active || clock() < item.deadline) && platform.account() == item.call.eoa && ledger.retainedOffer(item.call) != null
+
+    private fun finish(item: Running, cause: String, notify: Boolean = true) {
+        if (current !== item || !ledger.terminal(item.call, cause)) return
+        current = null
+        answer.end(item.call)
+        platform.end(item.call)
+        if (notify) platform.event(binding(item.call, "voiceV4Terminal").put("cause", cause))
+        platform.work {
+            item.runtime?.stop()
+            caller.end(item.call)
+            callee.end(item.call)
+        }
+    }
+
+    private fun binding(call: VoiceV4BridgeLedger.Call, action: String) = JSONObject()
+        .put("action", action).put("callId", call.callId).put("sessionId", call.sessionId)
+        .put("eoa", call.eoa).put("generation", call.generation)
+
+    private fun refused(ack: JSONObject, error: String) = ack.put("ok", false).put("error", error)
+
+    private fun JSONObject.similarTo(other: JSONObject?): Boolean =
+        other != null && jsonEqual(this, other)
+
+    private fun jsonEqual(a: JSONObject, b: JSONObject): Boolean =
+        a.keys().asSequence().toSet() == b.keys().asSequence().toSet() && a.keys().asSequence().all { key ->
+            val left = a.get(key)
+            val right = b.get(key)
+            if (left is JSONObject && right is JSONObject) jsonEqual(left, right)
+            else if (left is Number && right is Number) left.toString() == right.toString()
+            else left == right
+        }
+}

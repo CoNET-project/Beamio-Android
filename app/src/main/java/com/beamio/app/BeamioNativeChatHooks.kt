@@ -39,6 +39,7 @@ object BeamioNativeChatHooks {
         }
         BeamioConetChatModule.nativeObserver = { payload ->
             logStatus(payload)
+            VoiceV4ColdOffer.observe(app, payload)
             // v3: the callee's accept / decline reaches the dialer as a chat message.
             BeamioNativeVoiceSignaling.observeChatEvent(app, payload)
         }

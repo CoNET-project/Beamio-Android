@@ -8,27 +8,38 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /** SI's existing HTTP /post and paid v:3 SSE are the only V4 transport. */
 internal class VoiceV4HttpPort(
-    context: Context,
     private val payer: String,
+    private val routing: Routing,
     private val onMedia: (Int, ByteArray) -> Unit,
     private val onActive: () -> Unit,
     private val onTerminal: (String) -> Unit,
 ) : VoiceV4CallRuntime.Port {
-    private val app = context.applicationContext
+    interface Routing {
+        fun candidates(): List<BeamioVoiceV3.Relay>
+        fun entry(relay: BeamioVoiceV3.Relay): String?
+        fun tempSig(sid: String, text: String): String?
+        fun forget(sid: String)
+        fun timestampSeconds(): Long = System.currentTimeMillis() / 1_000L
+        fun url(entry: String): String? = BeamioSiCipherPost.postUrl(entry)
+    }
+
+    constructor(context: Context, account: String, peer: String, payer: String,
+                onMedia: (Int, ByteArray) -> Unit, onActive: () -> Unit, onTerminal: (String) -> Unit) :
+        this(payer, AndroidRouting(context.applicationContext, account, peer), onMedia, onActive, onTerminal)
+
     private val closed = AtomicBoolean(false)
     private val handles = HashMap<String, VoiceV4RelayHttp.ListenHandle>()
     private val workers = HashMap<String, Thread>()
     private val ownSids = HashSet<String>()
 
-    private fun secrets(): BeamioChatPgpStore.Secrets? = BeamioChatPgpStore.load(app)
-    private fun mailboxIps(secrets: BeamioChatPgpStore.Secrets): Set<String> =
-        setOfNotNull(BeamioSiCipherPost.normalizeIp(secrets.mailboxIp))
+    private var chosenListener: BeamioVoiceV3.Relay? = null
+    private val routes = java.util.concurrent.ConcurrentHashMap<String, BeamioVoiceV3.Relay>()
 
     override fun listen(sid: String, channel: JSONObject, pay: JSONObject,
                         onReady: () -> Unit, onBlob: (ByteArray) -> Unit): Boolean {
-        if (closed.get() || secrets() == null) return false
+        if (closed.get()) return false
         synchronized(this) {
-            if (sid in workers) return false
+            if (closed.get() || sid in workers) return false
             ownSids.add(sid)
             val handle = VoiceV4RelayHttp.ListenHandle()
             handles[sid] = handle
@@ -42,26 +53,32 @@ internal class VoiceV4HttpPort(
                            handle: VoiceV4RelayHttp.ListenHandle, onReady: () -> Unit,
                            onBlob: (ByteArray) -> Unit) {
         var delay = 1_000L
+        var previous: BeamioVoiceV3.Relay? = null
         while (!closed.get() && handle.isLive()) {
-            val sec = secrets() ?: break
-            BeamioVoiceV3.RelayNodes.attach(app)
-            val relay = BeamioVoiceV3.RelayNodes.pick(mailboxIps(sec), emptyList())
+            val pool = routing.candidates()
+            val relay = synchronized(this) {
+                val target = chosenListener?.takeIf { it in pool && it != previous }
+                    ?: pool.filter { it != previous }.randomOrNull() ?: pool.firstOrNull()
+                chosenListener = target
+                target
+            }
             if (relay != null) {
-                val timestamp = System.currentTimeMillis() / 1000L
-                val command = VoiceV4RelayWire.listenCommand(channel, pay, payer, relay.domain, timestamp) { localSid, text ->
-                    VoiceV4Keys.shared.tempSig(localSid, text).takeIf { it.opt("ok") == true }?.optString("sig")
-                }
+                val command = VoiceV4RelayWire.listenCommand(channel, pay, payer, relay.domain,
+                    routing.timestampSeconds(), routing::tempSig)
                 val armor = command?.let { runCatching { BeamioNativeRoutePgp.encryptToRoute(relay.armor, it.toString()) }.getOrNull() }
-                val roster = BeamioNativeVoiceSignaling.rosterOf(sec)
-                val entry = BeamioSiCipherPost.getRandomNode(roster, mailboxIps(sec) + relay.ip)
+                val entry = routing.entry(relay)
                 if (armor != null && entry != null && !closed.get()) {
-                    VoiceV4RelayHttp.listen(entry.ip, armor, sid, { !closed.get() && handle.isLive() }, { event ->
+                    VoiceV4RelayHttp.listen(entry, armor, sid, { !closed.get() && handle.isLive() }, { event ->
                         when (event) {
-                            VoiceV4SseParser.Event.Ready -> onReady()
+                            VoiceV4SseParser.Event.Ready -> {
+                                delay = 1_000L
+                                onReady()
+                            }
                             is VoiceV4SseParser.Event.Blob -> onBlob(event.bytes)
                         }
-                    }, handle)
+                    }, handle, routing::url)
                 }
+                previous = relay
             }
             if (closed.get() || !handle.isLive()) break
             try { Thread.sleep(delay) } catch (_: InterruptedException) { break }
@@ -72,20 +89,23 @@ internal class VoiceV4HttpPort(
     override fun send(sid: String, literal: ByteArray): VoiceV4RelayReply {
         if (closed.get() || literal.size !in 292..8996 || !literal.copyOfRange(4, 20).contentEquals(
                 sid.chunked(2).mapNotNull { it.toIntOrNull(16)?.toByte() }.toByteArray())) return VoiceV4RelayReply.Unknown
-        val sec = secrets() ?: return VoiceV4RelayReply.Unknown
-        BeamioVoiceV3.RelayNodes.attach(app)
-        val roster = BeamioNativeVoiceSignaling.rosterOf(sec)
+        val pool = routing.candidates()
+        val cached = routes[sid]?.takeIf { it in pool }
         var missing = false
-        for (relay in BeamioVoiceV3.RelayNodes.all().shuffled()) {
-            if (closed.get() || relay.ip in mailboxIps(sec)) continue
-            val entry = BeamioSiCipherPost.getRandomNode(roster, mailboxIps(sec) + relay.ip) ?: continue
+        for (relay in listOfNotNull(cached) + pool.shuffled().filter { it != cached }) {
+            if (closed.get()) break
+            val entry = routing.entry(relay) ?: continue
             val armor = runCatching { BeamioNativeRoutePgp.encryptBinaryToRoute(relay.armor, literal) }.getOrNull() ?: continue
-            when (val reply = VoiceV4RelayHttp.post(entry.ip, armor)) {
-                VoiceV4RelayReply.Accepted -> return reply
+            when (val reply = VoiceV4RelayHttp.post(entry, armor, routing::url)) {
+                VoiceV4RelayReply.Accepted -> {
+                    routes[sid] = relay
+                    return reply
+                }
                 VoiceV4RelayReply.TargetMissing -> missing = true
                 VoiceV4RelayReply.Unknown -> Unit
             }
         }
+        routes.remove(sid)
         return if (missing) VoiceV4RelayReply.TargetMissing else VoiceV4RelayReply.Unknown
     }
 
@@ -98,10 +118,44 @@ internal class VoiceV4HttpPort(
         synchronized(this) {
             handles.values.forEach(VoiceV4RelayHttp.ListenHandle::cancel)
             workers.values.forEach(Thread::interrupt)
-            ownSids.forEach { VoiceV4Keys.shared.forget(it) }
+            ownSids.forEach(routing::forget)
             handles.clear()
             workers.clear()
             ownSids.clear()
+            routes.clear()
         }
+    }
+
+    private class AndroidRouting(private val app: Context, private val account: String, private val peer: String) : Routing {
+        @Volatile private var verifiedPeerMailbox: BeamioAddressPgp.Keys? = null
+
+        private fun secrets() = BeamioChatPgpStore.load(app)?.takeIf { it.eoa.lowercase() == account }
+        private fun excluded(sec: BeamioChatPgpStore.Secrets): Set<String>? {
+            val own = BeamioSiCipherPost.normalizeIp(sec.mailboxIp) ?: return null
+            val peerMailbox = verifiedPeerMailbox ?: synchronized(this) {
+                verifiedPeerMailbox ?: BeamioAddressPgp.searchKey(peer)?.also { verifiedPeerMailbox = it }
+            } ?: return null
+            val roster = BeamioNativeVoiceSignaling.rosterOf(sec)
+            val peerIps = BeamioVoiceV3.RelayNodes.ipsOf(peerMailbox.routePublicKeyArmored) +
+                setOfNotNull(BeamioAddressPgp.mailboxIp(peerMailbox.routePgpKeyID, roster))
+            return peerIps.takeIf { it.isNotEmpty() }?.plus(own)
+        }
+
+        override fun candidates(): List<BeamioVoiceV3.Relay> {
+            val sec = secrets() ?: return emptyList()
+            BeamioVoiceV3.RelayNodes.attach(app)
+            val excluded = excluded(sec) ?: return emptyList()
+            return BeamioVoiceV3.RelayNodes.all().filter { it.ip !in excluded }
+        }
+
+        override fun entry(relay: BeamioVoiceV3.Relay): String? {
+            val sec = secrets() ?: return null
+            val blocked = excluded(sec) ?: return null
+            return BeamioSiCipherPost.getRandomNode(BeamioNativeVoiceSignaling.rosterOf(sec), blocked + relay.ip)?.ip
+        }
+
+        override fun tempSig(sid: String, text: String) =
+            VoiceV4Keys.shared.tempSig(sid, text).takeIf { it.opt("ok") == true }?.optString("sig")
+        override fun forget(sid: String) { VoiceV4Keys.shared.forget(sid) }
     }
 }

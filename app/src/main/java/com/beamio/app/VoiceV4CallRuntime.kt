@@ -35,7 +35,10 @@ internal class VoiceV4CallRuntime private constructor(
     private val nextControl = HashMap<String, Long>()
     private val listenReady = HashSet<String>()
     private val readySent = HashSet<String>()
+    private val readySending = HashSet<String>()
     private val readyLiteral = HashMap<String, ByteArray>()
+    private var nextReadyAt = 0L
+    private var readyBackoff = 1_000L
     private var started = false
     private var activeReported = false
     private var terminalReported = false
@@ -56,37 +59,61 @@ internal class VoiceV4CallRuntime private constructor(
         return true
     }
 
-    @Synchronized fun onListenReady(sid: String, nowMs: Long) {
-        if (terminalReported || nowMs >= deadlineMs || !state.markOwnListenReady(sid, nowMs)) return
-        listenReady.add(sid)
+    fun onListenReady(sid: String, nowMs: Long) {
+        synchronized(this) {
+            if (terminalReported || nowMs >= deadlineMs || !state.markOwnListenReady(sid, nowMs)) return
+            listenReady.add(sid)
+        }
         attemptReady(nowMs)
     }
 
     /** Retries the same signed ready bytes through the port until an explicit relay acceptance. */
-    @Synchronized fun tick(nowMs: Long) {
-        if (terminalReported) return
-        if (!state.active && nowMs >= deadlineMs) { terminate("connection_lost"); return }
-        if (state.active) {
-            if (state.connectionLost(nowMs)) terminate("connection_lost")
-        } else attemptReady(nowMs)
+    fun tick(nowMs: Long) {
+        synchronized(this) {
+            if (terminalReported) return
+            if (!state.active && nowMs >= deadlineMs) { terminate("connection_lost"); return }
+            if (state.active) {
+                if (state.connectionLost(nowMs)) terminate("connection_lost")
+                return
+            }
+        }
+        attemptReady(nowMs)
     }
 
     private fun attemptReady(nowMs: Long) {
-        if (terminalReported || !started || nowMs >= deadlineMs) return
-        // Both local paid listeners must be acknowledged before the first peer ready.
-        if (state.ownVoiceSid !in listenReady || state.ownVideoSid !in listenReady) return
-        peerRoles.forEach { role ->
-            val sid = peer.getJSONObject(role).getString("sid")
-            if (sid in readySent) return@forEach
-            val literal = readyLiteral[sid] ?:
-                (controlLiteral(role, "voice_channel_ready_v3", nowMs)?.also { readyLiteral[sid] = it }
-                    ?: return@forEach)
-            if (port.send(sid, literal) == VoiceV4RelayReply.Accepted) {
-                readySent.add(sid)
-                state.noteOutboundReadyAccepted(sid, nowMs)
+        val frames = synchronized(this) {
+            if (terminalReported || !started || nowMs >= deadlineMs || nowMs < nextReadyAt ||
+                state.ownVoiceSid !in listenReady || state.ownVideoSid !in listenReady) return
+            peerRoles.mapNotNull { role ->
+                val sid = peer.getJSONObject(role).getString("sid")
+                if (sid in readySent || sid in readySending) return@mapNotNull null
+                val literal = readyLiteral[sid] ?:
+                    (controlLiteral(role, "voice_channel_ready_v3", nowMs)?.also { readyLiteral[sid] = it }
+                        ?: return@mapNotNull null)
+                readySending.add(sid)
+                sid to literal
             }
         }
-        reportActive()
+        frames.forEach { (sid, literal) ->
+            val accepted = port.send(sid, literal) == VoiceV4RelayReply.Accepted
+            synchronized(this) {
+                readySending.remove(sid)
+                if (terminalReported) return
+                if (accepted) {
+                    readySent.add(sid)
+                    state.noteOutboundReadyAccepted(sid, clock())
+                }
+                reportActive()
+            }
+        }
+        synchronized(this) {
+            if (frames.isNotEmpty() && !state.active &&
+                frames.any { (sid, _) -> sid !in readySent }) {
+                // The initial tick can retry immediately when the opposite listener finishes its first handshake.
+                if (nextReadyAt != 0L) readyBackoff = (readyBackoff * 2).coerceAtMost(8_000L)
+                nextReadyAt = if (nextReadyAt == 0L) nowMs else nowMs + readyBackoff / 2
+            }
+        }
     }
 
     @Synchronized fun onBlob(sid: String, blob: ByteArray, nowMs: Long) {
@@ -99,25 +126,38 @@ internal class VoiceV4CallRuntime private constructor(
         }
     }
 
-    @Synchronized fun sendMedia(kind: Int, payload: ByteArray, nowMs: Long): Boolean {
-        if (terminalReported || !state.active || kind !in 0..1) return false
-        val role = peerRoles[kind]
-        val sid = peer.getJSONObject(role).getString("sid")
-        val literal = literal(role, kind, payload, nowMs) ?: return false
+    fun sendMedia(kind: Int, payload: ByteArray, nowMs: Long): Boolean {
+        val (sid, literal) = synchronized(this) {
+            if (terminalReported || hangingUp || !state.active || kind !in 0..1) return false
+            val role = peerRoles[kind]
+            val frame = literal(role, kind, payload, nowMs) ?: return false
+            peer.getJSONObject(role).getString("sid") to frame
+        }
         if (port.send(sid, literal) != VoiceV4RelayReply.Accepted) return false
-        state.noteAcceptedUplink(nowMs)
+        state.noteAcceptedUplink(clock())
         return true
     }
 
-    @Synchronized fun hangup(nowMs: Long) {
-        if (terminalReported) return
-        if (state.active) {
-            peerRoles.forEach { role ->
-                val sid = peer.getJSONObject(role).getString("sid")
-                controlLiteral(role, "voice_end_v1", nowMs)?.let { port.send(sid, it) }
-            }
+    private var hangingUp = false
+
+    fun hangup(nowMs: Long) {
+        val endFrame = synchronized(this) {
+            if (terminalReported || hangingUp) return
+            hangingUp = true
+            val role = peerRoles.first()
+            if (state.active) controlLiteral(role, "voice_end_v1", nowMs)?.let {
+                peer.getJSONObject(role).getString("sid") to it
+            } else null
         }
-        terminate("local_hangup")
+        if (endFrame != null) port.send(endFrame.first, endFrame.second)
+        synchronized(this) { terminate("local_hangup") }
+    }
+
+    /** Local disposal, without sending any peer control or fabricating a terminal cause. */
+    @Synchronized fun stop() {
+        if (terminalReported) return
+        terminalReported = true
+        port.close()
     }
 
     private fun controlLiteral(role: String, type: String, nowMs: Long): ByteArray? {
@@ -153,8 +193,8 @@ internal class VoiceV4CallRuntime private constructor(
     private fun terminate(cause: String) {
         if (terminalReported) return
         terminalReported = true
-        port.close()
         port.terminal(cause)
+        port.close()
     }
 
     companion object {

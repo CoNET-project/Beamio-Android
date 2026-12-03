@@ -74,7 +74,8 @@ internal class VoiceV4BridgeLedger {
         if (reqId !in 1L..9007199254740991L || reqId in entry.requestIds) return false
         // SDK r4 knows only its three original bridge commands. R6 decrypt is
         // host-only; the same generation and unique reqId still apply here.
-        if (command != "voiceV4DecryptInner" && !entry.gate.bindRequest(reqId, command)) return false
+        if (command !in setOf("voiceV4DecryptInner", "voiceV4Hangup") &&
+            !entry.gate.bindRequest(reqId, command)) return false
         entry.requestIds.add(reqId)
         return true
     }

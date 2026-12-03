@@ -15,6 +15,7 @@ internal class VoiceV4AnswerIntent(
         val deadlineMs: Long,
         var shown: Boolean = false,
         var unlockReqId: Long? = null,
+        var unlockKind: String? = null,
         var unlockAck: Boolean = false,
         var resumed: Boolean = false,
     )
@@ -58,26 +59,42 @@ internal class VoiceV4AnswerIntent(
     }
 
     /** Bind exactly one V4 unlock request to the waiting generation before forwarding it to the SDK. */
-    @Synchronized fun bindUnlock(args: JSONObject, reqId: Long, nowMs: Long): Boolean {
+    @Synchronized fun bindUnlock(args: JSONObject, reqId: Long, nowMs: Long, kind: String = "passcodeUnlock"): Boolean {
         val call = ledger.find(args) ?: return false
         val item = waiting[call] ?: return false
-        if (reqId !in 1L..9007199254740991L || item.unlockReqId != null ||
-            request(call, nowMs) == null) return false
+        if (kind !in setOf("passcodeUnlock", "nativeIdentityCheck")) return false
+        if (item.unlockReqId != null || item.unlockAck || request(call, nowMs) == null ||
+            !ledger.bindRequest(call, reqId, "passcodeUnlock")) return false
         item.unlockReqId = reqId
+        item.unlockKind = kind
         return true
+    }
+
+    @Synchronized fun unlockFailed(args: JSONObject, reqId: Long) {
+        val item = ledger.find(args)?.let(waiting::get) ?: return
+        if (item.unlockReqId == reqId) {
+            item.unlockReqId = null
+            item.unlockKind = null
+        }
     }
 
     /** Only the matching SDK success ACK can release this waiting generation. */
     @Synchronized fun unlockAcknowledged(args: JSONObject, ack: JSONObject, nowMs: Long): Boolean {
         val call = ledger.find(args) ?: return false
         val item = waiting[call] ?: return false
+        val result = ack.optJSONObject("result") ?: return false
+        val status = when (item.unlockKind) {
+            "passcodeUnlock" -> "unlocked"
+            "nativeIdentityCheck" -> "match"
+            else -> return false
+        }
         if (request(call, nowMs) == null || item.unlockReqId == null ||
             ack.opt("type") != "ack" || ack.opt("reqId")?.toString() != item.unlockReqId.toString() ||
-            ack.opt("generation") != call.generation ||
-            ack.opt("ok") != true || ack.optJSONObject("result")?.opt("unlocked") != true ||
-            ack.getJSONObject("result").opt("eoa") != call.eoa) return false
+            ack.opt("generation") != call.generation || ack.opt("ok") != true ||
+            result.opt(status) != true || result.opt("eoa") != call.eoa) return false
         item.unlockAck = true
         item.unlockReqId = null
+        item.unlockKind = null
         return true
     }
 

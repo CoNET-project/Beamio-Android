@@ -68,7 +68,7 @@ class InCallActivity : ComponentActivity() {
     ) { granted ->
         Log.i(TAG, "RECORD_AUDIO result granted=$granted")
         if (granted) {
-            BeamioNativeVoiceChannel.retryCaptureAfterMicPermission()
+            retryCallCapture()
         } else {
             Log.w(TAG, "RECORD_AUDIO denied — native media uplink stays silent")
         }
@@ -190,15 +190,19 @@ class InCallActivity : ComponentActivity() {
     private fun ensureMicForVoiceUplink() {
         if (!InCallScreenModel.isLive() && callId.isBlank()) return
         if (BeamioVoiceMicPermission.has(this)) {
-            BeamioNativeVoiceChannel.retryCaptureAfterMicPermission()
+            retryCallCapture()
             return
         }
         // The permission dialog cannot show over the keyguard.
         unlockThen("mic-permission") {
             BeamioVoiceMicPermission.requestIfNeeded(this, recordAudioLauncher) {
-                BeamioNativeVoiceChannel.retryCaptureAfterMicPermission()
+                retryCallCapture()
             }
         }
+    }
+
+    private fun retryCallCapture() {
+        if (!MainActivity.retryVoiceV4Mic(callId, sessionId)) BeamioNativeVoiceChannel.retryCaptureAfterMicPermission()
     }
 
     override fun onPause() {
@@ -492,7 +496,10 @@ class InCallActivity : ComponentActivity() {
         BeamioInCallVideoCapture.start(
             activity = this,
             preview = preview,
-            frameSink = { jpeg, w, h -> BeamioNativeVoiceChannel.sendVideoJpegFrame(jpeg, w, h) },
+            frameSink = { jpeg, w, h ->
+                MainActivity.sendVoiceV4Video(callId, sessionId, jpeg, w, h)
+                    ?: BeamioNativeVoiceChannel.sendVideoJpegFrame(jpeg, w, h)
+            },
         ) { result ->
             videoBusy = false
             if (isFinishing) {
@@ -502,7 +509,7 @@ class InCallActivity : ComponentActivity() {
             if (result.isSuccess) {
                 localVideoOn = true
                 preview?.visibility = View.VISIBLE
-                BeamioNativeVoiceChannel.sendVideoEnableControl(true)
+                if (!MainActivity.ownsVoiceV4(callId, sessionId)) BeamioNativeVoiceChannel.sendVideoEnableControl(true)
                 Log.i(TAG, "local video ON callId=${callId.take(12)}")
             } else {
                 localVideoOn = false
@@ -521,7 +528,7 @@ class InCallActivity : ComponentActivity() {
         if (BeamioInCallVideoCapture.isRunning || wasOn) BeamioInCallVideoCapture.stop()
         findViewById<View>(R.id.in_call_local_preview)?.visibility = View.GONE
         if (wasOn && sendControl) {
-            BeamioNativeVoiceChannel.sendVideoEnableControl(false)
+            if (!MainActivity.ownsVoiceV4(callId, sessionId)) BeamioNativeVoiceChannel.sendVideoEnableControl(false)
             Log.i(TAG, "local video OFF callId=${callId.take(12)}")
         }
         if (!isFinishing) refreshVideoUi()
