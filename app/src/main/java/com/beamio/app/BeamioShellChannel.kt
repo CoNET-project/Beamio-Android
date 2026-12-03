@@ -77,6 +77,8 @@ object BeamioShellChannel {
         "voiceV4AcceptReceived" to Arg.JSON,
         "voiceV4ResumeAnswer" to Arg.JSON,
         "voiceV4Hangup" to Arg.JSON,
+        "voiceV4CreateOffer" to Arg.JSON,
+        "voiceV4DecryptInner" to Arg.JSON,
         "nativeIdentityCheck" to Arg.JSON,
         "uiLockState" to Arg.JSON,
         "incomingCallUnlockShown" to Arg.JSON,
@@ -100,7 +102,7 @@ object BeamioShellChannel {
      * Actions answered off the main thread by [offMainCall] (spec r3sc R4): the trust check hashes the active bundle and the engine
      * call is long. They skip the no-key gate (recovery runs exactly when there is no key). Not registered on any JavascriptInterface.
      */
-    val OFF_MAIN: Set<String> = setOf("nativeRecoverySubmit", "nativeRecoveryCancel", "accountCreateRegister", "secureScreen", "voiceEphemeralPrepare", "voiceEphemeralForget")
+    val OFF_MAIN: Set<String> = setOf("nativeRecoverySubmit", "nativeRecoveryCancel", "accountCreateRegister", "secureScreen", "voiceEphemeralPrepare", "voiceEphemeralForget", "voiceV4CreateOffer", "voiceV4DecryptInner")
 
     /** Handler of [OFF_MAIN] actions, run on [recoveryExecutor]; returns the ack. Set by MainActivity. */
     @Volatile

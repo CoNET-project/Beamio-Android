@@ -131,6 +131,7 @@ class MainActivity : ComponentActivity() {
         @Volatile
         private var activeInstance: MainActivity? = null
         private val voiceV4Ledger = VoiceV4BridgeLedger()
+        private val voiceV4CallerOffer = VoiceV4CallerOffer(voiceV4Ledger)
 
         /** v66 §73: nativeCallHangup event to the page (chat-module event channel). No-op when no page is running. */
         /** Running PWA: deliver the unlock request (same field set as the cold-start parameter). False when no page runs. */
@@ -2258,6 +2259,18 @@ class MainActivity : ComponentActivity() {
         return ack
     }
 
+    private fun answerVoiceV4R6(call: BeamioShellChannel.Decision.Call): JSONObject {
+        val ack = BeamioShellChannel.ack(call.action, call.reqId)
+        if (!shellTrusted()) return ack.put("ok", false).put("error", "not_ready")
+        ShellNoKeyGate.answer(call.action)?.let { return ack.put("ok", false).put("error", it) }
+        return when (call.action) {
+            "voiceV4CreateOffer" -> VoiceV4BridgeAction.createOffer(call.reqId, call.args,
+                voiceV4Ledger, voiceV4CallerOffer, System.currentTimeMillis())
+            "voiceV4DecryptInner" -> VoiceV4BridgeAction.decryptInner(call.reqId, call.args, voiceV4Ledger)
+            else -> ack.put("ok", false).put("error", "unknown_command")
+        }
+    }
+
     /**
      * `accountCreateRegister` on window.BeamioShell (r3si item 63 (3) step 2). The SDK's answer for this reqId comes back only in the
      * BeamioShell reply (it carries the recovery code); every other SDK payload on the same delivery goes to the page as usual. The log holds
@@ -3976,6 +3989,7 @@ class MainActivity : ComponentActivity() {
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun createEmbeddedWebView(jsBridge: CashTreesJsBridge, host: EmbeddedPwaHost): WebView {
+        voiceV4CallerOffer.invalidate()
         voiceV4Ledger.invalidateRuntime()
         val loader = host.assetLoader
             ?: throw IllegalStateException("Embedded PWA asset loader not ready")
@@ -3993,6 +4007,7 @@ class MainActivity : ComponentActivity() {
             BeamioShellChannel.offMainCall = { call ->
                 when (call.action) {
                     "voiceEphemeralPrepare", "voiceEphemeralForget" -> answerVoiceEphemeral(call)
+                    "voiceV4CreateOffer", "voiceV4DecryptInner" -> answerVoiceV4R6(call)
                     ShellAccountCreateAction.REGISTER -> answerAccountRegister(call)
                     ShellAccountCreateAction.SECURE_SCREEN -> answerSecureScreen(call)
                     else -> answerRecoveryAction(call)
@@ -4060,6 +4075,8 @@ class MainActivity : ComponentActivity() {
                 }
 
                 override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
+                    voiceV4CallerOffer.invalidate()
+                    voiceV4Ledger.invalidateRuntime()
                     embeddedTopOrigin = ChatOriginGate.originOf(url) // chat channel origin gate
                     // a reload or navigation ends an open headless recovery session (the SDK sends cancelled to the old page once)
                     NativeRecoveryHeadless.cancel()

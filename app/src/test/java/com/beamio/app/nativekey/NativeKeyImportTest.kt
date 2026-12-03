@@ -28,7 +28,7 @@ class NativeKeyImportTest {
 
     private val pmList = listOf(
         "prepareSystemCall", "cancelPreparedSystemCall", "startSystemCall", "reportIncomingSystemCall", "endSystemCall",
-        "voiceV4AcceptReceived", "voiceV4ResumeAnswer", "voiceV4Hangup",
+        "voiceV4AcceptReceived", "voiceV4ResumeAnswer", "voiceV4Hangup", "voiceV4CreateOffer", "voiceV4DecryptInner",
         "clearOfflineChatAlerts", "notifyBackgroundChat", "postPgpCiphertext", // setNativeChatPgpSecrets removed
         "setNativeVoiceRelayNodes", "setNativeSiNodeRoster", "chatModuleSignResponse", "bindPushIdentity",
         "registerPushDeviceHttp", "saveRecoveryQrToPhotos", "scanRecoveryQr",
@@ -70,6 +70,11 @@ class NativeKeyImportTest {
     fun everyGatedEntryChecksTheGateFirst() {
         val src = File("src/main/java/com/beamio/app/MainActivity.kt").readText()
         for (e in ShellNoKeyGate.GATED) {
+            if (e in setOf("voiceV4CreateOffer", "voiceV4DecryptInner")) {
+                val handler = src.substring(src.indexOf("private fun answerVoiceV4R6("))
+                assertTrue(e, handler.indexOf("ShellNoKeyGate.answer(call.action)") in 0 until handler.indexOf("\"$e\" ->"))
+                continue
+            }
             if (e in setOf("voiceV4AcceptReceived", "voiceV4ResumeAnswer", "voiceV4Hangup")) {
                 val handler = src.substring(src.indexOf("private fun handleShellCall("))
                 assertTrue(e, handler.indexOf("gate?.let") in 0 until handler.indexOf("\"$e\" ->"))

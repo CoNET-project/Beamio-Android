@@ -18,6 +18,8 @@ internal class VoiceV4BridgeLedger {
     private val entries = HashMap<Call, Entry>()
     private var readyEoa: String? = null
 
+    @Synchronized fun runtimeReady(eoa: String): Boolean = readyEoa == eoa
+
     @Synchronized fun setRuntimeReady(eoa: String, ready: Boolean) {
         val next = if (ready && EOA.matches(eoa)) eoa else null
         if (readyEoa != next) entries.clear()

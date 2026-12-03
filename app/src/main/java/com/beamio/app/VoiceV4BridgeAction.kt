@@ -4,6 +4,35 @@ import org.json.JSONObject
 
 /** Dedicated r4 command acknowledgements; no V3 bridge result can grant V4 admission. */
 internal object VoiceV4BridgeAction {
+    fun createOffer(reqId: Any, args: JSONObject, ledger: VoiceV4BridgeLedger,
+                    factory: VoiceV4CallerOffer, nowMs: Long): JSONObject {
+        val base = BeamioShellChannel.ack("voiceV4CreateOffer", reqId)
+        if (args.keys().asSequence().toSet() != setOf("to", "eoa"))
+            return base.put("ok", false).put("error", "bad_request")
+        val eoa = args.opt("eoa") as? String ?: return base.put("ok", false).put("error", "bad_request")
+        val to = args.opt("to") as? String ?: return base.put("ok", false).put("error", "bad_request")
+        if (!ledger.runtimeReady(eoa)) return base.put("ok", false).put("error", "runtime_unavailable")
+        val created = factory.create(eoa, to, nowMs) ?: return base.put("ok", false).put("error", "offer_unavailable")
+        return base.put("generation", created.first.generation).put("ok", true)
+            .put("result", JSONObject().put("offer", created.second))
+    }
+
+    fun decryptInner(reqId: Any, args: JSONObject, ledger: VoiceV4BridgeLedger): JSONObject {
+        val base = BeamioShellChannel.ack("voiceV4DecryptInner", reqId)
+        if (args.keys().asSequence().toSet() != setOf("callId", "sessionId", "eoa", "generation", "armor"))
+            return base.put("ok", false).put("error", "bad_request")
+        val call = ledger.find(args) ?: return base.put("ok", false).put("error", "stale_generation")
+        val id = when (reqId) { is Int -> reqId.toLong(); is Long -> reqId; else -> null }
+            ?: return base.put("ok", false).put("error", "bad_request")
+        if (!ledger.bindRequest(call, id, "voiceV4DecryptInner"))
+            return base.put("ok", false).put("error", "duplicate_request")
+        val armor = args.opt("armor") as? String
+            ?: return checkNotNull(ledger.ack(call, id, error = "bad_request")).put("action", "voiceV4DecryptInner")
+        val result = VoiceV4InnerDecrypt.decrypt(ledger, call, armor)
+        return checkNotNull(ledger.ack(call, id, result = result,
+            error = if (result == null) "decrypt_failed" else null)).put("action", "voiceV4DecryptInner")
+    }
+
     fun answer(action: String, reqId: Any, args: JSONObject, ledger: VoiceV4BridgeLedger,
                nowMs: Long): JSONObject {
         val base = BeamioShellChannel.ack(action, reqId)

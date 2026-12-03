@@ -55,7 +55,7 @@ class BeamioShellChannelTest {
             "clearOfflineChatAlerts", "notifyBackgroundChat", "debugLog", "chatModuleAvailable", "chatModuleIsRunning",
         )
         assertEquals(kept, annotated)
-        assertEquals(35, BeamioShellChannel.ACTIONS.size) // +V4 SDK Prepare/Forget and three r4 lifecycle commands on trusted BeamioShell.
+        assertEquals(37, BeamioShellChannel.ACTIONS.size) // +R6 host offer and inner decrypt on trusted BeamioShell.
         // +nativeIdentityCheck, +uiLockState (qa.8 public entries), +incomingCallUnlockShown (A3),
         // +dismissIncomingSystemCall (v46 §52), +nativeRecoverySubmit, +nativeRecoveryCancel, +shellCapabilities (192, r3sc R4/R5), +accountCreateRegister, +secureScreen (193, r3si item 63)
         for (name in BeamioShellChannel.ACTIONS.keys + listOf("chatModuleCommand", "chatModuleSignResponse")) {
@@ -67,7 +67,7 @@ class BeamioShellChannelTest {
         // Legacy-bridge invariant, amended 2026-11-23 (minimum exposure): the legacy bridge re-exposes every ACTION
         // except the new identity / unlock commands below, which never go out over the sensitive legacy bridge.
         // 192 (r3sc R4): the recovery actions and the capability query never go out over the legacy bridge either.
-        val legacyExcluded = setOf("nativeIdentityCheck", "uiLockState", "incomingCallUnlockShown", "nativeRecoverySubmit", "nativeRecoveryCancel", "shellCapabilities", "accountCreateRegister", "secureScreen", "voiceEphemeralPrepare", "voiceEphemeralForget", "voiceV4AcceptReceived", "voiceV4ResumeAnswer", "voiceV4Hangup")
+        val legacyExcluded = setOf("nativeIdentityCheck", "uiLockState", "incomingCallUnlockShown", "nativeRecoverySubmit", "nativeRecoveryCancel", "shellCapabilities", "accountCreateRegister", "secureScreen", "voiceEphemeralPrepare", "voiceEphemeralForget", "voiceV4AcceptReceived", "voiceV4ResumeAnswer", "voiceV4Hangup", "voiceV4CreateOffer", "voiceV4DecryptInner")
         assertTrue(BeamioShellChannel.ACTIONS.keys.containsAll(legacyExcluded))
         assertEquals(BeamioShellChannel.ACTIONS.keys - legacyExcluded + setOf("chatModuleCommand", "chatModuleSignResponse"), reexposed)
         // The excluded commands have no entry at all on the legacy subclass (nor on the base bridge, checked above).
