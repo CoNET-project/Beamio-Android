@@ -1894,7 +1894,7 @@ class MainActivity : ComponentActivity() {
         }
 
         /**
-         * PWA ciphertext delivery. The shell picks `http://{ip}/post`.
+         * PWA ciphertext delivery. The SDK selects a validated SI HTTPS origin.
          * Payload: `{ requestId, data, excludeIps? }`. Reply via `cashtreesandroid`.
          */
         open fun postPgpCiphertext(json: String) {

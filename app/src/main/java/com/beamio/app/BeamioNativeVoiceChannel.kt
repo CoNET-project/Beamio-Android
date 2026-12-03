@@ -1429,10 +1429,10 @@ object BeamioNativeVoiceChannel {
             Log.w(TAG, "uplink abort — peer session route missing")
             return
         }
-        pickEntryIp(roster, exclude)?.let { entry ->
-            val route = UplinkRoute(routeArmored, roster, exclude, EntryRotation(entry))
+        pickEntry(roster, exclude)?.let { entry ->
+            val route = UplinkRoute(routeArmored, roster, exclude, EntryRotation(entry.ip))
             if (uplinkRoute.compareAndSet(null, route)) {
-                Log.i(TAG, "uplink route first entry=$entry")
+                Log.i(TAG, "uplink route first entry=${entry.ip}")
                 refillEntries(route)
             }
         }
