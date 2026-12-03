@@ -70,7 +70,8 @@ class BeamioTelecomService : ConnectionService() {
         }
         // Caller cancelled / declined / timed out before Telecom got here: no
         // ringing row (answering it would open a call with no peer).
-        if (isIncomingCancelled(callId, originalCallId, sessionId)) {
+        if (isIncomingCancelled(callId, originalCallId, sessionId) ||
+            settledAny(listOf("callEnded"), arrayOf(callId, originalCallId, sessionId))) {
             Log.i(TAG, "createConnection for an incoming call that already ended; returning a failed connection")
             return Connection.createFailedConnection(DisconnectCause(DisconnectCause.CANCELED))
         }
@@ -122,6 +123,8 @@ class BeamioTelecomService : ConnectionService() {
         val callId = request.extras?.getString(EXTRA_CALL_ID).orEmpty()
         val originalCallId = request.extras?.getString(EXTRA_ORIGINAL_CALL_ID).orEmpty()
         val sessionId = request.extras?.getString(EXTRA_SESSION_ID).orEmpty()
+        restoreSettledIncoming(this)
+        if (settledAny(listOf("callEnded"), arrayOf(callId, originalCallId, sessionId))) return
         Log.w(
             TAG,
             "createConnectionFailed → CallStyle/glass fallback " +
@@ -144,10 +147,25 @@ class BeamioTelecomService : ConnectionService() {
     ): Connection {
         val callId = request.address?.schemeSpecificPart.orEmpty()
         val sessionId = request.extras?.getString(EXTRA_SESSION_ID).orEmpty()
+            .ifBlank { MainActivity.outgoingVoiceV4Session(callId).orEmpty() }
+        restoreSettledIncoming(this)
+        if (settledAny(listOf("callEnded"), arrayOf(callId, sessionId))) {
+            return Connection.createFailedConnection(DisconnectCause(DisconnectCause.CANCELED))
+        }
         BeamioCallTiming.mark("telecom-onCreateOutgoingConnection")
         // The status-bar call chip only appears for a CallStyle ongoing notification.
-        BeamioCallForegroundService.showOngoingCall(this, callId, "")
+        BeamioCallForegroundService.showOngoingCall(this, callId, sessionId)
         return BeamioConnection(this, callId, "", "", sessionId, incoming = false)
+    }
+
+    override fun onCreateOutgoingConnectionFailed(
+        connectionManagerPhoneAccount: PhoneAccountHandle?,
+        request: ConnectionRequest,
+    ) {
+        val callId = request.address?.schemeSpecificPart.orEmpty()
+        val sessionId = request.extras?.getString(EXTRA_SESSION_ID).orEmpty()
+            .ifBlank { MainActivity.outgoingVoiceV4Session(callId).orEmpty() }
+        MainActivity.onVoiceV4SystemAction(this, "callEnded", callId, sessionId)
     }
 
     private class BeamioConnection(
@@ -1581,7 +1599,8 @@ class BeamioTelecomService : ConnectionService() {
                 telecom.placeCall(Uri.parse("$PHONE_SCHEME:$callId"), extras)
                 BeamioCallTiming.mark("telecom-placeCall-returned")
             } catch (_: SecurityException) {
-                MainActivity.dispatchSystemCallAction("callFailed", callId)
+                if (!MainActivity.onVoiceV4SystemAction(context, "callEnded", callId, sessionId))
+                    MainActivity.dispatchSystemCallAction("callFailed", callId)
             }
         }
 
@@ -2213,6 +2232,7 @@ class BeamioTelecomService : ConnectionService() {
                     settledCallActions.addAll(settled)
                     persistSettled(context, settled)
                     IncomingCallActivity.finishIfMatching(callId, sessionId)
+                    BeamioCallForegroundService.handoffAnsweredCall(context, callId, sessionId)
                     cancelIncomingNotifications(context, callId, sessionId)
                     // The system Answer ends RINGING. The page is marked active only on four verified channels.
                     val connection = activeConnections[callId] ?: activeConnections[sessionId]

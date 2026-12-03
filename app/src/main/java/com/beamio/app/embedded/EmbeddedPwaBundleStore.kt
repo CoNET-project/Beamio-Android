@@ -653,6 +653,13 @@ open class EmbeddedPwaBundleStore internal constructor(
      */
     fun activeVersion(): String? = readUpdateInfo(activeDir)?.ver
 
+    /** Read-only embedded bundle proof before the cold process creates a WebView. */
+    internal fun verifyActiveEmbeddedForColdWake(): String? = synchronized(lock) {
+        val expectedContent = expectedContentSha256 ?: return@synchronized null
+        val marker = runCatching { File(activeDir, LOADED_CONTENT_MARKER).readText().trim() }.getOrNull()
+        if (expectedContent != marker || !activeVerifiedForExpectedZipLocked()) null else expectedZipSha256
+    }
+
     /** Raised when a downloaded bundle is not staged; [verdict] is recorded in ota-status. */
     class OtaRejected(val verdict: OtaVerdict, message: String) : IllegalStateException(message)
 

@@ -111,6 +111,11 @@ internal class VoiceV4AnswerIntent(
     @Synchronized fun authorized(call: VoiceV4BridgeLedger.Call): Boolean = waiting[call]?.resumed == true &&
         ledger.retainedOffer(call) != null
 
+    @Synchronized fun unlockPending(args: JSONObject, reqId: Long, nowMs: Long): Boolean {
+        val call = ledger.find(args) ?: return false
+        return waiting[call]?.unlockReqId == reqId && request(call, nowMs) != null
+    }
+
     @Synchronized fun end(call: VoiceV4BridgeLedger.Call) {
         if (waiting.remove(call) != null) unbind(call.callId)
     }

@@ -1,0 +1,348 @@
+package com.beamio.app
+
+import network.conet.chat.VoiceV4AcceptFactory
+import network.conet.chat.passcode.PasscodeLayer
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import java.io.File
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
+
+class VoiceV4HostPwaLoopbackTest {
+    private fun withEndpoints(locked: Boolean, test: (Endpoint, Endpoint) -> Unit) {
+        val siPort = System.getenv("V4_SI_PGP_TEST_PORT")?.toIntOrNull()
+        val domain = System.getenv("V4_SI_RELAY_ID")
+        val pwaRoot = System.getenv("V4_PWA_ROOT")
+        assumeTrue("R7 sources and encrypted SI loopback are required", siPort != null && domain != null && pwaRoot != null)
+        val keys = fixture().getJSONArray("keys")
+        val key = keys.getJSONObject(0).getString("publicKey")
+        val relay = BeamioVoiceV3.Relay(checkNotNull(domain), "127.0.0.1", key)
+        val entryArmor = keys.getJSONObject(3).getString("publicKey")
+        val entryDomain = checkNotNull(VoicePgpArmorFingerprint.of(entryArmor)).takeLast(16).uppercase()
+        val entry = BeamioVoiceV3.Relay(entryDomain, "127.0.0.2", entryArmor)
+        val url = "http://127.0.0.1:$siPort/post"
+        Endpoint("1", relay, entry, url, false).use { first ->
+            Endpoint("2", relay, entry, url, locked).use { second -> test(first, second) }
+        }
+    }
+
+    @Test(timeout = 55_000) fun nativeSessionsRunBothPwaRolesThroughOriginalSiWithRoutePgp() {
+        withEndpoints(true) { a, b -> runCall(a, b, cold = true, lose = false) }
+        withEndpoints(false) { a, b -> runCall(b, a, cold = false, lose = true) }
+    }
+
+    @Test(timeout = 55_000) fun browserWorkerExchangesAudioVideoAndSignedEndWithEachAndroidRole() {
+        withEndpoints(false) { host, browser ->
+            assertEquals(true, host.pwa("ready", host.ready()))
+            val offer = host.pwa("create", JSONObject().put("eoa", host.eoa).put("to", browser.eoa)) as JSONObject
+            assertEquals(true, host.pwa("dial"))
+            val callback = browser.pwa("browserAccept", browser.receivedEnvelope(host, offer.toString())
+                .put("testKey", browser.syntheticSigner())) as String
+            assertEquals(true, browser.pwa("workerOpen"))
+            assertEquals(true, host.pwa("callback", host.receivedEnvelope(browser, callback)))
+            exchangeWorkerMedia(host, browser)
+            assertEquals(true, browser.pwa("workerStop", JSONObject().put("notify", true)))
+            assertEquals("authenticated_peer_end", host.pwa("terminal", host.event("voiceV4Terminal")))
+        }
+        withEndpoints(false) { browser, host ->
+            assertEquals(true, host.pwa("ready", host.ready()))
+            val offer = browser.pwa("browserOffer", JSONObject().put("testKey", browser.syntheticSigner())
+                .put("other", host.eoa)) as JSONObject
+            assertEquals(true, host.pwa("incoming", host.receivedEnvelope(browser, offer.toString())
+                .put("eoa", host.eoa).put("report", true)))
+            assertTrue(host.session.systemAnswer(offer.getString("callId"), offer.getString("sessionId")))
+            assertEquals(true, host.pwa("unlock", JSONObject().put("request", host.event("incomingCallUnlockRequest"))
+                .put("eoa", host.eoa).put("locked", false)))
+            val callback = host.pwa("acceptReady", host.event("voiceV4AcceptReady")) as String
+            assertEquals(true, browser.pwa("browserCallback", browser.receivedEnvelope(host, callback)))
+            assertEquals(true, browser.pwa("workerOpen"))
+            exchangeWorkerMedia(host, browser)
+            assertEquals(true, host.pwa("hangup"))
+            assertEquals("local_hangup", host.pwa("terminal", host.event("voiceV4Terminal")))
+            assertEquals("voice_end_v1", browser.pwa("workerPeerEnd"))
+            assertEquals(true, browser.pwa("workerStop"))
+        }
+    }
+
+    private fun exchangeWorkerMedia(host: Endpoint, browser: Endpoint) {
+        val phase = try {
+            host.event("voiceV4CallPhase")
+        } catch (error: AssertionError) {
+            throw AssertionError("Android did not activate. Worker state: ${browser.pwa("workerState")}", error)
+        }
+        assertEquals(true, host.pwa("active", phase))
+        assertEquals(true, browser.pwa("workerActive"))
+        assertTrue(host.runtime!!.sendMedia(0, byteArrayOf(1, 0, 7), host.now()))
+        assertTrue(host.runtime!!.sendMedia(1, byteArrayOf(2, 0, 8), host.now()))
+        assertEquals("[[1,0,7],[2,0,8]]", browser.pwa("workerMedia").toString())
+        for (video in listOf(false, true)) {
+            assertEquals(true, browser.pwa("workerSend", JSONObject().put("video", video)
+                .put("payload", org.json.JSONArray(listOf(9, 0, 5)))))
+            assertArrayEquals(byteArrayOf(9, 0, 5), host.media.poll(2, TimeUnit.SECONDS))
+        }
+    }
+
+    private fun runCall(caller: Endpoint, callee: Endpoint, cold: Boolean, lose: Boolean) {
+        val otherSid = "ab".repeat(16)
+        caller.holdUnrelatedSid(otherSid)
+        try {
+            exchange(caller, callee, cold, lose)
+            assertTrue("terminal must keep unrelated SDK material", VoiceV4LoopbackSdk.holds(otherSid))
+        } finally {
+            caller.forgetUnrelatedSid(otherSid)
+        }
+    }
+
+    private fun exchange(caller: Endpoint, callee: Endpoint, cold: Boolean, lose: Boolean) {
+        assertEquals(true, caller.pwa("ready", caller.ready()))
+        val offer = caller.pwa("create", JSONObject().put("eoa", caller.eoa).put("to", callee.eoa)) as JSONObject
+        assertEquals(true, caller.pwa("dial"))
+        val callId = offer.getString("callId")
+        val sessionId = offer.getString("sessionId")
+        val offerArmor = caller.envelopeFor(offer.toString(), callee)
+        // Cold delivery is the exact body MainActivity adopts after the verified inbox/OS pending action.
+        if (cold) {
+            assertEquals(null, callee.adoptBeforeWebView(offerArmor, caller.eoa))
+            assertTrue(callee.session.systemAnswer(callId, sessionId))
+        }
+        assertEquals(true, callee.pwa("ready", callee.ready()))
+        assertEquals(true, callee.pwa("incoming", JSONObject().put("armor", offerArmor)
+            .put("recipientKey", callee.mailboxKey.getString("privateKey")).put("eoa", callee.eoa).put("report", !cold)))
+        if (!cold) assertTrue(callee.session.systemAnswer(callId, sessionId))
+        val unlock = callee.event("incomingCallUnlockRequest")
+        assertEquals(true, callee.pwa("unlock", JSONObject().put("request", unlock)
+            .put("eoa", callee.eoa).put("locked", cold).put("passcode", TEST_PASSCODE)))
+        val acceptReady = callee.event("voiceV4AcceptReady")
+        val armor = callee.pwa("acceptReady", acceptReady) as String
+        assertTrue(armor.startsWith("-----BEGIN PGP MESSAGE-----"))
+        val callbackArmor = callee.envelopeFor(armor, caller)
+        assertEquals(true, caller.pwa("callback", JSONObject().put("armor", callbackArmor)
+            .put("recipientKey", caller.mailboxKey.getString("privateKey"))))
+        assertEquals(true, caller.pwa("active", caller.event("voiceV4CallPhase")))
+        assertEquals(true, callee.pwa("active", callee.event("voiceV4CallPhase")))
+
+        val left = byteArrayOf(7, 0, 11, 0)
+        val right = byteArrayOf(9, 0, 13, 0)
+        for (kind in 0..1) {
+            assertTrue(caller.runtime!!.sendMedia(kind, left, caller.now()))
+            assertTrue(callee.runtime!!.sendMedia(kind, right, callee.now()))
+            assertArrayEquals(left, callee.media.poll(2, TimeUnit.SECONDS))
+            assertArrayEquals(right, caller.media.poll(2, TimeUnit.SECONDS))
+        }
+
+        val accept = acceptReady.getJSONObject("accept")
+        val ownCaller = listOf("cv", "cV").map { offer.getJSONObject(it).getString("sid") }
+        val ownCallee = listOf("ev", "eV").map { accept.getJSONObject(it).getString("sid") }
+        assertTrue((ownCaller + ownCallee).all(VoiceV4LoopbackSdk::holds))
+        if (lose) {
+            caller.expireLink()
+            assertEquals("connection_lost", caller.pwa("terminal", caller.event("voiceV4Terminal")))
+            assertTrue(callee.session.owns(callId, sessionId))
+            assertTrue(ownCallee.all(VoiceV4LoopbackSdk::holds))
+            callee.expireLink()
+            assertEquals("connection_lost", callee.pwa("terminal", callee.event("voiceV4Terminal")))
+        } else {
+            assertEquals(true, caller.pwa("hangup"))
+            assertEquals("authenticated_peer_end", callee.pwa("terminal", callee.event("voiceV4Terminal")))
+            assertEquals("local_hangup", caller.pwa("terminal", caller.event("voiceV4Terminal")))
+        }
+        caller.workers.submit {}.get(2, TimeUnit.SECONDS)
+        callee.workers.submit {}.get(2, TimeUnit.SECONDS)
+        assertFalse(caller.session.owns(callId, sessionId))
+        assertFalse(callee.session.owns(callId, sessionId))
+        assertTrue((ownCaller + ownCallee).none(VoiceV4LoopbackSdk::holds))
+        assertEquals(1, caller.ended)
+        assertEquals(1, callee.ended)
+    }
+
+    private class Endpoint(digit: String, relay: BeamioVoiceV3.Relay, entry: BeamioVoiceV3.Relay,
+                           url: String, locked: Boolean) :
+        VoiceV4HostSession.Platform, AutoCloseable {
+        private val testKey = digit.repeat(64)
+        val mailboxKey = fixture().getJSONArray("keys").getJSONObject(digit.toInt())
+        val eoa = checkNotNull(network.conet.chat.VoiceV4Wire.recover("loopback",
+            checkNotNull(BeamioNativeEthSigner.signEip191(testKey, "loopback"))))
+        private val offset = AtomicLong()
+        private val messages = LinkedBlockingQueue<JSONObject>()
+        private val events = LinkedBlockingQueue<JSONObject>()
+        val media = LinkedBlockingQueue<ByteArray>()
+        val workers = ScheduledThreadPoolExecutor(1)
+        @Volatile var runtime: VoiceV4CallRuntime? = null
+        @Volatile var ended = 0
+        @Volatile private var keyLoaded = !locked
+        private val salt = PasscodeLayer.newSalt()
+        private val passcodeAad = PasscodeLayer.aadForAccountKey(eoa)
+        private val wrappedTestKey = if (locked) PasscodeLayer.seal(TEST_PASSCODE, salt, passcodeAad,
+            testKey.chunked(2).map { it.toInt(16).toByte() }.toByteArray()) else null
+        private val sdk = VoiceV4LoopbackSdk(eoa) { keyLoaded }
+        private val route = object : VoiceV4HttpPort.Routing {
+            private val routes = listOf(relay, entry)
+            override fun candidates() = routes
+            override fun entry(relay: BeamioVoiceV3.Relay) = routes.single { it != relay }
+            override fun tempSig(sid: String, text: String) =
+                sdk.tempSig(sid, text).takeIf { it.opt("ok") == true }?.optString("sig")
+            override fun forget(sid: String) = sdk.forget(sid)
+            override fun url(entry: String) = url
+        }
+        private val ledger = VoiceV4BridgeLedger()
+        private val caller = VoiceV4CallerOffer(ledger, object : VoiceV4CallerOffer.Api {
+            override fun prepare(sid: String) = sdk.prepare("caller", sid)
+            override fun sign(eoa: String, canonical: String) = this@Endpoint.sign(eoa, canonical)
+            override fun forget(sid: String) = route.forget(sid)
+        })
+        private val callee = VoiceV4CalleeAccept(ledger, object : VoiceV4CalleeAccept.Api {
+            override fun prepare(sid: String) = sdk.prepare("callee", sid)
+            override fun create(offer: JSONObject, ev: JSONObject, eV: JSONObject, nowMs: Long, notAfter: Long) =
+                VoiceV4AcceptFactory.create(offer, ev, eV, eoa, nowMs, notAfter, 0, 0) { sign(eoa, it) }
+            override fun forget(sid: String) = route.forget(sid)
+        })
+        val session = VoiceV4HostSession(ledger, caller, callee,
+            VoiceV4AnswerIntent(ledger, sdk::bind, sdk::authorize, sdk::unbind),
+            this, ::now, sdk::decrypt)
+
+        private val pwaProcess = ProcessBuilder("node", "../scripts/voice-v4-pwa-native-loopback.cjs")
+            .directory(File(".")).redirectError(ProcessBuilder.Redirect.INHERIT).start()
+        private val input = pwaProcess.outputStream.bufferedWriter()
+        private var req = 0
+        init {
+            Thread({
+                pwaProcess.inputStream.bufferedReader().useLines { lines ->
+                    lines.forEach { messages.add(JSONObject(it)) }
+                }
+            }, "pwa-loopback-reader").apply { isDaemon = true }.start()
+        }
+
+        fun now() = System.currentTimeMillis() + offset.get()
+        fun syntheticSigner() = "0x$testKey"
+        fun receivedEnvelope(sender: Endpoint, text: String): JSONObject = JSONObject()
+            .put("armor", sender.envelopeFor(text, this)).put("recipientKey", mailboxKey.getString("privateKey"))
+        fun holdUnrelatedSid(sid: String) { assertTrue(sdk.prepare("caller", sid).optBoolean("ok")) }
+        fun forgetUnrelatedSid(sid: String) = sdk.forget(sid)
+        fun ready(): JSONObject {
+            assertTrue(session.ready(eoa))
+            return event("voiceV4NativeReady")
+        }
+        fun envelopeFor(text: String, recipient: Endpoint): String {
+            val envelope = JSONObject().put("from", eoa).put("signMessage", checkNotNull(sign(eoa, text)))
+                .put("text", text).put("timestamp", now())
+            return BeamioNativeRoutePgp.encryptToRoute(recipient.mailboxKey.getString("publicKey"), envelope.toString())
+        }
+        fun adoptBeforeWebView(armor: String, expectedSigner: String): String? {
+            val base64 = checkNotNull(VoiceV4LoopbackSdk.decryptEnvelope(mailboxKey.getString("privateKey"), armor))
+            val clear = String(java.util.Base64.getDecoder().decode(base64), Charsets.UTF_8)
+            val offer = checkNotNull(VoiceSignalTrust.verifiedInner(clear, expectedSigner))
+            val args = JSONObject().put("callId", offer.getString("callId")).put("sessionId", offer.getString("sessionId"))
+                .put("proto", 4).put("offer", offer).put("peerAddress", expectedSigner).put("to", eoa)
+            assertTrue(session.ready(eoa))
+            event("voiceV4NativeReady")
+            return session.incoming(args)
+        }
+        fun expireLink() {
+            offset.addAndGet(25_001)
+            runtime!!.tick(now())
+        }
+        fun event(action: String): JSONObject {
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(12)
+            while (System.nanoTime() < deadline) {
+                val payload = events.poll(200, TimeUnit.MILLISECONDS)
+                if (payload?.optString("action") == action) return payload
+            }
+            throw AssertionError("Host did not emit $action")
+        }
+        fun pwa(op: String, data: JSONObject = JSONObject()): Any? {
+            val id = ++req
+            write(JSONObject().put("id", id).put("op", op).put("data", data))
+            while (true) {
+                val message = messages.poll(12, TimeUnit.SECONDS)
+                    ?: throw AssertionError("PWA loopback timed out in $op")
+                when (message.optString("channel")) {
+                    "shell" -> shell(message.getJSONObject("body"))
+                    "chat" -> chat(message.getJSONObject("body"))
+                    else -> {
+                        assertEquals(id, message.getInt("id"))
+                        assertFalse("PWA $op refused: ${message.optString("error")}", message.has("error"))
+                        return message.opt("result")
+                    }
+                }
+            }
+        }
+        private fun write(message: JSONObject) {
+            input.write(message.toString())
+            input.newLine()
+            input.flush()
+        }
+        private fun shell(raw: JSONObject) {
+            val decision = BeamioShellChannel.decide(raw.toString(), ChatOriginGate.TRUSTED, true)
+                as BeamioShellChannel.Decision.Call
+            val args = decision.args
+            val ack = when (decision.action) {
+                "voiceV4CreateOffer" -> session.createOffer(decision.reqId, args)
+                "voiceV4DecryptInner" -> session.decrypt(decision.reqId, args)
+                "reportIncomingSystemCall", "startSystemCall", "incomingCallUnlockShown" -> {
+                    val error = when (decision.action) {
+                        "reportIncomingSystemCall" -> session.incoming(args)
+                        "startSystemCall" -> session.dial(args)
+                        else -> if (session.shown(args)) null else "stale_generation"
+                    }
+                    BeamioShellChannel.ack(decision.action, decision.reqId).put("ok", error == null)
+                        .apply { if (error != null) put("error", error); if (args.has("generation")) put("generation", args.opt("generation")) }
+                }
+                else -> session.command(decision.action, decision.reqId, args)
+            }
+            write(JSONObject().put("channel", "shellAck").put("body", ack))
+            session.afterAck(decision.action, args, ack)
+        }
+        private fun chat(body: JSONObject) {
+            val ack = if (body.opt("type") == "passcodeStatus") JSONObject()
+                .put("type", "ack").put("reqId", body.get("reqId")).put("ok", true)
+                .put("result", JSONObject().put("nativeLocked", !keyLoaded))
+            else VoiceV4UnlockBridge.answer(body, true, session, { account, pin, callId ->
+                val request = JSONObject().put("eoa", account).put("passcode", pin).put("callId", callId)
+                val admitted = sdk.admitsPasscode(request)
+                val opened = if (admitted) wrappedTestKey?.let { PasscodeLayer.open(pin, salt, passcodeAad, it) } else null
+                if (opened != null) {
+                    opened.fill(0)
+                    keyLoaded = true
+                    JSONObject().put("ok", true).put("result", JSONObject().put("unlocked", true).put("eoa", account))
+                } else JSONObject().put("ok", false).put("error", "locked")
+            }, { account -> sdk.identity(account, keyLoaded) })
+            assertTrue("Bound bridge refused ${body.optString("type")}: ${ack.optString("error")}", ack.optBoolean("ok"))
+            if (ack.has("generation")) {
+                val stale = JSONObject(ack.toString()).put("generation", "0".repeat(32))
+                write(JSONObject().put("channel", "chatAck").put("body", stale))
+            }
+            write(JSONObject().put("channel", "chatAck").put("body", ack))
+        }
+        override fun account() = eoa
+        override fun event(body: JSONObject) { events.add(body) }
+        override fun ring(call: VoiceV4BridgeLedger.Call, peer: String) = Unit
+        override fun dial(call: VoiceV4BridgeLedger.Call, peer: String, prepareId: String) = Unit
+        override fun promote(call: VoiceV4BridgeLedger.Call, peer: String, runtime: VoiceV4CallRuntime) { this.runtime = runtime }
+        override fun end(call: VoiceV4BridgeLedger.Call) { ended++ }
+        override fun later(delayMs: Long, action: () -> Unit) { workers.schedule(action, delayMs, TimeUnit.MILLISECONDS) }
+        override fun work(action: () -> Unit) { workers.execute(action) }
+        override fun transport(call: VoiceV4BridgeLedger.Call, peer: String, payer: String, active: () -> Unit,
+                               terminal: (String) -> Unit) = VoiceV4HttpPort(payer, route, { _, bytes -> media.add(bytes) }, active, terminal)
+        override fun sign(account: String, text: String): String? =
+            if (eoa == account) BeamioNativeEthSigner.signEip191(testKey, text) else null
+
+        override fun close() {
+            session.invalidate()
+            workers.setExecuteExistingDelayedTasksAfterShutdownPolicy(false)
+            workers.shutdown()
+            workers.awaitTermination(4, TimeUnit.SECONDS)
+            input.close()
+            if (!pwaProcess.waitFor(2, TimeUnit.SECONDS)) pwaProcess.destroy()
+        }
+    }
+
+    companion object {
+        private const val TEST_PASSCODE = "249781"
+        private fun fixture() = JSONObject(checkNotNull(VoiceV4HostPwaLoopbackTest::class.java.classLoader
+            ?.getResource("voice-v4/fixtures/test-only-pgp.json")).readText())
+    }
+}

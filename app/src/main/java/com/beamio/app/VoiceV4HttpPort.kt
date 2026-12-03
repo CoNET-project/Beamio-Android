@@ -16,7 +16,7 @@ internal class VoiceV4HttpPort(
 ) : VoiceV4CallRuntime.Port {
     interface Routing {
         fun candidates(): List<BeamioVoiceV3.Relay>
-        fun entry(relay: BeamioVoiceV3.Relay): String?
+        fun entry(relay: BeamioVoiceV3.Relay): BeamioVoiceV3.Relay?
         fun tempSig(sid: String, text: String): String?
         fun forget(sid: String)
         fun timestampSeconds(): Long = System.currentTimeMillis() / 1_000L
@@ -65,10 +65,12 @@ internal class VoiceV4HttpPort(
             if (relay != null) {
                 val command = VoiceV4RelayWire.listenCommand(channel, pay, payer, relay.domain,
                     routing.timestampSeconds(), routing::tempSig)
-                val armor = command?.let { runCatching { BeamioNativeRoutePgp.encryptToRoute(relay.armor, it.toString()) }.getOrNull() }
                 val entry = routing.entry(relay)
+                val armor = if (command != null && entry != null) wrap(entry, relay) {
+                    BeamioNativeRoutePgp.encryptToRoute(relay.armor, command.toString())
+                } else null
                 if (armor != null && entry != null && !closed.get()) {
-                    VoiceV4RelayHttp.listen(entry, armor, sid, { !closed.get() && handle.isLive() }, { event ->
+                    VoiceV4RelayHttp.listen(entry.ip, armor, sid, { !closed.get() && handle.isLive() }, { event ->
                         when (event) {
                             VoiceV4SseParser.Event.Ready -> {
                                 delay = 1_000L
@@ -95,8 +97,8 @@ internal class VoiceV4HttpPort(
         for (relay in listOfNotNull(cached) + pool.shuffled().filter { it != cached }) {
             if (closed.get()) break
             val entry = routing.entry(relay) ?: continue
-            val armor = runCatching { BeamioNativeRoutePgp.encryptBinaryToRoute(relay.armor, literal) }.getOrNull() ?: continue
-            when (val reply = VoiceV4RelayHttp.post(entry, armor, routing::url)) {
+            val armor = wrap(entry, relay) { BeamioNativeRoutePgp.encryptBinaryToRoute(relay.armor, literal) } ?: continue
+            when (val reply = VoiceV4RelayHttp.post(entry.ip, armor, routing::url)) {
                 VoiceV4RelayReply.Accepted -> {
                     routes[sid] = relay
                     return reply
@@ -107,6 +109,11 @@ internal class VoiceV4HttpPort(
         }
         routes.remove(sid)
         return if (missing) VoiceV4RelayReply.TargetMissing else VoiceV4RelayReply.Unknown
+    }
+
+    private fun wrap(entry: BeamioVoiceV3.Relay, relay: BeamioVoiceV3.Relay, inner: () -> String): String? {
+        if (entry.domain.equals(relay.domain, ignoreCase = true) || entry.armor.trim() == relay.armor.trim()) return null
+        return runCatching { BeamioNativeRoutePgp.encryptBinaryToRoute(entry.armor, inner().toByteArray(Charsets.UTF_8)) }.getOrNull()
     }
 
     override fun media(kind: Int, payload: ByteArray) = onMedia(kind, payload)
@@ -148,10 +155,12 @@ internal class VoiceV4HttpPort(
             return BeamioVoiceV3.RelayNodes.all().filter { it.ip !in excluded }
         }
 
-        override fun entry(relay: BeamioVoiceV3.Relay): String? {
+        override fun entry(relay: BeamioVoiceV3.Relay): BeamioVoiceV3.Relay? {
             val sec = secrets() ?: return null
             val blocked = excluded(sec) ?: return null
-            return BeamioSiCipherPost.getRandomNode(BeamioNativeVoiceSignaling.rosterOf(sec), blocked + relay.ip)?.ip
+            val routes = BeamioVoiceV3.RelayNodes.all().associateBy { it.ip }
+            val eligible = BeamioNativeVoiceSignaling.rosterOf(sec).filter { it.ip in routes }
+            return BeamioSiCipherPost.getRandomNode(eligible, blocked + relay.ip)?.let { routes[it.ip] }
         }
 
         override fun tempSig(sid: String, text: String) =

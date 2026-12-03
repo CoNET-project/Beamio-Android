@@ -10,6 +10,7 @@ internal class VoiceV4HostSession(
     private val answer: VoiceV4AnswerIntent,
     private val platform: Platform,
     private val clock: () -> Long = System::currentTimeMillis,
+    private val decryptInner: (String, String) -> JSONObject = VoiceV4Keys.shared::decryptInner,
 ) {
     interface Platform {
         fun account(): String?
@@ -29,6 +30,8 @@ internal class VoiceV4HostSession(
         @Volatile var systemStarted = false
         @Volatile var active = false
         @Volatile var runtime: VoiceV4CallRuntime? = null
+        var hangupRequested = false
+        var hangupAcknowledged = false
         var verifiedAccept: JSONObject? = null
         var constructing = false
     }
@@ -63,6 +66,20 @@ internal class VoiceV4HostSession(
 
     fun identity(callId: String, sessionId: String): VoiceV4BridgeLedger.Call? =
         current?.call?.takeIf { it.sessionId == sessionId && (it.callId == callId || it.sessionId == callId) }
+
+    fun outgoingSession(callId: String): String? = current?.call?.takeIf { it.callId == callId &&
+        ledger.retainedOffer(it)?.optString("from") == it.eoa }?.sessionId
+
+    @Synchronized fun requestSystemHangup(call: VoiceV4BridgeLedger.Call): Boolean {
+        val item = current?.takeIf { it.call == call && it.active && !it.hangupRequested } ?: return false
+        item.hangupRequested = true
+        platform.later(2_000L) {
+            synchronized(this) {
+                if (current === item && !item.hangupAcknowledged) finish(item, "local_hangup")
+            }
+        }
+        return true
+    }
 
     fun createOffer(reqId: Any, args: JSONObject): JSONObject {
         val ack = BeamioShellChannel.ack("voiceV4CreateOffer", reqId)
@@ -128,6 +145,7 @@ internal class VoiceV4HostSession(
         val item = current?.takeIf { owns(callId, sessionId) } ?: return false
         if (live(item) && answer.answer(item.call, clock()) != null) {
             replayUnlock()
+            scheduleUnlockReplay(item)
             return true
         }
         if (answer.request(item.call, clock()) == null) finish(item, "connection_lost")
@@ -136,8 +154,19 @@ internal class VoiceV4HostSession(
 
     @Synchronized fun replayUnlock() {
         val item = current ?: return
-        if (!live(item) || item.verifiedAccept != null) return
+        if (!live(item) || answer.authorized(item.call)) return
         answer.request(item.call, clock())?.let { platform.event(it.put("action", "incomingCallUnlockRequest")) }
+    }
+
+    private fun scheduleUnlockReplay(item: Running) {
+        platform.later(1_000L) {
+            synchronized(this) {
+                if (current === item && live(item) && !answer.authorized(item.call)) {
+                    replayUnlock()
+                    scheduleUnlockReplay(item)
+                }
+            }
+        }
     }
 
     fun shown(args: JSONObject): Boolean = answer.shown(args, clock())
@@ -145,11 +174,13 @@ internal class VoiceV4HostSession(
         platform.account() == args.opt("eoa") && answer.bindUnlock(args, reqId, clock(), kind)
     fun finishUnlock(args: JSONObject, ack: JSONObject): Boolean =
         platform.account() == args.opt("eoa") && answer.unlockAcknowledged(args, ack, clock())
+    fun unlockPending(args: JSONObject, reqId: Long): Boolean =
+        platform.account() == args.opt("eoa") && answer.unlockPending(args, reqId, clock())
     fun unlockFailed(args: JSONObject, reqId: Long) = answer.unlockFailed(args, reqId)
 
     fun decrypt(reqId: Any, args: JSONObject): JSONObject {
         if (args.opt("eoa") != platform.account()) return refused(BeamioShellChannel.ack("voiceV4DecryptInner", reqId), "stale_generation")
-        return VoiceV4BridgeAction.decryptInner(reqId, args, ledger)
+        return VoiceV4BridgeAction.decryptInner(reqId, args, ledger, decryptInner)
     }
 
     @Synchronized fun command(action: String, reqId: Any, args: JSONObject): JSONObject {
@@ -207,7 +238,11 @@ internal class VoiceV4HostSession(
                 }
             }
             "voiceV4AcceptReceived" -> startTransport(item)
-            "voiceV4Hangup" -> platform.work { item.runtime?.hangup(clock()) }
+            "voiceV4Hangup" -> {
+                if (item.hangupAcknowledged) return
+                item.hangupAcknowledged = true
+                platform.work { item.runtime?.hangup(clock()) }
+            }
         }
     }
 

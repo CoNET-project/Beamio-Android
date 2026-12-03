@@ -70,14 +70,9 @@ class NativeKeyImportTest {
     fun everyGatedEntryChecksTheGateFirst() {
         val src = File("src/main/java/com/beamio/app/MainActivity.kt").readText()
         for (e in ShellNoKeyGate.GATED) {
-            if (e in setOf("voiceV4CreateOffer", "voiceV4DecryptInner")) {
-                val handler = src.substring(src.indexOf("private fun answerVoiceV4R6("))
-                assertTrue(e, handler.indexOf("ShellNoKeyGate.answer(call.action)") in 0 until handler.indexOf("\"$e\" ->"))
-                continue
-            }
-            if (e in setOf("voiceV4AcceptReceived", "voiceV4ResumeAnswer", "voiceV4Hangup")) {
-                val handler = src.substring(src.indexOf("private fun handleShellCall("))
-                assertTrue(e, handler.indexOf("gate?.let") in 0 until handler.indexOf("\"$e\" ->"))
+            if (e in setOf("voiceV4CreateOffer", "voiceV4DecryptInner", "voiceV4AcceptReceived", "voiceV4ResumeAnswer", "voiceV4Hangup")) {
+                val handler = src.substringAfter("private fun answerVoiceV4R6(").substringBefore("\n    }")
+                assertTrue(e, handler.indexOf("ShellNoKeyGate.answer(call.action)") in 0 until handler.indexOf("\"$e\""))
                 continue
             }
             // the sensitive entries are plain `open fun` on the base bridge (reached via window.BeamioShell / the legacy subclass).

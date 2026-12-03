@@ -34,6 +34,7 @@ internal object VoiceV4UnlockBridge {
                 JSONObject().put("match", result.opt("match")).put("eoa", account)
             if (sdkResult == null) return fail("unlock_unavailable")
             val success = JSONObject(ack.toString()).put("ok", true).put("result", sdkResult)
+            if (!needsPasscode && sdkResult.opt("match") == false && session.unlockPending(body, id)) return success
             return if (session.finishUnlock(body, success)) success else fail("unlock_not_confirmed")
         } finally {
             session.unlockFailed(body, id)

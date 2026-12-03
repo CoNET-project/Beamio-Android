@@ -36,6 +36,7 @@ internal object VoiceV4RelayHttp {
             val url = urlFor(entryIp) ?: return VoiceV4RelayReply.Unknown
             connection = (URL(url).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
+                instanceFollowRedirects = false
                 connectTimeout = 6_000
                 readTimeout = 6_000
                 doOutput = true
@@ -64,6 +65,7 @@ internal object VoiceV4RelayHttp {
             val url = urlFor(entryIp) ?: return false
             connection = (URL(url).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
+                instanceFollowRedirects = false
                 connectTimeout = 12_000
                 readTimeout = 12_000
                 doOutput = true
@@ -74,7 +76,8 @@ internal object VoiceV4RelayHttp {
             connection.outputStream.use {
                 it.write(JSONObject().put("data", armoredCommand).toString().toByteArray(Charsets.UTF_8))
             }
-            if (connection.responseCode !in 200..299) return false
+            if (connection.responseCode !in 200..299 ||
+                connection.contentType?.substringBefore(';')?.trim() != "text/event-stream") return false
             val parser = VoiceV4SseParser(sid)
             val ready = VoiceV4ListenReadyGate()
             InputStreamReader(connection.inputStream, Charsets.UTF_8).use { reader ->

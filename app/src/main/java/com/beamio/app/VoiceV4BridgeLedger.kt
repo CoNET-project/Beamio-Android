@@ -14,7 +14,7 @@ internal class VoiceV4BridgeLedger {
     )
 
     private data class Entry(val call: Call, val offer: JSONObject, val gate: VoiceV4GenerationGate,
-                             var accepted: Boolean = false, var ended: Boolean = false,
+                             var accepted: Boolean = false,
                              val requestIds: MutableSet<Long> = HashSet())
     private val entries = HashMap<Call, Entry>()
     private val createRequestIds = HashSet<Long>()
@@ -59,18 +59,18 @@ internal class VoiceV4BridgeLedger {
     }
 
     @Synchronized fun matches(call: Call, args: JSONObject): Boolean =
-        entries[call]?.takeIf { !it.ended }?.gate?.matches(args) == true
+        entries[call]?.gate?.matches(args) == true
 
     @Synchronized fun find(args: JSONObject): Call? =
         entries.keys.firstOrNull { matches(it, args) }
 
     /** A snapshot of the verified original, never a bridge-supplied replacement. */
     @Synchronized fun retainedOffer(call: Call): JSONObject? =
-        entries[call]?.takeIf { !it.ended && readyEoa == call.eoa }
+        entries[call]?.takeIf { readyEoa == call.eoa }
             ?.offer?.let { JSONObject(it.toString()) }
 
     @Synchronized fun bindRequest(call: Call, reqId: Long, command: String): Boolean {
-        val entry = entries[call]?.takeIf { !it.ended && readyEoa == call.eoa } ?: return false
+        val entry = entries[call]?.takeIf { readyEoa == call.eoa } ?: return false
         if (reqId !in 1L..9007199254740991L || reqId in entry.requestIds) return false
         // SDK r4 knows only its three original bridge commands. R6 decrypt is
         // host-only; the same generation and unique reqId still apply here.
@@ -90,7 +90,6 @@ internal class VoiceV4BridgeLedger {
     @Synchronized fun acceptReceived(call: Call, bridgeOffer: JSONObject, accept: JSONObject, nowMs: Long): String? {
         if (readyEoa != call.eoa) return "runtime_unavailable"
         val entry = entries[call] ?: return "stale_generation"
-        if (entry.ended) return "call_ended"
         if (entry.accepted) return "replayed_accept"
         val error = VoiceV4Admission.offerError(entry.offer, entry.offer.optString("to"), nowMs)
             ?: VoiceV4AcceptFactory.verifyReceived(entry.offer, bridgeOffer, accept, call.eoa, nowMs)
@@ -102,10 +101,7 @@ internal class VoiceV4BridgeLedger {
     /** First authenticated cause wins; the caller performs media, Telecom and page cleanup. */
     @Synchronized fun terminal(call: Call, cause: String): Boolean {
         if (cause !in setOf("authenticated_peer_end", "local_hangup", "connection_lost")) return false
-        val entry = entries[call] ?: return false
-        if (entry.ended) return false
-        entry.ended = true
-        return true
+        return entries.remove(call) != null
     }
 
     companion object { private val EOA = Regex("^0x[0-9a-f]{40}$") }

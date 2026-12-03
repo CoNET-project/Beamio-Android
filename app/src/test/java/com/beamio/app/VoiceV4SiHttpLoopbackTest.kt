@@ -65,11 +65,11 @@ class VoiceV4SiHttpLoopbackTest {
         try {
             assertTrue(caller.start(now))
             assertTrue(callee.start(now))
-            repeat(80) {
+            repeat(80) { i ->
                 if (callerPort.ready.count == 0L && calleePort.ready.count == 0L) return@repeat
                 Thread.sleep(50)
-                caller.tick(now)
-                callee.tick(now)
+                caller.tick(now + i * 50L)
+                callee.tick(now + i * 50L)
             }
             assertTrue("caller active", callerPort.ready.await(2, TimeUnit.SECONDS))
             assertTrue("callee active", calleePort.ready.await(2, TimeUnit.SECONDS))

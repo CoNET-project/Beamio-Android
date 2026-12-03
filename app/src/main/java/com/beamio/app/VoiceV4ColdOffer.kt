@@ -8,11 +8,19 @@ import network.conet.chat.BeamioChatPgpStore
 import network.conet.chat.BeamioConetChatCallSignal
 import org.json.JSONObject
 
-/** Bridge compatibility is checked against the actual loaded PWA version. */
+/** Require the manifest bit bound to the verified ZIP. r6 and r7 share a source version. */
 internal object VoiceV4PwaCompatibility {
-    // Populate after the r7 handoff and its bridge vectors have been verified.
-    private val supportedVersions = emptySet<String>()
-    fun supports(version: String?): Boolean = version != null && version in supportedVersions
+    const val CAPABILITY = "voice.v4.native-answer-generation"
+
+    fun supports(activeSha: String?, manifestSha: String = BuildConfig.PWA_CAPABILITIES_ZIP_SHA256,
+                 capabilities: String = BuildConfig.PWA_CAPABILITIES): Boolean =
+        activeSha != null && manifestSha.matches(Regex("^[0-9a-f]{64}$")) && activeSha == manifestSha &&
+            CAPABILITY in capabilities.split(',')
+
+    fun canWake(context: Context): Boolean {
+        if (!supports(BuildConfig.PWA_ZIP_SHA256)) return false
+        return supports(EmbeddedPwaHost(context).bundleStore.verifyActiveEmbeddedForColdWake())
+    }
 }
 
 /** Verified SDK inbox delivery and the original system Answer, held in process memory only. */
@@ -21,6 +29,9 @@ internal object VoiceV4ColdOffer {
     private var pending: Pending? = null
     private var offers: VoiceOfferDedupeStore? = null
     private val main = Handler(Looper.getMainLooper())
+    private val mailbox = java.util.concurrent.Executors.newSingleThreadExecutor { task ->
+        Thread(task, "voice-v4-inbox").apply { isDaemon = true }
+    }
 
     fun observe(context: Context, payload: JSONObject) {
         val event = payload.optJSONObject("event") ?: return
@@ -33,7 +44,11 @@ internal object VoiceV4ColdOffer {
         val offer = signal.signalJson?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return
         if (offer.opt("proto") != 4 || message.opt("from") != offer.opt("from")) return
         val app = context.applicationContext
-        if (!VoiceV4PwaCompatibility.supports(EmbeddedPwaHost(app).bundleStore.activeVersion())) return
+        mailbox.execute { retain(app, offer) }
+    }
+
+    private fun retain(app: Context, offer: JSONObject) {
+        if (!VoiceV4PwaCompatibility.canWake(app)) return
         val account = BeamioChatPgpStore.load(app)?.eoa?.trim()?.lowercase() ?: return
         val now = System.currentTimeMillis()
         if (VoiceV4Admission.offerError(offer, account, now) != null) return
@@ -52,8 +67,12 @@ internal object VoiceV4ColdOffer {
                     offer.getLong("expiresAt")) !is VoiceOfferAdmission.Verdict.Admit) return
             pending = Pending(body, deadline)
         }
-        BeamioTelecomService.reportIncoming(app, callId, signer, "", sessionId)
-        MainActivity.requestMailboxWake()
+        main.post {
+            if (owns(callId, sessionId)) {
+                BeamioTelecomService.reportIncoming(app, callId, signer, "", sessionId)
+                MainActivity.requestMailboxWake()
+            }
+        }
         main.postDelayed({
             if (!MainActivity.managesVoiceV4(callId, sessionId) && clear(callId, sessionId))
                 BeamioTelecomService.endVoiceV4(app, callId, sessionId)

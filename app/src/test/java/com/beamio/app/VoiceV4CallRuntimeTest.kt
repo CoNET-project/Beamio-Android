@@ -49,6 +49,7 @@ class VoiceV4CallRuntimeTest {
             now, calleePort, { BeamioNativeEthSigner.signEip191("22".repeat(32), it) }, { now }))
         assertTrue(caller.start(now))
         assertTrue(callee.start(now))
+        now += 1_000L
         caller.tick(now)
         callee.tick(now)
         assertEquals(1, callerPort.activeCount)
@@ -73,6 +74,7 @@ class VoiceV4CallRuntimeTest {
             now, p2, { BeamioNativeEthSigner.signEip191("22".repeat(32), it) }, { now }))
         assertTrue(a.start(now))
         assertTrue(b.start(now))
+        now += 1_000L
         a.tick(now)
         b.tick(now)
         assertEquals(1, p1.activeCount)

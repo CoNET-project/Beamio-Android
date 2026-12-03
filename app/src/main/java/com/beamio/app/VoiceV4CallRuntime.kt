@@ -99,6 +99,10 @@ internal class VoiceV4CallRuntime private constructor(
             synchronized(this) {
                 readySending.remove(sid)
                 if (terminalReported) return
+                if (!state.active && clock() >= deadlineMs) {
+                    terminate("connection_lost")
+                    return
+                }
                 if (accepted) {
                     readySent.add(sid)
                     state.noteOutboundReadyAccepted(sid, clock())
@@ -109,15 +113,18 @@ internal class VoiceV4CallRuntime private constructor(
         synchronized(this) {
             if (frames.isNotEmpty() && !state.active &&
                 frames.any { (sid, _) -> sid !in readySent }) {
-                // The initial tick can retry immediately when the opposite listener finishes its first handshake.
-                if (nextReadyAt != 0L) readyBackoff = (readyBackoff * 2).coerceAtMost(8_000L)
-                nextReadyAt = if (nextReadyAt == 0L) nowMs else nowMs + readyBackoff / 2
+                nextReadyAt = nowMs + readyBackoff
+                readyBackoff = (readyBackoff * 2).coerceAtMost(8_000L)
             }
         }
     }
 
     @Synchronized fun onBlob(sid: String, blob: ByteArray, nowMs: Long) {
         if (terminalReported) return
+        if (!state.active && nowMs >= deadlineMs) {
+            terminate("connection_lost")
+            return
+        }
         when (val received = state.receive(sid, blob, nowMs)) {
             is VoiceV4ChannelState.Receive.Media -> if (state.active) port.media(received.kind, received.payload)
             is VoiceV4ChannelState.Receive.Ready -> reportActive()

@@ -20,7 +20,8 @@ internal object VoiceV4BridgeAction {
             .put("result", JSONObject().put("offer", created.second))
     }
 
-    fun decryptInner(reqId: Any, args: JSONObject, ledger: VoiceV4BridgeLedger): JSONObject {
+    fun decryptInner(reqId: Any, args: JSONObject, ledger: VoiceV4BridgeLedger,
+                     decrypt: (String, String) -> JSONObject = VoiceV4Keys.shared::decryptInner): JSONObject {
         val base = BeamioShellChannel.ack("voiceV4DecryptInner", reqId)
         if (args.keys().asSequence().toSet() != setOf("callId", "sessionId", "eoa", "generation", "armor"))
             return base.put("ok", false).put("error", "bad_request")
@@ -31,7 +32,7 @@ internal object VoiceV4BridgeAction {
             return base.put("ok", false).put("error", "duplicate_request")
         val armor = args.opt("armor") as? String
             ?: return checkNotNull(ledger.ack(call, id, error = "bad_request")).put("action", "voiceV4DecryptInner")
-        val result = VoiceV4InnerDecrypt.decrypt(ledger, call, armor)
+        val result = VoiceV4InnerDecrypt.decrypt(ledger, call, armor, decrypt)
         return checkNotNull(ledger.ack(call, id, result = result,
             error = if (result == null) "decrypt_failed" else null)).put("action", "voiceV4DecryptInner")
     }

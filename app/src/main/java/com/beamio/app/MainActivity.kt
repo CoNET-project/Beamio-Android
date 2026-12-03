@@ -136,6 +136,8 @@ class MainActivity : ComponentActivity() {
         internal fun managesVoiceV4(callId: String, sessionId: String): Boolean =
             activeInstance?.voiceV4?.owns(callId, sessionId) == true
 
+        internal fun outgoingVoiceV4Session(callId: String): String? = activeInstance?.voiceV4?.outgoingSession(callId)
+
         internal fun onVoiceV4SystemAction(context: Context, action: String, callId: String, sessionId: String): Boolean {
             val activity = activeInstance
             if (!ownsVoiceV4(callId, sessionId)) return false
@@ -423,9 +425,11 @@ class MainActivity : ComponentActivity() {
 
     private fun voiceV4HangupIntent(callId: String, sessionId: String) {
         val call = voiceV4.identity(callId, sessionId) ?: return
+        if (!voiceV4.requestSystemHangup(call)) return
         runOnUiThread {
-            if (embeddedTopOrigin == ChatOriginGate.TRUSTED && voiceV4.owns(call.callId, call.sessionId))
+            if (embeddedTopOrigin == ChatOriginGate.TRUSTED && voiceV4.owns(call.callId, call.sessionId)) {
                 emitNativeCallHangup(call.callId, call.sessionId)
+            } else voiceV4.localEnd(call.callId, call.sessionId, beforeConnectOnly = false)
         }
     }
 
@@ -456,7 +460,8 @@ class MainActivity : ComponentActivity() {
                     if (!voiceV4.owns(call.callId, call.sessionId)) return@post
                     BeamioTelecomService.notifyVoiceMicReady(call.callId, call.sessionId)
                     if (!InCallScreenModel.matches(call.callId, call.sessionId)) {
-                        InCallScreenModel.begin(call.callId, call.sessionId, "", peer, presentImmediately = false)
+                        InCallScreenModel.begin(call.callId, call.sessionId, "", peer)
+                        InCallActivity.present(this@MainActivity, call.callId, call.sessionId, "", peer)
                     }
                     InCallScreenModel.markConnected(call.callId)
                     InCallActivity.refreshStateIfShowing()
@@ -493,7 +498,7 @@ class MainActivity : ComponentActivity() {
 
     private fun voiceV4BridgeReady(epoch: Long) {
         if (epoch != voiceV4PageEpoch || !::embeddedPwaHost.isInitialized ||
-            !VoiceV4PwaCompatibility.supports(embeddedPwaHost.bundleStore.activeVersion()) || !shellTrusted()) return
+            !VoiceV4PwaCompatibility.supports(embeddedPwaHost.bundleStore.verifiedActiveZipSha256()) || !shellTrusted()) return
         runOnUiThread {
             if (epoch != voiceV4PageEpoch || activeInstance !== this || embeddedTopOrigin != ChatOriginGate.TRUSTED)
                 return@runOnUiThread
