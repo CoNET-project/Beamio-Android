@@ -1,0 +1,26 @@
+{
+  "tested_host_commit": "94323a83454f9a30795ee8ea42cf141e7dd1bf46",
+  "pwa_ready_r7_commit": "5ab0d899e0f1226d6f888c9a7433d763f94c2c18",
+  "pwa_samples_manifest_sha256": "16f471346ddc82059eac8bab451b363bbbb1f29f207e9dfb7316496567109578",
+  "sdk_aar_sha256": "635cddba66fee24f97c784f240613cfc5eaee6203bbf8458e0990c01bfa37879",
+  "si_source_sha256": "0c3c60235273afdf333457803afe13d6027fef86b0540fdf2db9be60fd2fa404",
+  "command": "./gradlew --offline :app:testReleaseUnitTest -PchatSdkNativeKey=true -PchatSdkLocalRepo=<local QA Maven> --no-daemon",
+  "gradle": "9.4.1",
+  "java": "21.0.7+6",
+  "node": "v22.23.3",
+  "suites": 120,
+  "tests": 755,
+  "failures": 0,
+  "errors": 0,
+  "skipped": 9,
+  "dual_loss_elapsed_ms": 25143,
+  "upgrade_probe_http": 400,
+  "single_route_layer_refused": true,
+  "selected_sanitized_xml_sha256": {
+    "TEST-com.beamio.app.VoiceV4HostPwaLoopbackTest.xml": "c180b039cfa516a97900c2b6a3f1445c85925a6b4f01fe7ef37ce099099e6c2f",
+    "TEST-com.beamio.app.VoiceV4SiHttpLoopbackTest.xml": "98de664343c92196ac729c96e22513c2a01e937486c4538586e9816b72cb452a",
+    "TEST-com.beamio.app.VoiceV4CallRuntimeTest.xml": "fcc9e08a2fc51b9329d12ca70c6ec2852b373a0037d41747070ff2288f340190",
+    "TEST-com.beamio.app.VoiceV4AnswerIntentTest.xml": "33ea4e57e2113da9ff3c3562151ecfccac46db94465acebfbe871cb3e674347d",
+    "TEST-com.beamio.app.VoiceV4LinkHealthTest.xml": "62801d95cf08a72da4c71c6b0f992af9917816400a73c5573516acc3a375191c"
+  }
+}

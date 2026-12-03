@@ -1,0 +1,6 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<testsuite name="com.beamio.app.VoiceV4LinkHealthTest" tests="2" skipped="0" failures="0" errors="0" timestamp="2026-12-03T05:29:47.590Z" time="0.0">
+  <properties />
+  <testcase name="failedPostAndUnauthenticatedFrameCannotRefreshEitherClock" classname="com.beamio.app.VoiceV4LinkHealthTest" time="0.0" />
+  <testcase name="lossRequiresBothPeerSilenceAndNoAcceptedUplinkFor25Seconds" classname="com.beamio.app.VoiceV4LinkHealthTest" time="0.0" />
+</testsuite>

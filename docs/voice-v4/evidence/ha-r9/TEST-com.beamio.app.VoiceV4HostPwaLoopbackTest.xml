@@ -1,0 +1,8 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<testsuite name="com.beamio.app.VoiceV4HostPwaLoopbackTest" tests="2" skipped="0" failures="0" errors="0" timestamp="2026-12-03T05:29:12.365Z" time="35.069">
+  <properties />
+  <testcase name="nativeSessionsRunBothPwaRolesThroughOriginalSiWithRoutePgp" classname="com.beamio.app.VoiceV4HostPwaLoopbackTest" time="30.575" />
+  <testcase name="browserWorkerExchangesAudioVideoAndSignedEndWithEachAndroidRole" classname="com.beamio.app.VoiceV4HostPwaLoopbackTest" time="4.494" />
+  <system-out>voice_v4_dual_loss_delay_ms=25143
+</system-out>
+</testsuite>
