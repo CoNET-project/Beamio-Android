@@ -19,6 +19,7 @@ object ShellNoKeyGate {
     val GATED: Set<String> = setOf(
         // calls
         "prepareSystemCall", "cancelPreparedSystemCall", "startSystemCall", "reportIncomingSystemCall", "endSystemCall",
+        "voiceV4AcceptReceived", "voiceV4ResumeAnswer", "voiceV4Hangup",
         // chat notifications
         "clearOfflineChatAlerts", "notifyBackgroundChat",
         // PGP material

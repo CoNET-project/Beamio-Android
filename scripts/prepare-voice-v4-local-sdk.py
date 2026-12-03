@@ -23,16 +23,17 @@ def main() -> None:
     parser.add_argument("--output", required=True, type=Path, help="task-local Maven repository root")
     args = parser.parse_args()
     lock = fields(Path(__file__).resolve().parent.parent / "app/chat-sdk.lock")
-    marker = args.sample / "READY-r3"
+    marker = args.sample / "READY-r4"
     if not marker.is_file() or marker.read_bytes() != b"":
-        raise SystemExit("r3 SDK handoff marker missing or malformed")
-    if sha256(args.sample / "SHA256SUMS") != "342a5b4fca48e192a6e6e8c111deb2e0e7693d77941ea5e49040e2453d142762":
-        raise SystemExit("r3 SDK sample manifest mismatch")
+        raise SystemExit("r4 SDK handoff marker missing or malformed")
+    if sha256(args.sample / "SHA256SUMS") != "bdff974116cc2dfbcfb7674843a56fddcaacfc57fb9864159b299561b9dc1632":
+        raise SystemExit("r4 SDK sample manifest mismatch")
     summary = json.loads((args.sample / "test-summary.json").read_text())
     if (lock.get("chat_sdk_qa") != "true" or
             summary.get("androidSdkCommit") != lock.get("chat_sdk_code_commit") or
-            summary.get("authorityCommit") != "81afdb1b6f117f9e876129ad08151f1604f6821c" or
-            summary.get("authorityManifestSha256") != "760c1bb46d6206d0796bdd606365705cbf87e842c269b8803d2ba147f03b623c" or
+            summary.get("authorityCommit") != "cf159d7df9a3d4f571090b473bcac77dad4a53c5" or
+            summary.get("authorityContractSha256") != "b94757af98accf60723e0ead6d175f2f8d02fd4d215bf22b3b5eb3f2b1efa287" or
+            summary.get("authorityManifestSha256") != "c7cbc8380c434aa9d7d6d674944ff5281c431e7a2f80a782dd0e11b94c9e4a0d" or
             summary.get("failures") != 0 or summary.get("errors") != 0):
         raise SystemExit("local SDK source/QA lock mismatch")
     aar = args.sample / "chat-debug.aar"

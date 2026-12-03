@@ -1,0 +1,147 @@
+package com.beamio.app
+
+import network.conet.chat.VoiceV4Cvc2Codec
+import network.conet.chat.VoiceV4Wire
+import org.json.JSONObject
+
+/** Authenticated four-channel state; transport and UI effects are owned by its caller. */
+internal class VoiceV4ChannelState private constructor(
+    private val offer: JSONObject,
+    private val accept: JSONObject,
+    private val localEoa: String,
+    val ownVoiceSid: String,
+    val ownVideoSid: String,
+    val peerVoiceSid: String,
+    val peerVideoSid: String,
+) {
+    sealed class Receive {
+        data class Media(val kind: Int, val payload: ByteArray, val seq: Long) : Receive()
+        data class Ready(val sid: String, val active: Boolean) : Receive()
+        data object PeerEnd : Receive()
+    }
+
+    private val inboundRole = if (localEoa == offer.getString("from")) 1 else 0
+    private val peerEoa = if (inboundRole == 1) accept.getString("from") else offer.getString("from")
+    private val channels = mapOf(
+        ownVoiceSid to (if (inboundRole == 1) offer.getJSONObject("cv") else accept.getJSONObject("ev")),
+        ownVideoSid to (if (inboundRole == 1) offer.getJSONObject("cV") else accept.getJSONObject("eV")),
+    )
+    private val windows = channels.keys.associateWith { VoiceV4ReceiveWindow() }
+    private val controlSeq = HashMap<String, Long>()
+    private val ownListening = HashSet<String>()
+    private val peerReady = HashSet<String>()
+    private val outboundReadyAccepted = HashSet<String>()
+    private val hangupGate = VoiceV4HangupGate(offer.getString("callId"), offer.getString("sessionId"),
+        peerEoa, inboundRole, channels.keys)
+    val link = VoiceV4LinkHealth()
+    var active = false
+        private set
+    var ended = false
+        private set
+
+    @Synchronized fun markOwnListenReady(sid: String, nowMs: Long): Boolean {
+        if (ended || sid !in channels) return false
+        ownListening.add(sid)
+        maybeActivate(nowMs)
+        return true
+    }
+
+    @Synchronized fun noteAcceptedUplink(nowMs: Long) = link.noteAcceptedUplink(nowMs)
+
+    /** Only an explicit relay {ok:true} for the peer receiving sid counts. */
+    @Synchronized fun noteOutboundReadyAccepted(sid: String, nowMs: Long): Boolean {
+        if (ended || sid !in setOf(peerVoiceSid, peerVideoSid)) return false
+        outboundReadyAccepted.add(sid)
+        maybeActivate(nowMs)
+        return true
+    }
+
+    @Synchronized fun connectionLost(nowMs: Long): Boolean {
+        if (ended || !link.lost(nowMs)) return false
+        ended = true
+        return true
+    }
+
+    /** SSE carries B only. No header window advances until control authentication succeeds. */
+    @Synchronized fun receive(sid: String, blob: ByteArray, nowMs: Long): Receive? {
+        if (ended) return null
+        val channel = channels[sid] ?: return null
+        val decoded = VoiceV4Cvc2Codec.decodeSseBlob(blob, sid, channel.getString("key"), inboundRole)
+            ?: return null
+        val header = decoded.header
+        if ((header.kind == 0 && sid != ownVoiceSid) || (header.kind == 1 && sid != ownVideoSid)) return null
+        if (!windows.getValue(sid).mayAdmit(header.seq)) return null
+        val result = if (header.kind == 2) {
+            val frame = runCatching { JSONObject(decoded.payload.toString(Charsets.UTF_8)) }.getOrNull() ?: return null
+            when (frame.optString("type")) {
+                "voice_channel_ready_v3" -> {
+                    if (!verifyReady(frame, sid, nowMs)) return null
+                    Receive.Ready(sid, false)
+                }
+                "voice_end_v1" -> {
+                    if (!active) return null
+                    val signedSeq = integer(frame.opt("seq")) ?: return null
+                    if (signedSeq <= (controlSeq[sid] ?: 0L) ||
+                        !hangupGate.accept(sid, inboundRole, header.seq, frame, nowMs)) return null
+                    Receive.PeerEnd
+                }
+                else -> return null
+            }
+        } else Receive.Media(header.kind, decoded.payload, header.seq)
+        if (windows.getValue(sid).admit(header.seq).not()) return null
+        link.noteAuthenticatedPeerFrame(nowMs)
+        when (result) {
+            is Receive.Ready -> {
+                controlSeq[sid] = integer(JSONObject(decoded.payload.toString(Charsets.UTF_8)).opt("seq"))!!
+                peerReady.add(sid)
+                maybeActivate(nowMs)
+                return result.copy(active = active)
+            }
+            Receive.PeerEnd -> {
+                ended = true
+                return result
+            }
+            else -> return result
+        }
+    }
+
+    private fun maybeActivate(nowMs: Long) {
+        if (!active && ownListening.size == 2 && peerReady.size == 2 && outboundReadyAccepted.size == 2) {
+            active = true
+            link.activate(nowMs)
+        }
+    }
+
+    private fun verifyReady(frame: JSONObject, sid: String, nowMs: Long): Boolean {
+      return try {
+        if (frame.keys().asSequence().toSet() != CONTROL_KEYS ||
+            frame.opt("callId") != offer.getString("callId") ||
+            frame.opt("sessionId") != offer.getString("sessionId") || frame.opt("from") != peerEoa) return false
+        val at = integer(frame.opt("at")) ?: return false
+        val seq = integer(frame.opt("seq")) ?: return false
+        if (at < 0 || at > MAX_SAFE || seq <= (controlSeq[sid] ?: 0L) || seq > MAX_SAFE ||
+            nowMs - at > 60_000L || at - nowMs > 5_000L) return false
+        VoiceV4Wire.recover(VoiceV4HangupGate.canonical(frame), frame.getString("sig")) == peerEoa
+      } catch (_: Exception) { false }
+    }
+
+    companion object {
+        private const val MAX_SAFE = 9007199254740991L
+        private val CONTROL_KEYS = setOf("type", "callId", "sessionId", "from", "at", "seq", "sig")
+        private fun integer(v: Any?): Long? = when (v) { is Int -> v.toLong(); is Long -> v; else -> null }
+
+        fun create(offer: JSONObject, accept: JSONObject, localEoa: String, nowMs: Long): VoiceV4ChannelState? {
+            if (localEoa != offer.optString("from") && localEoa != offer.optString("to")) return null
+            if (VoiceV4Admission.offerError(offer, offer.optString("to"), nowMs) != null ||
+                VoiceV4Admission.acceptError(offer, accept, offer.optString("from"), nowMs) != null) return null
+            val caller = localEoa == offer.getString("from")
+            val own = if (caller) offer else accept
+            val peer = if (caller) accept else offer
+            return VoiceV4ChannelState(JSONObject(offer.toString()), JSONObject(accept.toString()), localEoa,
+                own.getJSONObject(if (caller) "cv" else "ev").getString("sid"),
+                own.getJSONObject(if (caller) "cV" else "eV").getString("sid"),
+                peer.getJSONObject(if (caller) "ev" else "cv").getString("sid"),
+                peer.getJSONObject(if (caller) "eV" else "cV").getString("sid"))
+        }
+    }
+}

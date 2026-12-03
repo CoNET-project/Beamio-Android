@@ -28,6 +28,7 @@ class NativeKeyImportTest {
 
     private val pmList = listOf(
         "prepareSystemCall", "cancelPreparedSystemCall", "startSystemCall", "reportIncomingSystemCall", "endSystemCall",
+        "voiceV4AcceptReceived", "voiceV4ResumeAnswer", "voiceV4Hangup",
         "clearOfflineChatAlerts", "notifyBackgroundChat", "postPgpCiphertext", // setNativeChatPgpSecrets removed
         "setNativeVoiceRelayNodes", "setNativeSiNodeRoster", "chatModuleSignResponse", "bindPushIdentity",
         "registerPushDeviceHttp", "saveRecoveryQrToPhotos", "scanRecoveryQr",
@@ -69,6 +70,11 @@ class NativeKeyImportTest {
     fun everyGatedEntryChecksTheGateFirst() {
         val src = File("src/main/java/com/beamio/app/MainActivity.kt").readText()
         for (e in ShellNoKeyGate.GATED) {
+            if (e in setOf("voiceV4AcceptReceived", "voiceV4ResumeAnswer", "voiceV4Hangup")) {
+                val handler = src.substring(src.indexOf("private fun handleShellCall("))
+                assertTrue(e, handler.indexOf("gate?.let") in 0 until handler.indexOf("\"$e\" ->"))
+                continue
+            }
             // the sensitive entries are plain `open fun` on the base bridge (reached via window.BeamioShell / the legacy subclass).
             val m = Regex("(?:@JavascriptInterface\\s+fun|open fun) $e\\([^)]*\\)[^{\\n]*\\{\\n([^\\n]*)\\n").find(src)
             checkNotNull(m) { "no bridge entry $e" }

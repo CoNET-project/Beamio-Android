@@ -130,6 +130,7 @@ class MainActivity : ComponentActivity() {
 
         @Volatile
         private var activeInstance: MainActivity? = null
+        private val voiceV4Ledger = VoiceV4BridgeLedger()
 
         /** v66 §73: nativeCallHangup event to the page (chat-module event channel). No-op when no page is running. */
         /** Running PWA: deliver the unlock request (same field set as the cold-start parameter). False when no page runs. */
@@ -1342,7 +1343,7 @@ class MainActivity : ComponentActivity() {
                 val sessionId = body.optString("sessionId")
                 val peerAddress = body.optString("peerAddress")
                 val prepareId = body.optString("prepareId").trim()
-                if (body.optInt("dialerProto", 0) == 4) {
+                if (VoiceSystemCallHandoff.isV4Outgoing(body)) {
                     val localEoa = network.conet.chat.BeamioChatPgpStore.load(applicationContext)?.eoa?.trim()?.lowercase()
                     val error = if (localEoa == null) "local_account_unavailable" else
                         VoiceSystemCallHandoff.v4DialError(body, localEoa, System.currentTimeMillis())
@@ -1444,13 +1445,10 @@ class MainActivity : ComponentActivity() {
                 val peerAddress = body.optString("peerAddress").trim()
                 val to = body.optString("to").trim()
                 val offerProto = body.optInt("proto", 0)
-                if (offerProto == 4) {
-                    val offer = body.optJSONObject("offer") ?: return@runOnUiThread
+                if (VoiceSystemCallHandoff.isV4Incoming(body)) {
                     val localEoa = network.conet.chat.BeamioChatPgpStore.load(applicationContext)?.eoa?.trim()?.lowercase()
                         ?: return@runOnUiThread
-                    if (to != localEoa || offer.optString("from") != peerAddress ||
-                        offer.optString("callId") != callId || offer.optString("sessionId") != sessionId ||
-                        VoiceV4Admission.offerError(offer, localEoa, System.currentTimeMillis()) != null) return@runOnUiThread
+                    if (VoiceSystemCallHandoff.v4IncomingError(body, localEoa, System.currentTimeMillis()) != null) return@runOnUiThread
                     // Verified V4 still cannot ring until the PWA/SDK runtime handoff is integrated.
                     return@runOnUiThread
                 }
@@ -1911,9 +1909,32 @@ class MainActivity : ComponentActivity() {
             "cacheCallerAvatars" -> bridge.cacheCallerAvatars(c.arg)
             "prepareSystemCall" -> bridge.prepareSystemCall(c.arg)
             "cancelPreparedSystemCall" -> bridge.cancelPreparedSystemCall(c.arg)
-            "startSystemCall" -> bridge.startSystemCall(c.arg)
-            "reportIncomingSystemCall" -> bridge.reportIncomingSystemCall(c.arg)
+            "startSystemCall" -> {
+                if (VoiceSystemCallHandoff.isV4Outgoing(c.args)) {
+                    val eoa = BeamioChatPgpStore.load(applicationContext)?.eoa?.trim()?.lowercase()
+                    val error = if (eoa == null) "local_account_unavailable" else
+                        VoiceSystemCallHandoff.v4DialError(c.args, eoa, System.currentTimeMillis())
+                    bridge.startSystemCall(c.arg) // closes any prepared UI, without starting V4 Telecom
+                    return ack.put("ok", false).put("error", error ?: "runtime_unavailable")
+                }
+                bridge.startSystemCall(c.arg)
+            }
+            "reportIncomingSystemCall" -> {
+                if (VoiceSystemCallHandoff.isV4Incoming(c.args)) {
+                    val eoa = BeamioChatPgpStore.load(applicationContext)?.eoa?.trim()?.lowercase()
+                    val error = if (eoa == null) "local_account_unavailable" else
+                        VoiceSystemCallHandoff.v4IncomingError(c.args, eoa, System.currentTimeMillis())
+                    return ack.put("ok", false).put("error", error ?: "runtime_unavailable")
+                }
+                bridge.reportIncomingSystemCall(c.arg)
+            }
             "endSystemCall" -> bridge.endSystemCall(c.arg)
+            "voiceV4AcceptReceived" ->
+                return VoiceV4BridgeAction.answer(c.action, c.reqId, c.args, voiceV4Ledger, System.currentTimeMillis())
+            "voiceV4ResumeAnswer" ->
+                return VoiceV4BridgeAction.answer(c.action, c.reqId, c.args, voiceV4Ledger, System.currentTimeMillis())
+            "voiceV4Hangup" ->
+                return VoiceV4BridgeAction.answer(c.action, c.reqId, c.args, voiceV4Ledger, System.currentTimeMillis())
             "nativeIdentityCheck" -> {
                 // qa.8 public entry (in-process). Only type, reqId and eoa are allowed (SDK NativeIdentityCheck).
                 val body = runCatching { JSONObject(c.arg) }.getOrNull()
@@ -3955,6 +3976,7 @@ class MainActivity : ComponentActivity() {
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun createEmbeddedWebView(jsBridge: CashTreesJsBridge, host: EmbeddedPwaHost): WebView {
+        voiceV4Ledger.invalidateRuntime()
         val loader = host.assetLoader
             ?: throw IllegalStateException("Embedded PWA asset loader not ready")
         return createBaseWebView(jsBridge).apply {

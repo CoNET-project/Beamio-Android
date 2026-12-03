@@ -13,12 +13,12 @@
 # chat_sdk_source_commit is adeb371 (the tag and published main). chat_sdk_code_commit is 006f6b6d: the code the AAR is built from.
 # adeb371 changes only README and the maven artifacts relative to 006f6b6d (replaces 0.2.32 aa56cd0).
 # The AAR SHA-256 was checked against the raw maven file and its .sha256 sidecar.
-# HA Voice V4 r3 local integration only. Supply -PchatSdkLocalRepo with the task Maven directory.
-# Source commit 9613e2cb4c814ee524dfeca2f3038263f5e28e7f; A/READY-r3 and test-summary.json bind this AAR hash.
+# HA Voice V4 r4 local integration only. Supply -PchatSdkLocalRepo with the task Maven directory.
+# Source commit 7ca8fe5402cf81c2c1c676a9c1d9b63c86924aa2; A/READY-r4 and test-summary.json bind this AAR hash.
 # Rollback: restore this file from parent commit 0242a55d8ef145c60f9d36e9d1edfd81b4467e82
 # (formal 0.2.33, AAR 281d28e453930cbd2badba4d61aa8b52515edc78f4f71a26131828cfdc5a19d8).
-chat_sdk_version=0.2.34-v4-ha-r3
-chat_sdk_aar_sha256=13dfb0e631b36615dfaba308217e75a1739738f6bf7fa5ebc7f4388085cfb6d2
-chat_sdk_source_commit=9613e2cb4c814ee524dfeca2f3038263f5e28e7f
-chat_sdk_code_commit=9613e2cb4c814ee524dfeca2f3038263f5e28e7f
+chat_sdk_version=0.2.34-v4-ha-r4
+chat_sdk_aar_sha256=ea9e2150c71fecad2057dc500f87f7bdb3fb0fff67a47f758eb9cbc90fba21f0
+chat_sdk_source_commit=7ca8fe5402cf81c2c1c676a9c1d9b63c86924aa2
+chat_sdk_code_commit=7ca8fe5402cf81c2c1c676a9c1d9b63c86924aa2
 chat_sdk_qa=true
