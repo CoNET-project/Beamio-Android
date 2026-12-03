@@ -166,7 +166,10 @@ class VoiceV4HostPwaLoopbackTest {
         assertEquals(true, callee.pwa("ready", callee.ready()))
         assertEquals(true, callee.pwa("incoming", JSONObject().put("armor", offerArmor)
             .put("recipientKey", callee.mailboxKey.getString("privateKey")).put("eoa", callee.eoa).put("report", !cold)))
-        if (!cold) assertTrue(callee.session.systemAnswer(callId, sessionId))
+        if (!cold) {
+            assertTrue(callee.session.systemAnswer(callId, sessionId))
+            assertFalse(callee.session.systemAnswer(sessionId, sessionId))
+        }
         val unlock = callee.event("incomingCallUnlockRequest")
         assertEquals(true, callee.pwa("unlock", JSONObject().put("request", unlock)
             .put("eoa", callee.eoa).put("locked", cold).put("passcode", TEST_PASSCODE)))
@@ -370,8 +373,10 @@ class VoiceV4HostPwaLoopbackTest {
             assertEquals(offer.toString(), fetched.toString())
             assertTrue(coldSlot.offer(VoiceV4ColdOfferSlot.body(fetched, eoa), wake.expiresAt) { true })
             assertFalse(coldSlot.offer(VoiceV4ColdOfferSlot.body(fetched, eoa), wake.expiresAt) { error("second ring") })
-            assertFalse(coldSlot.answer(wake.callId, "e".repeat(32), now()))
-            assertTrue(coldSlot.answer(wake.callId, wake.sessionId, now()))
+            assertEquals(VoiceV4ColdOfferSlot.Answer.NOT_PENDING,
+                coldSlot.answer(wake.callId, "e".repeat(32), eoa, now(), ended = false))
+            assertEquals(VoiceV4ColdOfferSlot.Answer.ACCEPTED,
+                coldSlot.answer(wake.callId, wake.sessionId, eoa, now(), ended = false))
             assertNull(coldSlot.snapshot(offer.getString("from"), now()))
             assertTrue(events.isEmpty())
             val wrongSession = wake.copy(sessionId = "e".repeat(32))

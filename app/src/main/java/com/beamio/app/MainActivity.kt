@@ -149,15 +149,33 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        internal fun onVoiceV4SystemAction(context: Context, action: String, callId: String, sessionId: String): Boolean {
+        internal fun onVoiceV4SystemAction(
+            context: Context, action: String, callId: String, sessionId: String, answerAccepted: () -> Unit = {},
+        ): Boolean {
             val activity = activeInstance
+            if (activity?.voiceV4?.hasTerminated(callId, sessionId) == true ||
+                BeamioTelecomService.wasVoiceV4Ended(context, callId, sessionId)) return true
             if (!ownsVoiceV4(callId, sessionId)) return false
             when (action) {
                 "callAnswered" -> {
-                    val held = VoiceV4ColdOffer.answer(callId, sessionId)
-                    val handled = if (held) { adoptColdVoiceV4(); true }
-                        else activity?.voiceV4?.systemAnswer(callId, sessionId) == true
-                    if (held || handled) bringAppTaskForward(context)
+                    val handled = when (VoiceV4ColdOffer.answer(context, callId, sessionId)) {
+                        VoiceV4ColdOfferSlot.Answer.ACCEPTED -> {
+                            adoptColdVoiceV4()
+                            true
+                        }
+                        VoiceV4ColdOfferSlot.Answer.NOT_PENDING -> activity?.voiceV4?.systemAnswer(callId, sessionId) == true
+                        VoiceV4ColdOfferSlot.Answer.DUPLICATE -> false
+                        VoiceV4ColdOfferSlot.Answer.STALE -> {
+                            val managed = activity?.voiceV4?.localEnd(callId, sessionId, false) == true
+                            VoiceV4ColdOffer.clear(callId, sessionId)
+                            if (!managed) BeamioTelecomService.endVoiceV4(context, callId, sessionId)
+                            false
+                        }
+                    }
+                    if (handled) {
+                        bringAppTaskForward(context)
+                        answerAccepted()
+                    }
                 }
                 "callEnded" -> {
                     if (activity?.voiceV4?.isActive(callId, sessionId) == true) {
@@ -169,11 +187,17 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 "callRejected", "callTimedOut" -> {
+                    val epoch = activity?.voiceV4PageEpoch
+                    val eventAccount = activity?.voiceV4?.identity(callId, sessionId)?.eoa
+                        ?: activity?.voiceV4Account()?.takeIf { account ->
+                            VoiceV4ColdOffer.snapshot(account)?.first?.opt("sessionId") == sessionId
+                        }
                     val handled = activity?.voiceV4?.localEnd(callId, sessionId, true) == true
                     VoiceV4ColdOffer.clear(callId, sessionId)
                     if (!handled) BeamioTelecomService.endVoiceV4(context, callId, sessionId)
-                    activity?.runOnUiThread {
-                        if (activity.embeddedTopOrigin == ChatOriginGate.TRUSTED)
+                    if (activity != null && eventAccount != null) activity.runOnUiThread {
+                        if (activeInstance === activity && activity.voiceV4PageEpoch == epoch &&
+                            activity.embeddedTopOrigin == ChatOriginGate.TRUSTED && activity.voiceV4Account() == eventAccount)
                             activity.dispatchAndroidBridgeJsonToWeb(JSONObject().put("action", action)
                                 .put("callId", callId).put("sessionId", sessionId))
                     }
@@ -440,10 +464,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun voiceV4HangupIntent(callId: String, sessionId: String) {
+        val call = voiceV4.identity(callId, sessionId) ?: return
+        val epoch = voiceV4PageEpoch
         runOnUiThread {
-            val call = voiceV4.identity(callId, sessionId) ?: return@runOnUiThread
             voiceV4.requestSystemHangup(call) { event ->
-                if (embeddedTopOrigin == ChatOriginGate.TRUSTED)
+                if (activeInstance === this && voiceV4PageEpoch == epoch &&
+                    embeddedTopOrigin == ChatOriginGate.TRUSTED && voiceV4Account() == call.eoa)
                     dispatchAndroidBridgeJsonToWeb(NativeCallHangupEvent.chatEvent(event))
             }
         }
@@ -458,13 +484,14 @@ class MainActivity : ComponentActivity() {
             override fun event(body: JSONObject) = voiceV4Event(body)
             override fun ring(call: VoiceV4BridgeLedger.Call, peer: String) {
                 mainHandler.post {
-                    if (voiceV4.owns(call.callId, call.sessionId) && !VoiceV4ColdOffer.owns(call.callId, call.sessionId))
+                    if (voiceV4.identity(call.callId, call.sessionId) == call && voiceV4Account() == call.eoa &&
+                        !VoiceV4ColdOffer.owns(call.callId, call.sessionId))
                         BeamioTelecomService.reportIncoming(this@MainActivity, call.callId, peer, "", call.sessionId)
                 }
             }
             override fun dial(call: VoiceV4BridgeLedger.Call, peer: String, prepareId: String) {
                 mainHandler.post {
-                    if (!voiceV4.owns(call.callId, call.sessionId)) return@post
+                    if (voiceV4.identity(call.callId, call.sessionId) != call || voiceV4Account() != call.eoa) return@post
                     InCallScreenModel.cancelPrepared(prepareId)
                     InCallScreenModel.beginOutgoing(call.callId, call.sessionId, peer)
                     BeamioTelecomService.startOutgoing(this@MainActivity, call.callId, "Beamio", call.sessionId)

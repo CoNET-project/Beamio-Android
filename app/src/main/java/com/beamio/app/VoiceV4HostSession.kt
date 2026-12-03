@@ -44,6 +44,7 @@ internal class VoiceV4HostSession(
     }
 
     @Volatile private var current: Running? = null
+    @Volatile private var terminalCall: VoiceV4BridgeLedger.Call? = null
     private var readyAccount: String? = null
 
     @Synchronized fun ready(account: String): Boolean {
@@ -65,20 +66,29 @@ internal class VoiceV4HostSession(
         caller.invalidate()
     }
 
-    fun owns(callId: String, sessionId: String): Boolean =
-        current?.call?.let { it.sessionId == sessionId && (it.callId == callId || it.sessionId == callId) } == true
+    fun owns(callId: String, sessionId: String): Boolean = identity(callId, sessionId) != null
+
+    fun hasTerminated(callId: String, sessionId: String): Boolean =
+        terminalCall?.matchesSystemPair(callId, sessionId) == true
 
     fun isActive(callId: String, sessionId: String): Boolean =
         owns(callId, sessionId) && current?.active == true
 
     fun identity(callId: String, sessionId: String): VoiceV4BridgeLedger.Call? =
-        current?.call?.takeIf { it.sessionId == sessionId && (it.callId == callId || it.sessionId == callId) }
+        current?.call?.takeIf { it.matchesSystemPair(callId, sessionId) }
+
+    private fun VoiceV4BridgeLedger.Call.matchesSystemPair(callId: String, sessionId: String): Boolean =
+        this.sessionId == sessionId && (this.callId == callId || this.sessionId == callId)
 
     fun outgoingSession(callId: String): String? = current?.call?.takeIf { it.callId == callId &&
         ledger.retainedOffer(it)?.optString("from") == it.eoa }?.sessionId
 
     @Synchronized fun requestSystemHangup(call: VoiceV4BridgeLedger.Call, dispatch: (JSONObject) -> Unit): Boolean {
         val item = current?.takeIf { it.call == call && it.active && it.systemEnd == null } ?: return false
+        if (!live(item)) {
+            finish(item, "connection_lost", false)
+            return false
+        }
         val at = clock()
         val ending = SystemEnd(item.runtime?.takeLocalHangup(at) ?: return false)
         item.systemEnd = ending
@@ -158,12 +168,16 @@ internal class VoiceV4HostSession(
 
     @Synchronized fun systemAnswer(callId: String, sessionId: String): Boolean {
         val item = current?.takeIf { owns(callId, sessionId) } ?: return false
-        if (live(item) && answer.answer(item.call, clock()) != null) {
-            replayUnlock()
-            scheduleUnlockReplay(item)
-            return true
+        if (!live(item)) {
+            finish(item, "connection_lost", false)
+            return false
         }
-        if (answer.request(item.call, clock()) == null) finish(item, "connection_lost")
+        if (answer.answer(item.call, clock()) == null) {
+            if (answer.request(item.call, clock()) == null) finish(item, "connection_lost")
+            return false
+        }
+        replayUnlock()
+        scheduleUnlockReplay(item)
         return true
     }
 
@@ -184,7 +198,8 @@ internal class VoiceV4HostSession(
         }
     }
 
-    fun shown(args: JSONObject): Boolean = answer.shown(args, clock())
+    fun shown(args: JSONObject): Boolean =
+        platform.account() == args.opt("eoa") && answer.shown(args, clock())
     fun bindUnlock(args: JSONObject, reqId: Long, kind: String): Boolean =
         platform.account() == args.opt("eoa") && answer.bindUnlock(args, reqId, clock(), kind)
     fun finishUnlock(args: JSONObject, ack: JSONObject): Boolean =
@@ -322,6 +337,7 @@ internal class VoiceV4HostSession(
 
     private fun finish(item: Running, cause: String, notify: Boolean = true, delivery: (() -> Unit)? = null) {
         if (current !== item || !ledger.terminal(item.call, cause)) return
+        terminalCall = item.call
         current = null
         answer.end(item.call)
         val stopped = {

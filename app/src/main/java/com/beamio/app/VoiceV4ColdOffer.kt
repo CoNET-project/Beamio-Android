@@ -25,6 +25,8 @@ internal object VoiceV4PwaCompatibility {
 
 /** The call and its original system Answer are held in process memory until the PWA can adopt them. */
 internal class VoiceV4ColdOfferSlot {
+    enum class Answer { ACCEPTED, DUPLICATE, STALE, NOT_PENDING }
+
     companion object {
         fun body(offer: JSONObject, account: String): JSONObject = JSONObject().put("proto", 4)
             .put("callId", offer.getString("callId")).put("sessionId", offer.getString("sessionId"))
@@ -44,15 +46,25 @@ internal class VoiceV4ColdOfferSlot {
         pending?.body?.let { it.opt("sessionId") == sessionId &&
             (it.opt("callId") == callId || it.opt("sessionId") == callId) } == true
 
-    @Synchronized fun answer(callId: String, sessionId: String, now: Long): Boolean {
+    @Synchronized fun canRing(callId: String, sessionId: String, account: String?, now: Long): Boolean {
         val item = pending ?: return false
-        if (!owns(callId, sessionId) || now >= item.deadline) return false
-        item.answered = true
-        return true
+        return owns(callId, sessionId) && item.live(account, now) && !item.answered
     }
 
+    @Synchronized fun answer(callId: String, sessionId: String, account: String?, now: Long, ended: Boolean): Answer {
+        val item = pending ?: return Answer.NOT_PENDING
+        if (!owns(callId, sessionId)) return Answer.NOT_PENDING
+        if (ended || !item.live(account, now)) return Answer.STALE
+        if (item.answered) return Answer.DUPLICATE
+        item.answered = true
+        return Answer.ACCEPTED
+    }
+
+    private fun Pending.live(account: String?, now: Long): Boolean =
+        account != null && body.opt("to") == account && now < deadline
+
     @Synchronized fun snapshot(account: String, now: Long): Pair<JSONObject, Boolean>? = pending?.takeIf {
-        it.body.opt("to") == account && now < it.deadline
+        it.live(account, now)
     }?.let { JSONObject(it.body.toString()) to it.answered }
 
     @Synchronized fun clear(callId: String, sessionId: String): Boolean {
@@ -91,7 +103,7 @@ internal object VoiceV4ColdOffer {
 
     private fun retain(app: Context, offer: JSONObject) {
         if (!VoiceV4PwaCompatibility.canWake(app)) return
-        val account = BeamioChatPgpStore.load(app)?.eoa?.trim()?.lowercase() ?: return
+        val account = currentAccount(app) ?: return
         val now = System.currentTimeMillis()
         if (VoiceV4Admission.offerError(offer, account, now) != null) return
         val callId = offer.getString("callId")
@@ -99,6 +111,7 @@ internal object VoiceV4ColdOffer {
         val signer = offer.getString("from")
         val deadline = minOf(offer.getLong("expiresAt"), offer.getLong("createdAt") + 60_000L)
         if (now >= deadline || MainActivity.ownsVoiceV4(callId, sessionId) ||
+            BeamioTelecomService.wasVoiceV4Ended(app, callId, sessionId) ||
             BeamioIncomingPushGate.endPushSeen(callId, sessionId)) return
         if (!slot.offer(VoiceV4ColdOfferSlot.body(offer, account), deadline) {
             if (BeamioTelecomService.hasLiveCall() || BeamioTelecomService.hasRingingCall()) return@offer false
@@ -108,8 +121,15 @@ internal object VoiceV4ColdOffer {
                 offer.getLong("expiresAt")) is VoiceOfferAdmission.Verdict.Admit
         }) return
         main.post {
-            if (owns(callId, sessionId) && !BeamioIncomingPushGate.endPushSeen(callId, sessionId) &&
-                System.currentTimeMillis() < deadline) {
+            val activeAccount = currentAccount(app)
+            if (activeAccount != account) {
+                if (!MainActivity.managesVoiceV4(callId, sessionId) && clear(callId, sessionId))
+                    BeamioTelecomService.endVoiceV4(app, callId, sessionId)
+                return@post
+            }
+            if (slot.canRing(callId, sessionId, activeAccount, System.currentTimeMillis()) &&
+                !BeamioTelecomService.wasVoiceV4Ended(app, callId, sessionId) &&
+                !BeamioIncomingPushGate.endPushSeen(callId, sessionId)) {
                 BeamioTelecomService.reportIncoming(app, callId, signer, "", sessionId)
                 MainActivity.adoptColdVoiceV4()
                 MainActivity.requestMailboxWake()
@@ -122,7 +142,12 @@ internal object VoiceV4ColdOffer {
     }
 
     fun owns(callId: String, sessionId: String) = slot.owns(callId, sessionId)
-    fun answer(callId: String, sessionId: String) = slot.answer(callId, sessionId, System.currentTimeMillis())
+    fun answer(context: Context, callId: String, sessionId: String) =
+        slot.answer(callId, sessionId, currentAccount(context), System.currentTimeMillis(),
+            BeamioIncomingPushGate.endPushSeen(callId, sessionId))
+
+    private fun currentAccount(context: Context) = BeamioChatPgpStore.load(context)?.eoa?.trim()?.lowercase()
+
     fun snapshot(account: String) = slot.snapshot(account, System.currentTimeMillis())?.takeUnless { (body, _) ->
         BeamioIncomingPushGate.endPushSeen(body.getString("callId"), body.getString("sessionId"))
     }

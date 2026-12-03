@@ -1663,12 +1663,19 @@ class BeamioTelecomService : ConnectionService() {
             completeIncomingUserAction(context, "callEnded", id, sessionId, fromTelecom = false, uplink = false)
         }
 
+        internal fun wasVoiceV4Ended(context: Context, callId: String, sessionId: String): Boolean {
+            if (!VoiceV4Wire.id.matches(callId) || !VoiceV4Wire.id.matches(sessionId)) return false
+            restoreSettledIncoming(context)
+            return settledCallActions.contains(settleKey("voiceV4Ended", "$callId/$sessionId"))
+        }
+
         /** Quiet V4 terminal cleanup. Every connection and UI removal is scoped to this call. */
         internal fun endVoiceV4(context: Context, callId: String, sessionId: String) {
             val ids = listOf(callId, sessionId).filter { it.isNotBlank() }.distinct()
-            val keys = ids.map { settleKey("callEnded", it) }
+            val keys = ids.flatMap { listOf(settleKey("callEnded", it), settleKey("voiceV4Ended", "$it/$sessionId")) }
             settledCallActions.addAll(keys)
             persistSettled(context, keys)
+            BeamioIncomingRingtone.stopFor(ids, "voiceV4Ended")
             cancelIncomingRingTimeout(callId, sessionId)
             cancelPendingSetActive(callId, sessionId)
             ids.forEach { id ->
@@ -2223,23 +2230,21 @@ class BeamioTelecomService : ConnectionService() {
                 dropAnswerForClosedCall(context, endedId, sessionId)
                 return
             }
-            if (MainActivity.onVoiceV4SystemAction(context, action, callId, sessionId)) {
-                if (action == "callAnswered") {
-                    cancelIncomingRingTimeout(callId, sessionId)
-                    BeamioIncomingRingtone.stopFor(listOf(callId, sessionId), action)
-                    val keys = listOf(callId, sessionId).filter { it.isNotBlank() }.distinct()
-                    val settled = keys.map { settleKey(action, it) }
-                    settledCallActions.addAll(settled)
-                    persistSettled(context, settled)
-                    IncomingCallActivity.finishIfMatching(callId, sessionId)
-                    BeamioCallForegroundService.handoffAnsweredCall(context, callId, sessionId)
-                    cancelIncomingNotifications(context, callId, sessionId)
-                    // The system Answer ends RINGING. The page is marked active only on four verified channels.
-                    val connection = activeConnections[callId] ?: activeConnections[sessionId]
-                    if (connection?.state == Connection.STATE_RINGING) runCatching { connection.setActive() }
-                }
-                return
+            val v4Handled = MainActivity.onVoiceV4SystemAction(context, action, callId, sessionId) {
+                cancelIncomingRingTimeout(callId, sessionId)
+                BeamioIncomingRingtone.stopFor(listOf(callId, sessionId), action)
+                val keys = listOf(callId, sessionId).filter { it.isNotBlank() }.distinct()
+                val settled = keys.map { settleKey(action, it) }
+                settledCallActions.addAll(settled)
+                persistSettled(context, settled)
+                IncomingCallActivity.finishIfMatching(callId, sessionId)
+                BeamioCallForegroundService.handoffAnsweredCall(context, callId, sessionId)
+                cancelIncomingNotifications(context, callId, sessionId)
+                // The system Answer ends RINGING. The page is marked active only on four verified channels.
+                val connection = activeConnections[callId] ?: activeConnections[sessionId]
+                if (connection?.state == Connection.STATE_RINGING) runCatching { connection.setActive() }
             }
+            if (v4Handled) return
             // Peer signaling BEFORE settle short-circuit (iOS parity).
             // Telecom REJECTED + glass Decline can race: first attempt may lack
             // v3 offer; a second completeIncomingUserAction must still send.
