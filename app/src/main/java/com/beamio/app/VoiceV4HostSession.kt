@@ -18,9 +18,13 @@ internal class VoiceV4HostSession(
         fun ring(call: VoiceV4BridgeLedger.Call, peer: String)
         fun dial(call: VoiceV4BridgeLedger.Call, peer: String, prepareId: String)
         fun promote(call: VoiceV4BridgeLedger.Call, peer: String, runtime: VoiceV4CallRuntime)
-        fun end(call: VoiceV4BridgeLedger.Call)
+        fun onDeviceThread(action: () -> Unit)
+        fun stopMedia(call: VoiceV4BridgeLedger.Call)
+        fun stopCamera(call: VoiceV4BridgeLedger.Call)
+        fun disconnectTelecom(call: VoiceV4BridgeLedger.Call)
         fun later(delayMs: Long, action: () -> Unit)
         fun work(action: () -> Unit)
+        fun finishWork(action: () -> Unit)
         fun transport(call: VoiceV4BridgeLedger.Call, peer: String, payer: String, active: () -> Unit,
                       terminal: (String) -> Unit): VoiceV4CallRuntime.Port
         fun sign(account: String, text: String): String?
@@ -30,10 +34,13 @@ internal class VoiceV4HostSession(
         @Volatile var systemStarted = false
         @Volatile var active = false
         @Volatile var runtime: VoiceV4CallRuntime? = null
-        var hangupRequested = false
-        var hangupAcknowledged = false
+        var systemEnd: SystemEnd? = null
         var verifiedAccept: JSONObject? = null
         var constructing = false
+    }
+
+    private class SystemEnd(val delivery: () -> Unit) {
+        var stopped = false
     }
 
     @Volatile private var current: Running? = null
@@ -70,15 +77,23 @@ internal class VoiceV4HostSession(
     fun outgoingSession(callId: String): String? = current?.call?.takeIf { it.callId == callId &&
         ledger.retainedOffer(it)?.optString("from") == it.eoa }?.sessionId
 
-    @Synchronized fun requestSystemHangup(call: VoiceV4BridgeLedger.Call): JSONObject? {
-        val item = current?.takeIf { it.call == call && it.active && !it.hangupRequested } ?: return null
-        item.hangupRequested = true
-        platform.later(2_000L) {
+    @Synchronized fun requestSystemHangup(call: VoiceV4BridgeLedger.Call, dispatch: (JSONObject) -> Unit): Boolean {
+        val item = current?.takeIf { it.call == call && it.active && it.systemEnd == null } ?: return false
+        val at = clock()
+        val ending = SystemEnd(item.runtime?.takeLocalHangup(at) ?: return false)
+        item.systemEnd = ending
+        stopLocal(call) {
             synchronized(this) {
-                if (current === item) dispatchHangup(item)
+                ending.stopped = true
+                if (current === item) {
+                    platform.later(2_000L) {
+                        synchronized(this) { finish(item, "local_hangup", delivery = ending.delivery) }
+                    }
+                    dispatch(NativeCallHangupEvent.forVoiceV4(call, at))
+                }
             }
         }
-        return NativeCallHangupEvent.forVoiceV4(call, clock())
+        return true
     }
 
     fun createOffer(reqId: Any, args: JSONObject): JSONObject {
@@ -187,6 +202,7 @@ internal class VoiceV4HostSession(
         val ack = BeamioShellChannel.ack(action, reqId)
         val item = current ?: return refused(ack, "stale_generation")
         if (!live(item) || ledger.find(args) != item.call) return refused(ack, "stale_generation")
+        if (item.systemEnd != null && action != "voiceV4Hangup") return refused(ack, "stale_generation")
         val keys = args.keys().asSequence().toSet()
         val identity = setOf("eoa", "callId", "sessionId", "generation")
         if (keys != if (action == "voiceV4AcceptReceived") identity + setOf("offer", "accept") else identity)
@@ -210,8 +226,11 @@ internal class VoiceV4HostSession(
                 }
             }
             "voiceV4Hangup" -> {
-                if (!item.active || item.runtime == null) refused(ack, "not_active")
-                else ack.put("ok", true).put("result", JSONObject())
+                if (!item.active || item.systemEnd?.stopped == false) return refused(ack, "not_active")
+                val delivery = item.systemEnd?.delivery ?: item.runtime?.takeLocalHangup(clock())
+                    ?: return refused(ack, "stale_generation")
+                finish(item, "local_hangup", delivery = delivery)
+                ack.put("ok", true).put("result", JSONObject())
             }
             else -> refused(ack, "unknown_command")
         }
@@ -238,14 +257,7 @@ internal class VoiceV4HostSession(
                 }
             }
             "voiceV4AcceptReceived" -> startTransport(item)
-            "voiceV4Hangup" -> dispatchHangup(item)
         }
-    }
-
-    private fun dispatchHangup(item: Running) {
-        if (item.hangupAcknowledged) return
-        item.hangupAcknowledged = true
-        platform.work { item.runtime?.hangup(clock()) }
     }
 
     @Synchronized fun localEnd(callId: String, sessionId: String, beforeConnectOnly: Boolean): Boolean {
@@ -308,16 +320,28 @@ internal class VoiceV4HostSession(
     private fun live(item: Running): Boolean =
         (item.active || clock() < item.deadline) && platform.account() == item.call.eoa && ledger.retainedOffer(item.call) != null
 
-    private fun finish(item: Running, cause: String, notify: Boolean = true) {
+    private fun finish(item: Running, cause: String, notify: Boolean = true, delivery: (() -> Unit)? = null) {
         if (current !== item || !ledger.terminal(item.call, cause)) return
         current = null
         answer.end(item.call)
-        platform.end(item.call)
-        if (notify) platform.event(binding(item.call, "voiceV4Terminal").put("cause", cause))
-        platform.work {
-            item.runtime?.stop()
-            caller.end(item.call)
-            callee.end(item.call)
+        val stopped = {
+            if (notify) platform.event(binding(item.call, "voiceV4Terminal").put("cause", cause))
+            platform.finishWork {
+                caller.end(item.call)
+                callee.end(item.call)
+                item.runtime?.stop()
+                delivery?.invoke()
+            }
+        }
+        if (item.systemEnd?.stopped == true) stopped() else stopLocal(item.call, stopped)
+    }
+
+    private fun stopLocal(call: VoiceV4BridgeLedger.Call, stopped: () -> Unit) {
+        platform.onDeviceThread {
+            platform.stopMedia(call)
+            platform.stopCamera(call)
+            platform.disconnectTelecom(call)
+            stopped()
         }
     }
 

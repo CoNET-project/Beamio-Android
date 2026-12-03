@@ -25,8 +25,9 @@ internal class VoiceV4AndroidMedia(
     private val incomingAudio = ArrayBlockingQueue<ByteArray>(4)
     private val outgoingVideo = ArrayBlockingQueue<ByteArray>(1)
     private var frameId = 0
-    @Volatile private var recorder: AudioRecord? = null
-    @Volatile private var track: AudioTrack? = null
+    private val devices = Any()
+    private var recorder: AudioRecord? = null
+    private var track: AudioTrack? = null
 
     fun start() {
         thread("play", ::play)
@@ -49,9 +50,11 @@ internal class VoiceV4AndroidMedia(
                 if (min <= 0) return@thread
                 record = AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, RATE, AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT, maxOf(min, PCM_BYTES * 2))
-                if (record.state != AudioRecord.STATE_INITIALIZED || closed.get()) return@thread
-                recorder = record
-                record.startRecording()
+                synchronized(devices) {
+                    if (record.state != AudioRecord.STATE_INITIALIZED || closed.get()) return@thread
+                    recorder = record
+                    record.startRecording()
+                }
                 val pcm = ByteArray(PCM_BYTES)
                 var lastMutedAt = 0L
                 while (!closed.get()) {
@@ -66,8 +69,10 @@ internal class VoiceV4AndroidMedia(
                         .put(byteArrayOf(66, 80, 67, 77)).putInt(RATE).put(samples).array())
                 }
             } finally {
-                recorder = null
-                record?.let { runCatching { it.stop() }; it.release() }
+                synchronized(devices) {
+                    recorder = null
+                    record?.let { runCatching { it.stop() }; it.release() }
+                }
                 captureStarted.set(false)
             }
         }
@@ -103,8 +108,14 @@ internal class VoiceV4AndroidMedia(
 
     fun close() {
         if (!closed.compareAndSet(false, true)) return
-        runCatching { recorder?.stop() }
-        runCatching { track?.pause() }
+        synchronized(devices) {
+            runCatching { recorder?.stop() }
+            track?.let { player ->
+                runCatching { player.pause() }
+                runCatching { player.flush() }
+                runCatching { player.stop() }
+            }
+        }
         outgoingAudio.clear()
         incomingAudio.clear()
         outgoingVideo.clear()
@@ -120,17 +131,23 @@ internal class VoiceV4AndroidMedia(
                 .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
             .setTransferMode(AudioTrack.MODE_STREAM).setBufferSizeInBytes(maxOf(min, PCM_BYTES * 2)).build()
         try {
-            if (closed.get() || player.state != AudioTrack.STATE_INITIALIZED) return
-            track = player
-            player.play()
+            synchronized(devices) {
+                if (closed.get() || player.state != AudioTrack.STATE_INITIALIZED) return
+                track = player
+                player.play()
+            }
             while (!closed.get()) {
                 val next = incomingAudio.poll(200, TimeUnit.MILLISECONDS) ?: continue
-                if (!closed.get()) player.write(next, 0, next.size, AudioTrack.WRITE_NON_BLOCKING)
+                synchronized(devices) {
+                    if (!closed.get()) player.write(next, 0, next.size, AudioTrack.WRITE_NON_BLOCKING)
+                }
             }
         } finally {
-            track = null
-            runCatching { player.stop() }
-            player.release()
+            synchronized(devices) {
+                track = null
+                runCatching { player.stop() }
+                player.release()
+            }
         }
     }
 

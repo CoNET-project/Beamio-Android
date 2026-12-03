@@ -33,7 +33,8 @@ internal class VoiceV4HttpPort(
     private val ownSids = HashSet<String>()
 
     private var chosenListener: BeamioVoiceV3.Relay? = null
-    private val routes = java.util.concurrent.ConcurrentHashMap<String, BeamioVoiceV3.Relay>()
+    private data class Route(val relay: BeamioVoiceV3.Relay, val entry: BeamioVoiceV3.Relay)
+    private val routes = java.util.concurrent.ConcurrentHashMap<String, Route>()
 
     override fun listen(sid: String, channel: JSONObject, pay: JSONObject,
                         onReady: () -> Unit, onBlob: (ByteArray) -> Unit): Boolean {
@@ -92,7 +93,7 @@ internal class VoiceV4HttpPort(
         if (closed.get() || literal.size !in 292..8996 || !literal.copyOfRange(4, 20).contentEquals(
                 sid.chunked(2).mapNotNull { it.toIntOrNull(16)?.toByte() }.toByteArray())) return VoiceV4RelayReply.Unknown
         val pool = routing.candidates()
-        val cached = routes[sid]?.takeIf { it in pool }
+        val cached = routes[sid]?.relay?.takeIf { it in pool }
         var missing = false
         for (relay in listOfNotNull(cached) + pool.shuffled().filter { it != cached }) {
             if (closed.get()) break
@@ -100,15 +101,22 @@ internal class VoiceV4HttpPort(
             val armor = wrap(entry, relay) { BeamioNativeRoutePgp.encryptBinaryToRoute(relay.armor, literal) } ?: continue
             when (val reply = VoiceV4RelayHttp.post(entry.ip, armor, routing::url)) {
                 VoiceV4RelayReply.Accepted -> {
-                    routes[sid] = relay
+                    if (!closed.get()) routes[sid] = Route(relay, entry)
                     return reply
                 }
                 VoiceV4RelayReply.TargetMissing -> missing = true
                 VoiceV4RelayReply.Unknown -> Unit
             }
         }
-        routes.remove(sid)
         return if (missing) VoiceV4RelayReply.TargetMissing else VoiceV4RelayReply.Unknown
+    }
+
+    override fun endDelivery(sid: String): ((ByteArray) -> Unit)? {
+        val route = routes[sid] ?: return null
+        return { literal ->
+            val armor = wrap(route.entry, route.relay) { BeamioNativeRoutePgp.encryptBinaryToRoute(route.relay.armor, literal) }
+            if (armor != null) VoiceV4RelayHttp.post(route.entry.ip, armor, routing::url)
+        }
     }
 
     private fun wrap(entry: BeamioVoiceV3.Relay, relay: BeamioVoiceV3.Relay, inner: () -> String): String? {
@@ -122,15 +130,17 @@ internal class VoiceV4HttpPort(
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
-        synchronized(this) {
-            handles.values.forEach(VoiceV4RelayHttp.ListenHandle::cancel)
+        val listeners = synchronized(this) {
+            val detached = handles.values.toList()
             workers.values.forEach(Thread::interrupt)
             ownSids.forEach(routing::forget)
             handles.clear()
             workers.clear()
             ownSids.clear()
             routes.clear()
+            detached
         }
+        listeners.forEach(VoiceV4RelayHttp.ListenHandle::cancel)
     }
 
     private class AndroidRouting(private val app: Context, private val account: String, private val peer: String) : Routing {

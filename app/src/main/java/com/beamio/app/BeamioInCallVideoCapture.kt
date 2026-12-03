@@ -37,6 +37,7 @@ object BeamioInCallVideoCapture {
 
     private val analysisExecutor = Executors.newSingleThreadExecutor()
     private var provider: ProcessCameraProvider? = null
+    private var startGeneration = 0L
     @Volatile private var onFrame: ((ByteArray, Int, Int) -> Unit)? = null
     @Volatile private var lastFrameAt = 0L
     /** Scale + JPEG time of the frame being handed to the sink (for `[VideoStats]`). */
@@ -55,8 +56,10 @@ object BeamioInCallVideoCapture {
         frameSink: (ByteArray, Int, Int) -> Unit,
         onResult: (Result<Unit>) -> Unit,
     ) {
+        val generation = ++startGeneration
         val future = ProcessCameraProvider.getInstance(activity)
         future.addListener({
+            if (generation != startGeneration) return@addListener
             val result = runCatching {
                 val cameraProvider = future.get()
                 provider = cameraProvider
@@ -104,6 +107,7 @@ object BeamioInCallVideoCapture {
 
     /** Stop frames and release the camera. Safe to call when not running. */
     fun stop() {
+        startGeneration++
         onFrame = null
         runCatching { provider?.unbindAll() }
         provider = null

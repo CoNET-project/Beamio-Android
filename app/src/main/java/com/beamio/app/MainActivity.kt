@@ -127,6 +127,9 @@ class MainActivity : ComponentActivity() {
         private const val CREDENTIAL_TAG = "BeamioCredential"
         /** Longest the dial screen waits for the page's offer before it shows anyway. */
         private const val PREPARED_SCREEN_MAX_WAIT_MS = 600L
+        private val voiceV4TerminalWorker = java.util.concurrent.Executors.newCachedThreadPool { task ->
+            Thread(task, "voice-v4-terminal").apply { isDaemon = true }
+        }
 
         @Volatile
         private var activeInstance: MainActivity? = null
@@ -180,11 +183,13 @@ class MainActivity : ComponentActivity() {
         }
 
         internal fun sendVoiceV4Video(callId: String, sessionId: String, jpeg: ByteArray, w: Int, h: Int): Boolean? =
-            activeInstance?.takeIf { it.voiceV4.owns(callId, sessionId) }?.let { it.voiceV4Media?.video(jpeg, w, h) == true }
+            activeInstance?.takeIf { it.voiceV4.owns(callId, sessionId) }?.let {
+                it.mediaFor(it.voiceV4.identity(callId, sessionId))?.video(jpeg, w, h) == true
+            }
 
         internal fun retryVoiceV4Mic(callId: String, sessionId: String): Boolean {
             val activity = activeInstance?.takeIf { it.voiceV4.owns(callId, sessionId) } ?: return false
-            activity.voiceV4Media?.capture()
+            activity.mediaFor(activity.voiceV4.identity(callId, sessionId))?.capture()
             return true
         }
 
@@ -418,7 +423,9 @@ class MainActivity : ComponentActivity() {
     private val voiceV4Worker = java.util.concurrent.Executors.newFixedThreadPool(3) { task ->
         Thread(task, "voice-v4-host").apply { isDaemon = true }
     }
-    @Volatile private var voiceV4Media: VoiceV4AndroidMedia? = null
+    private data class CallMedia(val call: VoiceV4BridgeLedger.Call, val media: VoiceV4AndroidMedia)
+    @Volatile private var voiceV4Media: CallMedia? = null
+    private fun mediaFor(call: VoiceV4BridgeLedger.Call?) = voiceV4Media?.takeIf { it.call == call }?.media
     @Volatile private var voiceV4PageEpoch = 0L
 
     private fun voiceV4Account(): String? =
@@ -433,11 +440,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun voiceV4HangupIntent(callId: String, sessionId: String) {
-        val call = voiceV4.identity(callId, sessionId) ?: return
-        val event = voiceV4.requestSystemHangup(call) ?: return
         runOnUiThread {
-            if (embeddedTopOrigin == ChatOriginGate.TRUSTED && voiceV4.owns(call.callId, call.sessionId)) {
-                dispatchAndroidBridgeJsonToWeb(NativeCallHangupEvent.chatEvent(event))
+            val call = voiceV4.identity(callId, sessionId) ?: return@runOnUiThread
+            voiceV4.requestSystemHangup(call) { event ->
+                if (embeddedTopOrigin == ChatOriginGate.TRUSTED)
+                    dispatchAndroidBridgeJsonToWeb(NativeCallHangupEvent.chatEvent(event))
             }
         }
     }
@@ -474,32 +481,40 @@ class MainActivity : ComponentActivity() {
                     }
                     InCallScreenModel.markConnected(call.callId)
                     InCallActivity.refreshStateIfShowing()
-                    voiceV4Media = VoiceV4AndroidMedia(runtime) { bitmap ->
+                    val media = VoiceV4AndroidMedia(runtime) { bitmap ->
                         mainHandler.post {
                             if (voiceV4.owns(call.callId, call.sessionId))
                                 InCallActivity.applyPeerVideoFrameIfShowing(bitmap)
                             else bitmap?.recycle()
                         }
-                    }.also { it.start() }
+                    }
+                    voiceV4Media = CallMedia(call, media)
+                    media.start()
                 }
             }
-            override fun end(call: VoiceV4BridgeLedger.Call) {
-                val media = voiceV4Media
-                mainHandler.post {
-                    media?.close()
-                    if (voiceV4Media === media) voiceV4Media = null
-                    VoiceV4ColdOffer.clear(call.callId, call.sessionId)
-                    BeamioTelecomService.endVoiceV4(this@MainActivity, call.callId, call.sessionId)
+            override fun onDeviceThread(action: () -> Unit) { runOnUiThread { action() } }
+            override fun stopMedia(call: VoiceV4BridgeLedger.Call) {
+                mediaFor(call)?.let {
+                    voiceV4Media = null
+                    it.close()
                 }
+            }
+            override fun stopCamera(call: VoiceV4BridgeLedger.Call) {
+                InCallActivity.stopVoiceV4Devices(call.callId, call.sessionId)
+            }
+            override fun disconnectTelecom(call: VoiceV4BridgeLedger.Call) {
+                VoiceV4ColdOffer.clear(call.callId, call.sessionId)
+                BeamioTelecomService.endVoiceV4(this@MainActivity, call.callId, call.sessionId)
             }
             override fun later(delayMs: Long, action: () -> Unit) { mainHandler.postDelayed(action, delayMs) }
             override fun work(action: () -> Unit) {
                 if (!voiceV4Worker.isShutdown) runCatching { voiceV4Worker.execute(action) }
             }
+            override fun finishWork(action: () -> Unit) { voiceV4TerminalWorker.execute(action) }
             override fun transport(call: VoiceV4BridgeLedger.Call, peer: String, payer: String, active: () -> Unit,
                                    terminal: (String) -> Unit) = VoiceV4HttpPort(applicationContext, call.eoa, peer, payer,
                 { kind, payload ->
-                    if (voiceV4.owns(call.callId, call.sessionId)) voiceV4Media?.receive(kind, payload)
+                    if (voiceV4.owns(call.callId, call.sessionId)) mediaFor(call)?.receive(kind, payload)
                 }, active, terminal)
             override fun sign(account: String, text: String) =
                 network.conet.chat.BeamioConetChatSignBroker.signVoiceV4ForAccount(account, text)
