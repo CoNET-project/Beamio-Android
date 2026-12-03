@@ -23,10 +23,47 @@ internal object VoiceV4PwaCompatibility {
     }
 }
 
-/** Verified SDK inbox delivery and the original system Answer, held in process memory only. */
-internal object VoiceV4ColdOffer {
+/** The call and its original system Answer are held in process memory until the PWA can adopt them. */
+internal class VoiceV4ColdOfferSlot {
+    companion object {
+        fun body(offer: JSONObject, account: String): JSONObject = JSONObject().put("proto", 4)
+            .put("callId", offer.getString("callId")).put("sessionId", offer.getString("sessionId"))
+            .put("peerAddress", offer.getString("from")).put("to", account).put("offer", offer)
+    }
+
     private data class Pending(val body: JSONObject, val deadline: Long, var answered: Boolean = false)
     private var pending: Pending? = null
+
+    @Synchronized fun offer(body: JSONObject, deadline: Long, admit: () -> Boolean): Boolean {
+        if (pending != null || !admit()) return false
+        pending = Pending(body, deadline)
+        return true
+    }
+
+    @Synchronized fun owns(callId: String, sessionId: String): Boolean =
+        pending?.body?.let { it.opt("sessionId") == sessionId &&
+            (it.opt("callId") == callId || it.opt("sessionId") == callId) } == true
+
+    @Synchronized fun answer(callId: String, sessionId: String, now: Long): Boolean {
+        val item = pending ?: return false
+        if (!owns(callId, sessionId) || now >= item.deadline) return false
+        item.answered = true
+        return true
+    }
+
+    @Synchronized fun snapshot(account: String, now: Long): Pair<JSONObject, Boolean>? = pending?.takeIf {
+        it.body.opt("to") == account && now < it.deadline
+    }?.let { JSONObject(it.body.toString()) to it.answered }
+
+    @Synchronized fun clear(callId: String, sessionId: String): Boolean {
+        if (!owns(callId, sessionId)) return false
+        pending = null
+        return true
+    }
+}
+
+internal object VoiceV4ColdOffer {
+    private val slot = VoiceV4ColdOfferSlot()
     private var offers: VoiceOfferDedupeStore? = null
     private val main = Handler(Looper.getMainLooper())
     private val mailbox = java.util.concurrent.Executors.newSingleThreadExecutor { task ->
@@ -43,8 +80,13 @@ internal object VoiceV4ColdOffer {
         if (signal.kind != "offer") return
         val offer = signal.signalJson?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return
         if (offer.opt("proto") != 4 || message.opt("from") != offer.opt("from")) return
+        observeFetched(context, offer)
+    }
+
+    /** Second delivery path: the same armor recovered from the recipient's voice offer index. */
+    fun observeFetched(context: Context, verified: JSONObject) {
         val app = context.applicationContext
-        mailbox.execute { retain(app, offer) }
+        mailbox.execute { retain(app, verified) }
     }
 
     private fun retain(app: Context, offer: JSONObject) {
@@ -56,20 +98,20 @@ internal object VoiceV4ColdOffer {
         val sessionId = offer.getString("sessionId")
         val signer = offer.getString("from")
         val deadline = minOf(offer.getLong("expiresAt"), offer.getLong("createdAt") + 60_000L)
-        if (now >= deadline || MainActivity.ownsVoiceV4(callId, sessionId)) return
-        val body = JSONObject().put("proto", 4).put("callId", callId).put("sessionId", sessionId)
-            .put("peerAddress", signer).put("to", account).put("offer", offer)
-        synchronized(this) {
-            if (pending != null || BeamioTelecomService.hasLiveCall() || BeamioTelecomService.hasRingingCall()) return
+        if (now >= deadline || MainActivity.ownsVoiceV4(callId, sessionId) ||
+            BeamioIncomingPushGate.endPushSeen(callId, sessionId)) return
+        if (!slot.offer(VoiceV4ColdOfferSlot.body(offer, account), deadline) {
+            if (BeamioTelecomService.hasLiveCall() || BeamioTelecomService.hasRingingCall()) return@offer false
             val store = offers ?: VoiceOfferDedupeStore(java.io.File(app.filesDir, "voice_v4_offer_dedupe.json"),
                 System::currentTimeMillis).also { offers = it }
-            if (store.admitOffer(signer, signer, callId, sessionId, offer.getLong("createdAt"),
-                    offer.getLong("expiresAt")) !is VoiceOfferAdmission.Verdict.Admit) return
-            pending = Pending(body, deadline)
-        }
+            store.admitOffer(signer, signer, callId, sessionId, offer.getLong("createdAt"),
+                offer.getLong("expiresAt")) is VoiceOfferAdmission.Verdict.Admit
+        }) return
         main.post {
-            if (owns(callId, sessionId)) {
+            if (owns(callId, sessionId) && !BeamioIncomingPushGate.endPushSeen(callId, sessionId) &&
+                System.currentTimeMillis() < deadline) {
                 BeamioTelecomService.reportIncoming(app, callId, signer, "", sessionId)
+                MainActivity.adoptColdVoiceV4()
                 MainActivity.requestMailboxWake()
             }
         }
@@ -79,24 +121,10 @@ internal object VoiceV4ColdOffer {
         }, deadline - now)
     }
 
-    @Synchronized fun owns(callId: String, sessionId: String): Boolean =
-        pending?.body?.let { it.opt("sessionId") == sessionId &&
-            (it.opt("callId") == callId || it.opt("sessionId") == callId) } == true
-
-    @Synchronized fun answer(callId: String, sessionId: String): Boolean {
-        val item = pending ?: return false
-        if (!owns(callId, sessionId) || System.currentTimeMillis() >= item.deadline) return false
-        item.answered = true
-        return true
+    fun owns(callId: String, sessionId: String) = slot.owns(callId, sessionId)
+    fun answer(callId: String, sessionId: String) = slot.answer(callId, sessionId, System.currentTimeMillis())
+    fun snapshot(account: String) = slot.snapshot(account, System.currentTimeMillis())?.takeUnless { (body, _) ->
+        BeamioIncomingPushGate.endPushSeen(body.getString("callId"), body.getString("sessionId"))
     }
-
-    @Synchronized fun snapshot(account: String): Pair<JSONObject, Boolean>? = pending?.takeIf {
-        it.body.opt("to") == account && System.currentTimeMillis() < it.deadline
-    }?.let { JSONObject(it.body.toString()) to it.answered }
-
-    @Synchronized fun clear(callId: String, sessionId: String): Boolean {
-        if (!owns(callId, sessionId)) return false
-        pending = null
-        return true
-    }
+    fun clear(callId: String, sessionId: String) = slot.clear(callId, sessionId)
 }

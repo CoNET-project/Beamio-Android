@@ -138,13 +138,22 @@ class MainActivity : ComponentActivity() {
 
         internal fun outgoingVoiceV4Session(callId: String): String? = activeInstance?.voiceV4?.outgoingSession(callId)
 
+        internal fun adoptColdVoiceV4() {
+            val activity = activeInstance ?: return
+            activity.runOnUiThread {
+                if (activeInstance === activity && activity.embeddedTopOrigin == ChatOriginGate.TRUSTED)
+                    activity.adoptVoiceV4ColdOffer()
+            }
+        }
+
         internal fun onVoiceV4SystemAction(context: Context, action: String, callId: String, sessionId: String): Boolean {
             val activity = activeInstance
             if (!ownsVoiceV4(callId, sessionId)) return false
             when (action) {
                 "callAnswered" -> {
                     val held = VoiceV4ColdOffer.answer(callId, sessionId)
-                    val handled = activity?.voiceV4?.systemAnswer(callId, sessionId) == true
+                    val handled = if (held) { adoptColdVoiceV4(); true }
+                        else activity?.voiceV4?.systemAnswer(callId, sessionId) == true
                     if (held || handled) bringAppTaskForward(context)
                 }
                 "callEnded" -> {
@@ -194,7 +203,7 @@ class MainActivity : ComponentActivity() {
             val activity = activeInstance ?: return
             val event = NativeCallHangupEvent.build(callId, sessionId, System.currentTimeMillis())
             activity.runOnUiThread {
-                activity.dispatchAndroidBridgeJsonToWeb(JSONObject().put("action", "chatModuleEvent").put("event", event))
+                activity.dispatchAndroidBridgeJsonToWeb(NativeCallHangupEvent.chatEvent(event))
             }
         }
 
@@ -425,11 +434,11 @@ class MainActivity : ComponentActivity() {
 
     private fun voiceV4HangupIntent(callId: String, sessionId: String) {
         val call = voiceV4.identity(callId, sessionId) ?: return
-        if (!voiceV4.requestSystemHangup(call)) return
+        val event = voiceV4.requestSystemHangup(call) ?: return
         runOnUiThread {
             if (embeddedTopOrigin == ChatOriginGate.TRUSTED && voiceV4.owns(call.callId, call.sessionId)) {
-                emitNativeCallHangup(call.callId, call.sessionId)
-            } else voiceV4.localEnd(call.callId, call.sessionId, beforeConnectOnly = false)
+                dispatchAndroidBridgeJsonToWeb(NativeCallHangupEvent.chatEvent(event))
+            }
         }
     }
 
@@ -503,13 +512,15 @@ class MainActivity : ComponentActivity() {
             if (epoch != voiceV4PageEpoch || activeInstance !== this || embeddedTopOrigin != ChatOriginGate.TRUSTED)
                 return@runOnUiThread
             val account = voiceV4Account() ?: return@runOnUiThread
-            if (voiceV4.ready(account)) {
-                VoiceV4ColdOffer.snapshot(account)?.let { (body, answered) ->
-                    val callId = body.getString("callId")
-                    val sessionId = body.getString("sessionId")
-                    if (voiceV4.incoming(body) == null && answered) voiceV4.systemAnswer(callId, sessionId)
-                }
-            }
+            if (voiceV4.ready(account)) adoptVoiceV4ColdOffer()
+        }
+    }
+
+    private fun adoptVoiceV4ColdOffer() {
+        val account = voiceV4Account() ?: return
+        VoiceV4ColdOffer.snapshot(account)?.let { (body, answered) ->
+            if (voiceV4.incoming(body) == null && answered)
+                voiceV4.systemAnswer(body.getString("callId"), body.getString("sessionId"))
         }
     }
 

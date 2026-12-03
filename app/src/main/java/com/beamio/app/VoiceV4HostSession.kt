@@ -70,15 +70,15 @@ internal class VoiceV4HostSession(
     fun outgoingSession(callId: String): String? = current?.call?.takeIf { it.callId == callId &&
         ledger.retainedOffer(it)?.optString("from") == it.eoa }?.sessionId
 
-    @Synchronized fun requestSystemHangup(call: VoiceV4BridgeLedger.Call): Boolean {
-        val item = current?.takeIf { it.call == call && it.active && !it.hangupRequested } ?: return false
+    @Synchronized fun requestSystemHangup(call: VoiceV4BridgeLedger.Call): JSONObject? {
+        val item = current?.takeIf { it.call == call && it.active && !it.hangupRequested } ?: return null
         item.hangupRequested = true
         platform.later(2_000L) {
             synchronized(this) {
-                if (current === item && !item.hangupAcknowledged) finish(item, "local_hangup")
+                if (current === item) dispatchHangup(item)
             }
         }
-        return true
+        return NativeCallHangupEvent.forVoiceV4(call, clock())
     }
 
     fun createOffer(reqId: Any, args: JSONObject): JSONObject {
@@ -238,12 +238,14 @@ internal class VoiceV4HostSession(
                 }
             }
             "voiceV4AcceptReceived" -> startTransport(item)
-            "voiceV4Hangup" -> {
-                if (item.hangupAcknowledged) return
-                item.hangupAcknowledged = true
-                platform.work { item.runtime?.hangup(clock()) }
-            }
+            "voiceV4Hangup" -> dispatchHangup(item)
         }
+    }
+
+    private fun dispatchHangup(item: Running) {
+        if (item.hangupAcknowledged) return
+        item.hangupAcknowledged = true
+        platform.work { item.runtime?.hangup(clock()) }
     }
 
     @Synchronized fun localEnd(callId: String, sessionId: String, beforeConnectOnly: Boolean): Boolean {

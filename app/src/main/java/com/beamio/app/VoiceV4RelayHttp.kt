@@ -28,12 +28,23 @@ internal object VoiceV4RelayHttp {
     }
 
     fun post(entryIp: String, armored: String,
-             urlFor: (String) -> String? = BeamioSiCipherPost::postUrl): VoiceV4RelayReply {
+             urlFor: (String) -> String? = BeamioSiCipherPost::postUrl): VoiceV4RelayReply =
+        postResponse(entryIp, armored, urlFor) { code, body -> VoiceV4RelayReply.parse(code, body) }
+            ?: VoiceV4RelayReply.Unknown
+
+    fun postJson(entryIp: String, armored: String,
+                 urlFor: (String) -> String? = BeamioSiCipherPost::postUrl): JSONObject? =
+        postResponse(entryIp, armored, urlFor) { code, body ->
+            if (code in 200..299) JSONObject(body) else null
+        }
+
+    private fun <T> postResponse(entryIp: String, armored: String, urlFor: (String) -> String?,
+                                 decode: (Int, String) -> T?): T? {
         if (!com.beamio.app.qa.QaWriteGuard.nativeWriteAllowed("voice-v4-post", entryIp))
-            return VoiceV4RelayReply.Unknown
+            return null
         var connection: HttpURLConnection? = null
         return try {
-            val url = urlFor(entryIp) ?: return VoiceV4RelayReply.Unknown
+            val url = urlFor(entryIp) ?: return null
             connection = (URL(url).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 instanceFollowRedirects = false
@@ -48,9 +59,9 @@ internal object VoiceV4RelayHttp {
             val response = runCatching {
                 (if (code in 200..299) connection.inputStream else connection.errorStream)
                     ?.bufferedReader()?.use { it.readText() }.orEmpty()
-            }.getOrNull() ?: return VoiceV4RelayReply.Unknown
-            VoiceV4RelayReply.parse(code, response)
-        } catch (_: Exception) { VoiceV4RelayReply.Unknown }
+            }.getOrNull() ?: return null
+            decode(code, response)
+        } catch (_: Exception) { null }
         finally { connection?.disconnect() }
     }
 
