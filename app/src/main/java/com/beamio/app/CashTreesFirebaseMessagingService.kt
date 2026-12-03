@@ -76,7 +76,7 @@ class CashTreesFirebaseMessagingService : FirebaseMessagingService() {
             // FCM stays opaque (no caller identity in push); resolve upgrades title.
             // Without a callId nothing can be verified: no ring (fail closed).
             if (callId.isNotBlank()) VoiceV4OfferFetch.onPush(applicationContext,
-                VoiceV4OfferFetch.Wake.fromPush(callId, sessionId, data["expiresAt"])) {
+                VoiceV4OfferFetch.Wake.fromPush(data)) {
                 BeamioVoiceOfferIdentity.scheduleResolveDelayed(
                     applicationContext,
                     callId,

@@ -10,12 +10,15 @@ import java.util.concurrent.Executors
 
 /** Recover the user-PGP armor indexed at the recipient's own SI mailbox. */
 internal object VoiceV4OfferFetch {
-    data class Wake(val callId: String, val sessionId: String, val expiresAt: Long) {
+    data class Wake(val callId: String, val sessionId: String, val expiresAt: Long, val calleeEoa: String) {
         companion object {
-            fun fromPush(callId: String, sessionId: String, expiresAt: String?): Wake? =
-                Wake(callId, sessionId, BeamioIncomingPushGate.normalizeMs(expiresAt)).takeIf {
-                    VoiceV4Wire.id.matches(it.callId) && VoiceV4Wire.id.matches(it.sessionId) && it.expiresAt > 0
-                }
+            fun fromPush(data: Map<String, String>): Wake? =
+                Wake(data["callId"]?.trim().orEmpty(), data["sessionId"]?.trim().orEmpty(),
+                    BeamioIncomingPushGate.normalizeMs(data["expiresAt"]), data["calleeEoa"]?.trim()?.lowercase().orEmpty())
+                    .takeIf {
+                        VoiceV4Wire.id.matches(it.callId) && VoiceV4Wire.id.matches(it.sessionId) && it.expiresAt > 0 &&
+                            VoiceV4Wire.address.matches(it.calleeEoa)
+                    }
         }
 
         fun live(now: Long) = now < expiresAt && !BeamioIncomingPushGate.endPushSeen(callId, sessionId)
@@ -52,7 +55,7 @@ internal object VoiceV4OfferFetch {
         if (!VoiceV4PwaCompatibility.canWake(app)) return false
         val secrets = BeamioChatPgpStore.load(app) ?: return false
         val eoa = secrets.eoa.trim().lowercase()
-        if (!VoiceV4Wire.address.matches(eoa) || !secrets.hasRoutePublic) return false
+        if (eoa != wake.calleeEoa || !secrets.hasRoutePublic) return false
         val mailboxArmor = secrets.routePublicKeyArmor
         val mailboxFingerprint = VoicePgpArmorFingerprint.of(mailboxArmor) ?: return false
         BeamioVoiceV3.RelayNodes.attach(app)
@@ -96,6 +99,7 @@ internal object VoiceV4OfferFetch {
         val offer = verified.offer
         val deadline = minOf(offer.getLong("expiresAt"), offer.getLong("createdAt") + 60_000L)
         return offer.takeIf { verified.callId == wake.callId && verified.sessionId == wake.sessionId &&
+            it.opt("to") == wake.calleeEoa &&
             deadline == expiry && System.currentTimeMillis() < deadline }
     }
 }
