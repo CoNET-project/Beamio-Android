@@ -664,17 +664,23 @@ val chatSdkAarCoordinate = "network.conet:chat:$chatSdkVersion@aar"
 val chatSdkAarFiles by lazy {
     configurations.detachedConfiguration(dependencies.create(chatSdkAarCoordinate)).apply { isTransitive = false }
 }
+fun sha256(file: File): String = MessageDigest.getInstance("SHA-256").digest(file.readBytes())
+    .joinToString("") { "%02x".format(it) }
+fun verifiedChatSdkAar(): File {
+    val aar = chatSdkAarFiles.singleFile
+    val sha = sha256(aar)
+    if (sha != chatSdkLockedSha) {
+        throw GradleException("chat SDK $chatSdkAarCoordinate sha256 $sha != app/chat-sdk.lock $chatSdkLockedSha. Build refused.")
+    }
+    return aar
+}
 val verifyChatSdkLock by tasks.registering {
     group = "verification"
     description = "Fail unless the resolved chat SDK AAR matches app/chat-sdk.lock"
     outputs.upToDateWhen { false }
     doLast {
-        val aar = chatSdkAarFiles.singleFile
-        val sha = MessageDigest.getInstance("SHA-256").digest(aar.readBytes()).joinToString("") { "%02x".format(it) }
-        if (sha != chatSdkLockedSha) {
-            throw GradleException("chat SDK $chatSdkAarCoordinate sha256 $sha != app/chat-sdk.lock $chatSdkLockedSha. Build refused.")
-        }
-        logger.lifecycle("{\"gate\":\"chat-sdk-lock\",\"result\":\"PASS\",\"version\":\"$chatSdkVersion\",\"aar_sha256\":\"$sha\",\"qa\":$chatSdkLockedQa}")
+        verifiedChatSdkAar()
+        logger.lifecycle("{\"gate\":\"chat-sdk-lock\",\"result\":\"PASS\",\"version\":\"$chatSdkVersion\",\"aar_sha256\":\"$chatSdkLockedSha\",\"qa\":$chatSdkLockedQa}")
     }
 }
 val verifyChatSdkNotQaForStore by tasks.registering {
@@ -703,10 +709,10 @@ fun voiceV4TestInputs(): List<String> = voiceV4FormalTestProperties.filter { pro
 fun voiceV4FormalBinding(): Map<String, Any?> {
     val script = rootProject.file("scripts/voice-v4-formal-binding.py")
     if (!script.isFile) throw GradleException("formal V4 binding checker missing")
-    val scriptSha = MessageDigest.getInstance("SHA-256").digest(script.readBytes()).joinToString("") { "%02x".format(it) }
+    val scriptSha = sha256(script)
     if (scriptSha != voiceV4FormalScriptSha) throw GradleException("formal V4 binding checker pin mismatch")
     val command = mutableListOf("python3", "-I", script.path, "--app-dir", projectDir.path,
-        "--resolved-aar", chatSdkAarFiles.singleFile.path)
+        "--resolved-aar", verifiedChatSdkAar().path)
     voiceV4TestInputs().forEach { command += listOf("--test-input", it) }
     val process = ProcessBuilder(command).directory(rootProject.projectDir).redirectErrorStream(true).start()
     val output = process.inputStream.bufferedReader().readText()
@@ -721,31 +727,29 @@ fun voiceV4FormalBinding(): Map<String, Any?> {
     return result
 }
 val voiceV4FormalResult by lazy { voiceV4FormalBinding() }
+fun requireVoiceV4FormalBinding() {
+    if (chatSdkLock["chat_sdk_qa"] != "false") {
+        throw GradleException("formal release/store packaging requires chat_sdk_qa=false")
+    }
+    val commitId = Regex("[0-9a-f]{40}")
+    if (!chatSdkVersion.matches(Regex("[0-9]+[.][0-9]+[.][0-9]+")) ||
+        listOf("chat_sdk_source_commit", "chat_sdk_code_commit").any {
+            chatSdkLock[it]?.matches(commitId) != true
+        }
+    ) {
+        throw GradleException("formal release/store packaging requires a formal SDK version and source/code commits")
+    }
+    if (voiceV4TestInputs().isNotEmpty()) throw GradleException("formal release/store packaging refuses test properties: ${voiceV4TestInputs()}")
+    if (voiceV4FormalBinding() != voiceV4FormalResult) {
+        throw GradleException("formal V4 binding changed during this build")
+    }
+}
 val verifyVoiceV4FormalBinding by tasks.registering {
     group = "verification"
     description = "Reject formal release/store packaging without the same approved V4 binding decision"
     dependsOn(verifyChatSdkLock)
     outputs.upToDateWhen { false }
-    doLast {
-        if (chatSdkLock["chat_sdk_qa"] != "false") {
-            throw GradleException("formal release/store packaging requires chat_sdk_qa=false")
-        }
-        val commitId = Regex("[0-9a-f]{40}")
-        if (!chatSdkVersion.matches(Regex("[0-9]+[.][0-9]+[.][0-9]+")) ||
-            listOf("chat_sdk_source_commit", "chat_sdk_code_commit").any {
-                chatSdkLock[it]?.matches(commitId) != true
-            }
-        ) {
-            throw GradleException("formal release/store packaging requires a formal SDK version and source/code commits")
-        }
-        if (voiceV4TestInputs().isNotEmpty()) throw GradleException("formal release/store packaging refuses test properties: ${voiceV4TestInputs()}")
-        val latest = voiceV4FormalBinding() // recheck after BuildConfig generation
-        if (latest != voiceV4FormalResult) throw GradleException("formal V4 binding changed during this build")
-    }
-}
-tasks.configureEach {
-    if (name in setOf("packageRelease", "packageReleaseBundle", "signReleaseBundle",
-            "packageStore", "packageStoreBundle", "signStoreBundle")) dependsOn(verifyVoiceV4FormalBinding)
+    doLast { requireVoiceV4FormalBinding() }
 }
 
 /**
@@ -802,14 +806,63 @@ androidComponents {
                 raw.joinToString(",")
             }
         }
+        val capabilityZipSha = caps.map {
+            if (it.isEmpty()) "" else voiceV4FormalResult["zip_sha256"]?.toString()
+                ?: throw GradleException("formal V4 binding has no ZIP SHA256")
+        }
         buildConfigFields.put("PWA_CAPABILITIES", caps.map {
             com.android.build.api.variant.BuildConfigField("String", "\"$it\"", "Formal frozen PWA capabilities")
         })
-        buildConfigFields.put("PWA_CAPABILITIES_ZIP_SHA256", caps.map {
-            val sha = if (it.isEmpty()) "" else voiceV4FormalResult["zip_sha256"]?.toString()
-                ?: throw GradleException("formal V4 binding has no ZIP SHA256")
-            com.android.build.api.variant.BuildConfigField("String", "\"$sha\"", "Approved formal ZIP SHA256")
+        buildConfigFields.put("PWA_CAPABILITIES_ZIP_SHA256", capabilityZipSha.map {
+            com.android.build.api.variant.BuildConfigField("String", "\"$it\"", "Approved formal ZIP SHA256")
         })
+
+        val variantSuffix = variant.name.replaceFirstChar { it.uppercaseChar() }
+        val generatorName = "generate${variantSuffix}BuildConfig"
+        val generator = tasks.matching { it.name == generatorName }
+        val mergedAssets = variant.artifacts.get(com.android.build.api.artifact.SingleArtifact.ASSETS)
+        val packagingNames = setOf("package$variantSuffix", "package${variantSuffix}Bundle", "sign${variantSuffix}Bundle")
+        val requiredTasks = listOf(
+            generatorName, "merge${variantSuffix}Assets", "verifyChatSdkLock", "verifyPwaEmbedLock",
+            "verifyPwaGatePins", "verifyShellPwaVersion", "verifyVoiceV4FormalBinding",
+        )
+        val taskPrefix = "${project.path}:"
+        gradle.taskGraph.whenReady {
+            if (packagingNames.any { hasTask(taskPrefix + it) }) {
+                val missing = requiredTasks.filterNot { hasTask(taskPrefix + it) }
+                if (missing.isNotEmpty()) {
+                    throw GradleException("formal ${variant.name} packaging requires tasks in the build graph: ${missing.joinToString()}")
+                }
+            }
+        }
+        verifyVoiceV4FormalBinding.configure { mustRunAfter(generator) }
+        tasks.configureEach {
+            if (name in packagingNames) {
+                dependsOn(generator, verifyVoiceV4FormalBinding)
+                inputs.dir(mergedAssets)
+                doFirst {
+                    requireVoiceV4FormalBinding()
+                    val config = generator.single().outputs.files.asFileTree.matching { include("**/BuildConfig.java") }.singleFile
+                    val lines = config.readLines().map(String::trim).toSet()
+                    val requiredFields = mapOf(
+                        "PWA_ZIP_SHA256" to embeddedPwaZipSha256,
+                        "PWA_CAPABILITIES" to caps.get(),
+                        "PWA_CAPABILITIES_ZIP_SHA256" to capabilityZipSha.get(),
+                    )
+                    if (requiredFields.any { (key, value) -> "public static final String $key = \"$value\";" !in lines }) {
+                        throw GradleException("generated ${variant.name} BuildConfig does not match the formal PWA binding")
+                    }
+                    val assetDir = mergedAssets.get().asFile
+                    val expectedZip = assetDir.resolve("SilentPassUI.zip")
+                    val zipFiles = assetDir.walkTopDown().filter { it.isFile && it.extension.equals("zip", ignoreCase = true) }.toList()
+                    if (zipFiles != listOf(expectedZip) ||
+                        sha256(expectedZip) != embeddedPwaZipSha256
+                    ) {
+                        throw GradleException("merged ${variant.name} assets do not contain exactly the locked PWA ZIP")
+                    }
+                }
+            }
+        }
     }
     onVariants(selector().withBuildType("release")) { formalFields(it) }
     onVariants(selector().withBuildType("store")) { formalFields(it) }

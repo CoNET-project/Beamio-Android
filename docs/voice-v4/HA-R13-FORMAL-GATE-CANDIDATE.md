@@ -61,6 +61,27 @@ worktree proves the local binding logic only.
 - Separate dry runs for `assembleRelease`, `bundleRelease`, `assembleStore`
   and `bundleStore` each returned exit 0 and included `verifyVoiceV4FormalBinding`.
 
+## Packaging task graph follow-up
+
+The baseline `f57bf844b81ff66c7a212b35490b44a631ffb194` returned exit 0
+for each of the four dry runs when `verifyVoiceV4FormalBinding` was excluded.
+The graph still included the corresponding package task.
+
+The updated graph requires the formal verification, BuildConfig generator,
+merged-assets producer, and existing SDK and PWA gates. The formal verification
+runs after BuildConfig generation when a package is requested. Each package and
+bundle signing task also checks the fresh formal decision, the generated constants,
+and the unique locked ZIP from the AGP assets input before its own actions.
+
+All four ordinary dry runs returned exit 0 with the generator, formal verifier,
+and package task in that order. Excluding the formal verification returned exit 1
+during graph validation in each case. Separate exclusion probes for the release
+generator, asset merge, and legacy PWA verification also returned exit 1.
+Generating or reusing both BuildConfig outputs and merging both asset sets
+passed with the legacy 0.53.75 freeze and the QA AAR. Both variants contained
+one merged ZIP with the locked SHA256 and empty V4 fields. The direct formal
+verification still refused the QA AAR after its digest matched the SDK lock.
+
 Independent review should reproduce the Gradle cases and check mixed tasks,
 input replacement and stale-cache behavior. After the
 shared checker lands, repeat the synthetic matrix against its real candidate
