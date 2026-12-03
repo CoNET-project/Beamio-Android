@@ -204,7 +204,10 @@ class VoiceV4HostPwaLoopbackTest {
             caller.relay(sid, "hold")
             try {
                 val started = System.nanoTime()
-                assertEquals(true, caller.pwa("hangup"))
+                val page = caller.pwa("hangup") as JSONArray
+                assertEquals(2, page.length())
+                assertEquals("closePageCall", page.getJSONObject(0).getString("action"))
+                assertEquals("voiceV4Hangup", page.getJSONObject(1).getString("action"))
                 assertEquals("local_hangup", caller.pwa("terminal", caller.event("voiceV4Terminal")))
                 caller.assertStopped("pwa_end", started)
                 caller.awaitHeld(sid)
@@ -388,13 +391,13 @@ class VoiceV4HostPwaLoopbackTest {
             val result = pwa("systemHangup", JSONObject().put("events", JSONArray(listOf(stale, wrongEoa, event, event)
                 .map(NativeCallHangupEvent::chatEvent)))) as JSONArray
             assertEquals(2, result.length())
-            assertEquals("voiceV4Hangup", result.getJSONObject(0).getString("action"))
-            val args = result.getJSONObject(0).getJSONObject("args")
+            assertEquals("closePageCall", result.getJSONObject(0).getString("action"))
+            assertEquals("voiceV4Hangup", result.getJSONObject(1).getString("action"))
+            val args = result.getJSONObject(1).getJSONObject("args")
             assertEquals(call.generation, args.getString("generation"))
             assertEquals(call.eoa, args.getString("eoa"))
             assertEquals(call.callId, args.getString("callId"))
             assertEquals(call.sessionId, args.getString("sessionId"))
-            assertEquals("closePageCall", result.getJSONObject(1).getString("action"))
         }
 
         fun assertStopped(scenario: String, started: Long) {

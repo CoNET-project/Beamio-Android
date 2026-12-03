@@ -65,13 +65,14 @@ const {encryptForPeerTemporary,createOfferV4,createAcceptV4,decryptForOwnTempora
 const {createBrowserVoiceEphemeralV4} = service('voiceEphemeralV4')
 const {decodeProtectedV4} = service('voiceV4Inbox')
 const {encryptVoiceOfferEnvelope,postVoiceV4Offer} = service('voiceV4OfferDelivery')
+const {finishVoiceCallLocally} = service('voiceCallTeardown')
 const {afterUiUnlock,confirmV4AnswerUnlock} = service('passcode/uiUnlockNative')
 const {requestNativeAck} = service('nativeChatRouteRegister')
 const {decrypt,readKey,readMessage,readPrivateKey} = deps('openpgp')
 const {Wallet,verifyMessage} = deps('ethers')
 const {installBeamioShellReceiver,requestBeamioShell} = load(path.join(pwa,'src/utils/beamioShellChannel'))
 const {installBeamioChatReceiver} = load(path.join(pwa,'src/utils/androidChatChannel'))
-const {installNativeCallHangupWatcher,handleShellNativeCallHangup,setConnectedCall} =
+const {installNativeCallHangupWatcher,handleShellNativeCallHangup,setConnectedCall,sendNativeV4HangupIntent} =
   load(path.join(pwa,'src/utils/nativeCallHangup'))
 let pageAccount
 installNativeVoiceV4ReadyListener()
@@ -249,9 +250,16 @@ async function execute(command) {
     return active
   }
   case 'hangup': {
-    const intent = bridge.takeHangup()
-    assert.ok(intent)
-    return (await requestBeamioShell('voiceV4Hangup',intent,10_000,undefined,intent.generation)).ok
+    const active = bridge.activeIdentity()
+    assert.ok(active)
+    hangupTrace = []
+    finishVoiceCallLocally(() => {
+      hangupTrace.push({action:'closePageCall'})
+      assert.ok(sendNativeV4HangupIntent(active.callId,active.sessionId,active.eoa))
+    }, async () => {})
+    const observed = hangupTrace
+    hangupTrace = undefined
+    return observed
   }
   case 'systemHangup': {
     hangupTrace = []
