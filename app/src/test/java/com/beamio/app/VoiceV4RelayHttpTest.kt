@@ -1,11 +1,15 @@
 package com.beamio.app
 
 import com.sun.net.httpserver.HttpServer
+import java.net.HttpURLConnection
 import java.net.InetSocketAddress
+import java.net.URI
+import java.net.URL
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -33,8 +37,8 @@ class VoiceV4RelayHttpTest {
         val events = AtomicInteger()
         val finished = AtomicBoolean(false)
         val thread = Thread {
-            VoiceV4RelayHttp.listen("127.0.0.1", "test-armor", sid, { true },
-                { events.incrementAndGet() }, handle, { "http://127.0.0.1:${server.address.port}/post" })
+            VoiceV4RelayHttp.listen("isolated-entry", "test-armor", sid, { true },
+                { events.incrementAndGet() }, handle, { connectLoopback(it, server) })
             finished.set(true)
         }
         try {
@@ -61,8 +65,81 @@ class VoiceV4RelayHttpTest {
         val handle = VoiceV4RelayHttp.ListenHandle()
         handle.cancel()
         var resolved = false
-        assertFalse(VoiceV4RelayHttp.listen("127.0.0.1", "test-armor", "1".repeat(32),
-            { true }, {}, handle, { resolved = true; null }))
+        assertFalse(VoiceV4RelayHttp.listen("isolated-entry", "test-armor", "1".repeat(32),
+            { true }, {}, handle, { resolved = true; error("Cancelled listen opened") }))
         assertFalse(resolved)
     }
+
+    @Test fun deniesMalformedOriginsForPostSseAndColdFetchBeforeConnection() {
+        val sid = "1".repeat(32)
+        val wake = VoiceV4OfferFetch.Wake("2".repeat(32), sid, System.currentTimeMillis() + 15_000,
+            "0x" + "11".repeat(20))
+        val connect: (URL) -> HttpURLConnection = { throw AssertionError("Invalid origin opened a connection") }
+        val keys = testKeys()
+        for (raw in listOf("outside.example/collect?", "entry@outside.example", "entry.conet.network:443",
+            "entry.conet.network.outside.example", "ｅntry", "xn--bcher-kva", "127.0.0.1")) {
+            assertEquals(raw, VoiceV4RelayReply.Unknown, VoiceV4RelayHttp.post(raw, "test", connect))
+            assertFalse(raw, VoiceV4RelayHttp.listen(raw, "test", sid, { true }, {}, connect = connect))
+            assertNull(raw, VoiceV4RelayHttp.postJson(raw, "test", connect))
+            assertNull(raw, VoiceV4OfferFetch.fetch(wake, raw, keys.getJSONObject(0).getString("publicKey"),
+                keys.getJSONObject(1).getString("publicKey"), connect) { _, _ ->
+                error("Rejected destination still decrypted")
+            })
+        }
+    }
+
+    @Test fun postSseAndColdFetchRejectSameAndCrossOriginRedirects() {
+        val sid = "1".repeat(32)
+        val outside = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val entry = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val targetHits = AtomicInteger()
+        val entryHits = AtomicInteger()
+        val cases = listOf("/collect", "http://127.0.0.1:${outside.address.port}/collect")
+        for (server in listOf(outside, entry)) {
+            server.createContext("/collect") { request ->
+                targetHits.incrementAndGet()
+                request.sendResponseHeaders(200, -1)
+                request.close()
+            }
+        }
+        try {
+            val location = java.util.concurrent.atomic.AtomicReference(cases.first())
+            entry.createContext("/post") { request ->
+                request.requestBody.use { it.readBytes() }
+                entryHits.incrementAndGet()
+                request.responseHeaders.add("Location", location.get())
+                request.sendResponseHeaders(307, -1)
+                request.close()
+            }
+            outside.start()
+            entry.start()
+            val connect: (URL) -> HttpURLConnection = { connectLoopback(it, entry) }
+            val keys = testKeys()
+            val wake = VoiceV4OfferFetch.Wake("2".repeat(32), sid, System.currentTimeMillis() + 30_000,
+                "0x" + "11".repeat(20))
+            for (redirect in cases) {
+                location.set(redirect)
+                val domain = "Isolated-Entry.CoNET.Network"
+                assertEquals(VoiceV4RelayReply.Unknown, VoiceV4RelayHttp.post(domain, "test", connect))
+                assertFalse(VoiceV4RelayHttp.listen(domain, "test", sid, { true },
+                    { error("Redirect opened an SSE stream") }, connect = connect))
+                assertNull(VoiceV4OfferFetch.fetch(wake, domain, keys.getJSONObject(0).getString("publicKey"),
+                    keys.getJSONObject(1).getString("publicKey"), connect) { _, _ -> error("Redirect decrypted") })
+            }
+            assertEquals(6, entryHits.get())
+            assertEquals(0, targetHits.get())
+        } finally {
+            outside.stop(0)
+            entry.stop(0)
+        }
+    }
+
+    private fun connectLoopback(approved: URL, server: HttpServer): HttpURLConnection {
+        assertEquals("https://isolated-entry.conet.network/post", approved.toExternalForm())
+        return URI.create("http://127.0.0.1:${server.address.port}/post").toURL().openConnection() as HttpURLConnection
+    }
+
+    private fun testKeys() =
+        JSONObject(checkNotNull(javaClass.classLoader?.getResource("voice-v4/fixtures/test-only-pgp.json"))
+            .readText()).getJSONArray("keys")
 }

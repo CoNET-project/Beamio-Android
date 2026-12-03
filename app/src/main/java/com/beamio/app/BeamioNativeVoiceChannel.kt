@@ -1,6 +1,7 @@
 package com.beamio.app
 import network.conet.chat.BeamioOpenPgpHost
 import network.conet.chat.BeamioSiCipherPost
+import network.conet.chat.BeamioSiEndpoint
 import network.conet.chat.BeamioChatPgpStore
 
 import android.Manifest
@@ -20,7 +21,6 @@ import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
-import java.net.URL
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -176,7 +176,12 @@ object BeamioNativeVoiceChannel {
         val exclude: Set<String>,
         /** Each frame goes to a different random entry (CoNET Chat: random entry per delivery). */
         val entries: EntryRotation,
-    )
+    ) {
+        val nodesByIp = roster.mapNotNull { node ->
+            val ip = BeamioSiCipherPost.normalizeIp(node.ip) ?: return@mapNotNull null
+            if (BeamioSiEndpoint.host(node.domain) == null) null else ip to node.copy(ip = ip)
+        }.toMap()
+    }
 
     /**
      * Probed, reachable entries for this call. [next] returns a random one that
@@ -643,21 +648,22 @@ object BeamioNativeVoiceChannel {
         val avoid = if (!video) lastListenEntry else null
         // getRandomNode takes a warm entry from the SDK pool first (no probe here).
         val entry = (if (reconnect && avoid != null) BeamioSiCipherPost.getRandomNode(roster, excludeIps = exclude + avoid) else null)
-            ?: BeamioSiCipherPost.getRandomNode(roster, excludeIps = exclude)
-        val entryIp = entry?.let { BeamioSiCipherPost.normalizeIp(it.ip) } ?: run {
+            ?: BeamioSiCipherPost.getRandomNode(roster, excludeIps = exclude) ?: run {
             Log.w(TAG, "v3 listen — no reachable entry")
             return
         }
+        val entryIp = entry.ip
         if (!genOk() || !running.get()) return
-        val url = BeamioSiCipherPost.postUrl(entryIp) ?: return
-        if (!com.beamio.app.qa.QaWriteGuard.nativeWriteAllowed("voice-listen", entryIp)) return
+        val url = BeamioSiEndpoint.postUrl(entry.domain)?.let(BeamioSiEndpoint::parsePostUrl) ?: return
+        if (!com.beamio.app.qa.QaWriteGuard.nativeWriteAllowed("voice-listen", url.host)) return
         val body = JSONObject().put("data", encrypted).toString()
         Log.i(TAG, "v3 listen entry=$entryIp video=$video session=${own.channel.sid.take(8)}")
         var conn: HttpURLConnection? = null
         val started = System.currentTimeMillis()
         try {
-            conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
+                instanceFollowRedirects = false
                 connectTimeout = 15_000
                 readTimeout = 3_600_000
                 doOutput = true
@@ -936,7 +942,7 @@ object BeamioNativeVoiceChannel {
                 .forEach { add(it) }
             BeamioSiCipherPost.normalizeIp(secrets.mailboxIp)?.let { add(it) }
         }
-        val entry = pickEntryIp(roster, exclude) ?: return false
+        val entry = pickEntry(roster, exclude) ?: return false
         return postDirect(armor, entry)
     }
 
@@ -1796,12 +1802,12 @@ object BeamioNativeVoiceChannel {
             Log.w(TAG, "uplink route — peer session route missing")
             return null
         }
-        val entry = pickEntryIp(roster, exclude) ?: run {
+        val entry = pickEntry(roster, exclude) ?: run {
             Log.w(TAG, "uplink route — no entry node")
             return null
         }
-        Log.i(TAG, "uplink route first entry=$entry")
-        val route = UplinkRoute(routeArmored, roster, exclude, EntryRotation(entry))
+        Log.i(TAG, "uplink route first entry=${entry.ip}")
+        val route = UplinkRoute(routeArmored, roster, exclude, EntryRotation(entry.ip))
         refillEntries(route)
         return route
     }
@@ -1835,8 +1841,8 @@ object BeamioNativeVoiceChannel {
                 var attempts = 0
                 while (route.entries.size() < target && attempts < ENTRY_POOL_TARGET * 2) {
                     attempts++
-                    val ip = pickEntryIp(route.roster, route.exclude + route.entries.known()) ?: break
-                    route.entries.add(ip)
+                    val entry = pickEntry(route.roster, route.exclude + route.entries.known()) ?: break
+                    route.entries.add(entry.ip)
                 }
                 Log.i(TAG, "uplink entry pool size=${route.entries.size()}")
             } finally {
@@ -1846,13 +1852,16 @@ object BeamioNativeVoiceChannel {
     }
 
     /** SDK pick first; else any roster node outside [exclude] and not marked unreachable. */
-    private fun pickEntryIp(roster: List<BeamioChatPgpStore.SiNode>, exclude: Set<String>): String? {
+    private fun pickEntry(roster: List<BeamioChatPgpStore.SiNode>, exclude: Set<String>): BeamioChatPgpStore.SiNode? {
         // getRandomNode takes a warm entry from the SDK pool first (no probe here).
         runCatching { BeamioSiCipherPost.getRandomNode(roster, exclude) }.getOrNull()
-            ?.ip?.let { BeamioSiCipherPost.normalizeIp(it) }?.let { return it }
+            ?.let { return it }
         return roster.asSequence()
-            .mapNotNull { BeamioSiCipherPost.normalizeIp(it.ip) }
-            .filter { it !in exclude && !BeamioSiCipherPost.isMarkedUnreachable(it) }
+            .mapNotNull { node ->
+                val ip = BeamioSiCipherPost.normalizeIp(node.ip) ?: return@mapNotNull null
+                if (ip in exclude || BeamioSiCipherPost.isMarkedUnreachable(ip) ||
+                    BeamioSiEndpoint.host(node.domain) == null) null else node.copy(ip = ip)
+            }
             .toList()
             .randomOrNull()
     }
@@ -1872,10 +1881,10 @@ object BeamioNativeVoiceChannel {
     }
 
     /** [postDirect] with the start-of-call wait for the peer's channel ([PeerChannelWait]). Blocking. */
-    private fun postAwaitingPeerChannel(armor: String, ip: String): Boolean {
+    private fun postAwaitingPeerChannel(armor: String, entry: BeamioChatPgpStore.SiNode): Boolean {
         val r = PeerChannelWait.post(
             seenBefore = peerChannelSeen.get(),
-            post = { postDirect(armor, ip) to lastPostError.get().orEmpty() },
+            post = { postDirect(armor, entry) to lastPostError.get().orEmpty() },
             sleep = { Thread.sleep(it) },
             now = { System.currentTimeMillis() },
         )
@@ -1885,16 +1894,18 @@ object BeamioNativeVoiceChannel {
         return r.ok
     }
 
-    private fun postDirect(armor: String, ip: String): Boolean {
+    private fun postDirect(armor: String, entry: BeamioChatPgpStore.SiNode): Boolean {
         lastPostUnreachable.set(false)
         lastPostError.set("")
+        val ip = entry.ip
         val started = System.currentTimeMillis()
         var conn: HttpURLConnection? = null
         return try {
-            val url = runCatching { BeamioSiCipherPost.postUrl(ip) }.getOrNull() ?: "http://$ip/post"
-            if (!com.beamio.app.qa.QaWriteGuard.nativeWriteAllowed("voice-post", ip)) return false
-            conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            val url = BeamioSiEndpoint.postUrl(entry.domain)?.let(BeamioSiEndpoint::parsePostUrl) ?: return false
+            if (!com.beamio.app.qa.QaWriteGuard.nativeWriteAllowed("voice-post", url.host)) return false
+            conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
+                instanceFollowRedirects = false
                 connectTimeout = 6_000
                 readTimeout = 6_000
                 doOutput = true
@@ -2174,7 +2185,8 @@ object BeamioNativeVoiceChannel {
                     val entryIp = route.entries.next()
                     val postStarted = System.currentTimeMillis()
                     val queueMs = postStarted - encStarted - encMs
-                    val ok = entryIp != null && postAwaitingPeerChannel(armor, entryIp)
+                    val entry = entryIp?.let(route.nodesByIp::get)
+                    val ok = entry != null && postAwaitingPeerChannel(armor, entry)
                     val postMs = System.currentTimeMillis() - postStarted
                     if (usedV2) noteV2Outcome(ok, lastPostError.get().orEmpty())
                     if (isAudio) synchronized(audioTally) {

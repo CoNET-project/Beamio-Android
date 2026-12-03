@@ -1,5 +1,6 @@
 package com.beamio.app
 import network.conet.chat.BeamioSiCipherPost
+import network.conet.chat.BeamioSiEndpoint
 import network.conet.chat.BeamioChatPgpStore
 
 import android.util.Base64
@@ -10,7 +11,6 @@ import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
-import java.net.URL
 import java.nio.charset.StandardCharsets
 
 /**
@@ -88,7 +88,7 @@ object BeamioAddressPgp {
         for (rpc in RPCS) {
             var conn: HttpURLConnection? = null
             try {
-                conn = (URL(rpc).openConnection() as HttpURLConnection).apply {
+                conn = (BeamioSiEndpoint.openRegistryRpc(rpc) ?: continue).apply {
                     requestMethod = "POST"
                     connectTimeout = 12_000
                     readTimeout = 14_000

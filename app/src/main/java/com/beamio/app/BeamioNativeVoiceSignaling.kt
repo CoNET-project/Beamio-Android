@@ -1276,10 +1276,15 @@ object BeamioNativeVoiceSignaling {
     }
 
     fun rosterOf(secrets: BeamioChatPgpStore.Secrets): List<BeamioChatPgpStore.SiNode> {
-        if (secrets.siNodes.isNotEmpty()) return secrets.siNodes
+        if (secrets.siNodes.isNotEmpty() && secrets.siNodes.all { it.domain.isNotBlank() }) return secrets.siNodes
+        val cached = BeamioVoiceV3.RelayNodes.all().associateBy { it.ip }
+        if (secrets.siNodes.isNotEmpty()) return secrets.siNodes.map { node ->
+            val relay = cached[BeamioSiCipherPost.normalizeIp(node.ip)]
+            if (node.domain.isBlank() && relay != null) node.copy(domain = relay.domain) else node
+        }
         return secrets.entryDomains.mapNotNull { raw ->
-            val ip = BeamioSiCipherPost.normalizeIp(raw) ?: return@mapNotNull null
-            BeamioChatPgpStore.SiNode(ip)
+            val relay = cached[BeamioSiCipherPost.normalizeIp(raw)] ?: return@mapNotNull null
+            BeamioChatPgpStore.SiNode(relay.ip, relay.domain, armoredPublicKey = relay.armor)
         }
     }
 }

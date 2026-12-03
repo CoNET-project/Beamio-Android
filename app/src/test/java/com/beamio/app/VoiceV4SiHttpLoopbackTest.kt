@@ -4,6 +4,9 @@ import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
+import java.net.HttpURLConnection
+import java.net.URI
+import java.net.URL
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -12,7 +15,10 @@ class VoiceV4SiHttpLoopbackTest {
     @Test fun twoDirectionsTraverseRealLocalHttpSseAndOriginalSiFunctions() {
         val portNumber = System.getenv("V4_SI_TEST_PORT")?.toIntOrNull()
         assumeTrue("V4_SI_TEST_PORT is required for the isolated SI run", portNumber != null)
-        val urlFor: (String) -> String? = { "http://127.0.0.1:$portNumber/post" }
+        val connect: (URL) -> HttpURLConnection = { approved ->
+            assertEquals("https://isolated-entry.conet.network/post", approved.toExternalForm())
+            URI.create("http://127.0.0.1:$portNumber/post").toURL().openConnection() as HttpURLConnection
+        }
         val fixture = JSONObject(checkNotNull(javaClass.classLoader?.getResource("voice-v4/vectors/wire/offer-accept.json")).readText())
         val offer = fixture.getJSONObject("offer")
         val accept = fixture.getJSONObject("accept")
@@ -37,15 +43,15 @@ class VoiceV4SiHttpLoopbackTest {
                 } ?: return false
                 val handle = VoiceV4RelayHttp.ListenHandle()
                 synchronized(handles) { handles.add(handle) }
-                Thread({ VoiceV4RelayHttp.listen("127.0.0.1", command.toString(), sid, { handle.isLive() },
+                Thread({ VoiceV4RelayHttp.listen("isolated-entry", command.toString(), sid, { handle.isLive() },
                     { event -> when (event) {
                         VoiceV4SseParser.Event.Ready -> onReady()
                         is VoiceV4SseParser.Event.Blob -> onBlob(event.bytes)
-                    } }, handle, urlFor) }, "v4-si-loopback-${sid.take(6)}").apply { isDaemon = true }.start()
+                    } }, handle, connect) }, "v4-si-loopback-${sid.take(6)}").apply { isDaemon = true }.start()
                 return true
             }
             override fun send(sid: String, literal: ByteArray): VoiceV4RelayReply =
-                VoiceV4RelayHttp.post("127.0.0.1", literal.joinToString("") { "%02x".format(it) }, urlFor)
+                VoiceV4RelayHttp.post("isolated-entry", literal.joinToString("") { "%02x".format(it) }, connect)
             override fun endDelivery(sid: String): (ByteArray) -> Unit = { send(sid, it) }
             override fun media(kind: Int, payload: ByteArray) {
                 assertEquals(0, kind)

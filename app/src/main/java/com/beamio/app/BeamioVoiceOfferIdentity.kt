@@ -20,7 +20,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Killed-app path: encrypt `voice_offer_fetch` to mailbox route PGP →
- * `POST http://{entryIp}/post` (shell picks an IP ≠ mailbox B) → decrypt
+ * `POST /post` on the selected SI entry's validated HTTPS origin → decrypt
  * `offerArmor` with stored user PGP → EIP-191 recover caller →
  * exact-address BeamioTag → update Incoming UI.
  *
@@ -103,7 +103,8 @@ object BeamioVoiceOfferIdentity {
                     Log.w(TAG, "no mailbox route public; skip resolve")
                     return@execute
                 }
-                val roster = rosterOf(secrets)
+                BeamioVoiceV3.RelayNodes.attach(app)
+                val roster = BeamioNativeVoiceSignaling.rosterOf(secrets)
                 if (roster.isEmpty()) {
                     Log.w(TAG, "no SI IP roster; skip resolve")
                     return@execute
@@ -377,14 +378,6 @@ object BeamioVoiceOfferIdentity {
                     "recipientIsLocal=$match localMatchesPublished=${local.toSet() == published.toSet()}",
             )
         }.onFailure { Log.w(TAG, "offer key check failed: ${it.message}") }
-    }
-
-    private fun rosterOf(secrets: BeamioChatPgpStore.Secrets): List<BeamioChatPgpStore.SiNode> {
-        if (secrets.siNodes.isNotEmpty()) return secrets.siNodes
-        return secrets.entryDomains.mapNotNull { raw ->
-            val ip = BeamioSiCipherPost.normalizeIp(raw) ?: return@mapNotNull null
-            BeamioChatPgpStore.SiNode(ip)
-        }
     }
 
     private fun extractOfferArmor(raw: String): String? {

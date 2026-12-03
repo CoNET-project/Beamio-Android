@@ -3,8 +3,11 @@ package com.beamio.app
 import android.content.Context
 import network.conet.chat.BeamioChatPgpStore
 import network.conet.chat.BeamioSiCipherPost
+import network.conet.chat.BeamioSiEndpoint
 import network.conet.chat.nativekey.VoiceOfferDecrypt
 import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
@@ -59,37 +62,39 @@ internal object VoiceV4OfferFetch {
         val mailboxArmor = secrets.routePublicKeyArmor
         val mailboxFingerprint = VoicePgpArmorFingerprint.of(mailboxArmor) ?: return false
         BeamioVoiceV3.RelayNodes.attach(app)
-        val storedKeys = BeamioVoiceV3.RelayNodes.all().associate { it.ip to it.armor }
+        val cachedNodes = BeamioVoiceV3.RelayNodes.all().associateBy { it.ip }
         val entries = BeamioNativeVoiceSignaling.rosterOf(secrets).mapNotNull { node ->
             val ip = BeamioSiCipherPost.normalizeIp(node.ip) ?: return@mapNotNull null
-            val armor = node.armoredPublicKey.ifBlank { storedKeys[ip].orEmpty() }
+            val host = BeamioSiEndpoint.host(node.domain) ?: return@mapNotNull null
+            val armor = node.armoredPublicKey.ifBlank {
+                cachedNodes[ip]?.takeIf { BeamioSiEndpoint.host(it.domain) == host }?.armor.orEmpty()
+            }
             val fingerprint = VoicePgpArmorFingerprint.of(armor) ?: return@mapNotNull null
-            if (fingerprint == mailboxFingerprint) null else ip to armor
-        }.toMap()
+            if (fingerprint == mailboxFingerprint) null else node.copy(ip = ip, armoredPublicKey = armor)
+        }
         val excluded = BeamioVoiceV3.RelayNodes.ipsOf(mailboxArmor) + setOfNotNull(
             BeamioSiCipherPost.normalizeIp(secrets.mailboxIp),
         )
-        val entry = BeamioSiCipherPost.getRandomNode(entries.keys.map { BeamioChatPgpStore.SiNode(it) }, excluded)
-            ?: return false
-        val offer = fetch(wake, entry.ip, entries.getValue(entry.ip), mailboxArmor) { armor, now ->
+        val entry = BeamioSiCipherPost.getRandomNode(entries, excluded) ?: return false
+        val offer = fetch(wake, entry.domain, entry.armoredPublicKey, mailboxArmor) { armor, now ->
             VoiceOfferDecrypt.decryptVerifiedV4Offer(app, armor, eoa, now)
         } ?: return false
         VoiceV4ColdOffer.observeFetched(app, offer)
         return true
     }
 
-    fun fetch(wake: Wake, entryIp: String, entryArmor: String, mailboxArmor: String,
-              urlFor: (String) -> String? = BeamioSiCipherPost::postUrl,
+    fun fetch(wake: Wake, entryDomain: String, entryArmor: String, mailboxArmor: String,
+              connect: (URL) -> HttpURLConnection = VoiceV4RelayHttp::connect,
               verify: (String, Long) -> VoiceOfferDecrypt.V4Result): JSONObject? {
         val now = System.currentTimeMillis()
-        if (!wake.live(now)) return null
+        if (!wake.live(now) || BeamioSiEndpoint.host(entryDomain) == null) return null
         val command = JSONObject().put("command", "voice_offer_fetch").put("callId", wake.callId)
             .put("sessionId", wake.sessionId).put("timestamp", now / 1000L)
         val request = runCatching {
             val mailbox = BeamioNativeRoutePgp.encryptToRoute(mailboxArmor, command.toString())
             BeamioNativeRoutePgp.encryptBinaryToRoute(entryArmor, mailbox.toByteArray(Charsets.UTF_8))
         }.getOrNull() ?: return null
-        val response = VoiceV4RelayHttp.postJson(entryIp, request, urlFor) ?: return null
+        val response = VoiceV4RelayHttp.postJson(entryDomain, request, connect) ?: return null
         val receivedAt = System.currentTimeMillis()
         val expiry = VoiceV4Wire.uint(response, "expiresAt") ?: return null
         if (!wake.live(receivedAt) || response.opt("ok") != true || response.opt("callId") != wake.callId ||

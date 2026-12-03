@@ -1,6 +1,6 @@
 package com.beamio.app
 
-import network.conet.chat.BeamioSiCipherPost
+import network.conet.chat.BeamioSiEndpoint
 import org.json.JSONObject
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
@@ -27,25 +27,24 @@ internal object VoiceV4RelayHttp {
         }
     }
 
-    fun post(entryIp: String, armored: String,
-             urlFor: (String) -> String? = BeamioSiCipherPost::postUrl): VoiceV4RelayReply =
-        postResponse(entryIp, armored, urlFor) { code, body -> VoiceV4RelayReply.parse(code, body) }
+    fun post(entryDomain: String, armored: String,
+             connect: (URL) -> HttpURLConnection = ::connect): VoiceV4RelayReply =
+        postResponse(entryDomain, armored, connect) { code, body -> VoiceV4RelayReply.parse(code, body) }
             ?: VoiceV4RelayReply.Unknown
 
-    fun postJson(entryIp: String, armored: String,
-                 urlFor: (String) -> String? = BeamioSiCipherPost::postUrl): JSONObject? =
-        postResponse(entryIp, armored, urlFor) { code, body ->
+    fun postJson(entryDomain: String, armored: String,
+                 connect: (URL) -> HttpURLConnection = ::connect): JSONObject? =
+        postResponse(entryDomain, armored, connect) { code, body ->
             if (code in 200..299) JSONObject(body) else null
         }
 
-    private fun <T> postResponse(entryIp: String, armored: String, urlFor: (String) -> String?,
+    private fun <T> postResponse(entryDomain: String, armored: String, connect: (URL) -> HttpURLConnection,
                                  decode: (Int, String) -> T?): T? {
-        if (!com.beamio.app.qa.QaWriteGuard.nativeWriteAllowed("voice-v4-post", entryIp))
-            return null
+        val url = endpoint(entryDomain) ?: return null
+        if (!com.beamio.app.qa.QaWriteGuard.nativeWriteAllowed("voice-v4-post", url.host)) return null
         var connection: HttpURLConnection? = null
         return try {
-            val url = urlFor(entryIp) ?: return null
-            connection = (URL(url).openConnection() as HttpURLConnection).apply {
+            connection = connect(url).apply {
                 requestMethod = "POST"
                 instanceFollowRedirects = false
                 connectTimeout = 6_000
@@ -66,15 +65,15 @@ internal object VoiceV4RelayHttp {
     }
 
     /** Blocking reader. The caller owns its worker thread and can close the returned connection on terminal. */
-    fun listen(entryIp: String, armoredCommand: String, sid: String, live: () -> Boolean,
+    fun listen(entryDomain: String, armoredCommand: String, sid: String, live: () -> Boolean,
                onEvent: (VoiceV4SseParser.Event) -> Unit, handle: ListenHandle = ListenHandle(),
-               urlFor: (String) -> String? = BeamioSiCipherPost::postUrl): Boolean {
-        if (!com.beamio.app.qa.QaWriteGuard.nativeWriteAllowed("voice-v4-listen", entryIp)) return false
+               connect: (URL) -> HttpURLConnection = ::connect): Boolean {
+        val url = endpoint(entryDomain) ?: return false
+        if (!com.beamio.app.qa.QaWriteGuard.nativeWriteAllowed("voice-v4-listen", url.host)) return false
         var connection: HttpURLConnection? = null
         return try {
             if (!handle.isLive()) return false
-            val url = urlFor(entryIp) ?: return false
-            connection = (URL(url).openConnection() as HttpURLConnection).apply {
+            connection = connect(url).apply {
                 requestMethod = "POST"
                 instanceFollowRedirects = false
                 connectTimeout = 12_000
@@ -106,4 +105,8 @@ internal object VoiceV4RelayHttp {
         } catch (_: Exception) { false }
         finally { handle.release(connection); connection?.disconnect() }
     }
+
+    private fun endpoint(domain: String) = BeamioSiEndpoint.postUrl(domain)?.let(BeamioSiEndpoint::parsePostUrl)
+
+    internal fun connect(approved: URL): HttpURLConnection = approved.openConnection() as HttpURLConnection
 }

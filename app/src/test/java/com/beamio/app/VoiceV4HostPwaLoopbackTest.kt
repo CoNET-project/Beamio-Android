@@ -10,6 +10,7 @@ import org.junit.Test
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URI
+import java.net.URL
 import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ScheduledThreadPoolExecutor
@@ -256,7 +257,11 @@ class VoiceV4HostPwaLoopbackTest {
             override fun tempSig(sid: String, text: String) =
                 sdk.tempSig(sid, text).takeIf { it.opt("ok") == true }?.optString("sig")
             override fun forget(sid: String) = sdk.forget(sid)
-            override fun url(entry: String) = url
+            override fun connect(approved: URL): HttpURLConnection {
+                assertTrue(routes.any { approved.host == it.domain.lowercase() + ".conet.network" })
+                assertEquals("/post", approved.path)
+                return URI.create(url).toURL().openConnection() as HttpURLConnection
+            }
         }
         private val ledger = VoiceV4BridgeLedger()
         private val caller = VoiceV4CallerOffer(ledger, object : VoiceV4CallerOffer.Api {
@@ -357,7 +362,7 @@ class VoiceV4HostPwaLoopbackTest {
             val wake = checkNotNull(VoiceV4OfferFetch.Wake.fromPush(data.keys().asSequence().associateWith(data::getString)))
             assertEquals(eoa, wake.calleeEoa)
             assertFalse(session.owns(wake.callId, wake.sessionId))
-            val fetched = checkNotNull(VoiceV4OfferFetch.fetch(wake, entry.ip, entry.armor, relay.armor, { url }) { armor, at ->
+            val fetched = checkNotNull(VoiceV4OfferFetch.fetch(wake, entry.domain, entry.armor, relay.armor, route::connect) { armor, at ->
                 assertEquals(originalArmor.trim(), armor)
                 VoiceV4LoopbackSdk.verifyFetchedOffer(mailboxKey.getString("privateKey"), armor, eoa, at)
             })
@@ -370,7 +375,7 @@ class VoiceV4HostPwaLoopbackTest {
             assertNull(coldSlot.snapshot(offer.getString("from"), now()))
             assertTrue(events.isEmpty())
             val wrongSession = wake.copy(sessionId = "e".repeat(32))
-            assertNull(VoiceV4OfferFetch.fetch(wrongSession, entry.ip, entry.armor, relay.armor, { url }) { _, _ ->
+            assertNull(VoiceV4OfferFetch.fetch(wrongSession, entry.domain, entry.armor, relay.armor, route::connect) { _, _ ->
                 error("SI must not return a different session")
             })
         }

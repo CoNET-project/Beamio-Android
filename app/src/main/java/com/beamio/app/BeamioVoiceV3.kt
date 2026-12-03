@@ -8,6 +8,7 @@ import network.conet.chat.BeamioChatWalletKeyStore
 import network.conet.chat.BeamioConetChatSignBroker
 import network.conet.chat.BeamioOpenPgpHost
 import network.conet.chat.BeamioSiCipherPost
+import network.conet.chat.BeamioSiEndpoint
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -263,10 +264,10 @@ object BeamioVoiceV3 {
             for (i in 0 until rows.length()) {
                 val n = rows.optJSONObject(i) ?: continue
                 val ip = BeamioSiCipherPost.normalizeIp(n.optString("ip")) ?: continue
-                val domain = n.optString("domain").trim().uppercase()
+                val domain = n.optString("domain")
                 val armor = n.optString("armor")
-                if (domain.isEmpty() || !armor.contains("BEGIN PGP PUBLIC KEY")) continue
-                out.add(Relay(domain, ip, armor))
+                if (BeamioSiEndpoint.host(domain) == null || !armor.contains("BEGIN PGP PUBLIC KEY")) continue
+                out.add(Relay(domain.uppercase(), ip, armor))
             }
             if (out.isEmpty()) return
             synchronized(lock) { cache = out }
@@ -284,7 +285,11 @@ object BeamioVoiceV3 {
                 val arr = runCatching { JSONArray(text) }.getOrNull() ?: return emptyList()
                 val loaded = (0 until arr.length()).mapNotNull { i ->
                     val o = arr.optJSONObject(i) ?: return@mapNotNull null
-                    Relay(o.optString("domain"), o.optString("ip"), o.optString("armor"))
+                    val domain = o.optString("domain")
+                    val ip = BeamioSiCipherPost.normalizeIp(o.optString("ip")) ?: return@mapNotNull null
+                    val armor = o.optString("armor")
+                    if (BeamioSiEndpoint.host(domain) == null || !armor.contains("BEGIN PGP PUBLIC KEY")) null
+                    else Relay(domain.uppercase(), ip, armor)
                 }
                 cache = loaded
                 return loaded
