@@ -39,6 +39,17 @@ class UnlockMachineTest {
         assertEquals(Phase.INPUT, m.phaseOf(call))
     }
 
+    @Test fun expiredLoadCannotBeRevivedByShownOrUnlockAck() {
+        val c = Clock()
+        val m = machine(c)
+        m.start(call, eoa)
+        c.t = IncomingUnlockTimer.T_LOAD_MS
+        assertTrue(m.shown(call).isEmpty())
+        assertEquals(Phase.LOAD, m.phaseOf(call))
+        assertTrue(m.unlockOk(call, eoa).isEmpty())
+        assertEquals(listOf(Kind.CANCEL), m.tick().map { it.kind })
+    }
+
     @Test fun unlockOkAuthorizesExactlyOnce() {
         val c = Clock()
         val m = machine(c)

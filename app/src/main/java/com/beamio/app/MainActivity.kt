@@ -1343,16 +1343,17 @@ class MainActivity : ComponentActivity() {
                 val peerAddress = body.optString("peerAddress")
                 val prepareId = body.optString("prepareId").trim()
                 if (body.optInt("dialerProto", 0) == 4) {
-                    val offer = body.optJSONObject("offer") ?: return@runOnUiThread
                     val localEoa = network.conet.chat.BeamioChatPgpStore.load(applicationContext)?.eoa?.trim()?.lowercase()
-                        ?: return@runOnUiThread
-                    if (offer.optString("from") != localEoa || offer.optString("to") != peerAddress ||
-                        offer.optString("callId") != callId || offer.optString("sessionId") != sessionId ||
-                        VoiceV4Admission.offerError(offer, peerAddress, System.currentTimeMillis()) != null) return@runOnUiThread
-                    // P/SDK same-artifact signaling and channel handoff must be ready before Telecom starts.
-                    MainActivity.dispatchSystemCallAction("callEnded", callId, sessionId, applicationContext)
+                    val error = if (localEoa == null) "local_account_unavailable" else
+                        VoiceSystemCallHandoff.v4DialError(body, localEoa, System.currentTimeMillis())
+                    // The current P handoff has no complete offer or V4 native runtime. End the
+                    // prepared UI even for an invalid payload; never leave a Telecom row ringing.
+                    Log.i("BeamioVoiceCall", "V4 start refused: ${error ?: "runtime_unavailable"}")
+                    if (callId.isNotBlank() && sessionId.isNotBlank()) {
+                        MainActivity.dispatchSystemCallAction("callEnded", callId, sessionId, applicationContext)
+                    }
                     dropPreparedScreen(prepareId, reason = "v4_pending")
-                    if (InCallScreenModel.cancelPrepared()) InCallActivity.finishIfShowing()
+                    if (InCallScreenModel.cancelPrepared(prepareId)) InCallActivity.finishIfShowing()
                     return@runOnUiThread
                 }
                 // A dial (voice v3) carries dialerProto; the dialer opens no channel
@@ -1455,7 +1456,7 @@ class MainActivity : ComponentActivity() {
                 }
                 // The V4 path must carry an SDK-authenticated full offer before Telecom rings.
                 // Until the candidate SDK/PWA handoff is integrated, only the existing V3 route is live.
-                if (offerProto != 3) return@runOnUiThread
+                if (offerProto != 3 || !VoiceSystemCallHandoff.hasV3CallerMaterial(body)) return@runOnUiThread
                 Log.i(
                     "BeamioVoiceCall",
                     "WebView incoming call payload parsed callIdPresent=" +
