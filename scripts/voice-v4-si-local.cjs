@@ -28,6 +28,8 @@ const routes = new Map()
 const receivers = new Map()
 const wakes = new Map()
 const activity = new Map()
+const pausedChunks = new Map()
+const chunkPosts = new Map()
 const sockets = new Set()
 let indexHome
 const transpile = text => ts.transpileModule(text,{compilerOptions:{
@@ -113,8 +115,9 @@ const server = net.createServer({allowHalfOpen: true}, socket => {
     const boundary = buffer.indexOf('\r\n\r\n')
     if (boundary < 0) return
     const header = buffer.subarray(0, boundary).toString('latin1')
-    const probe = routePgp && header.startsWith('POST /test/wake HTTP/1.')
-    if ((!header.startsWith('POST /post HTTP/1.') && !probe) || /\r\nupgrade\s*:/i.test(header)) {
+    const wakeProbe = routePgp && header.startsWith('POST /test/wake HTTP/1.')
+    const relayProbe = routePgp && header.startsWith('POST /test/relay HTTP/1.')
+    if ((!header.startsWith('POST /post HTTP/1.') && !wakeProbe && !relayProbe) || /\r\nupgrade\s*:/i.test(header)) {
       socket.end('HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
       return
     }
@@ -124,9 +127,20 @@ const server = net.createServer({allowHalfOpen: true}, socket => {
     socket.off('data', onData)
     try {
       const body = JSON.parse(buffer.subarray(boundary + 4, boundary + 4 + length).toString('utf8'))
-      if (probe) {
+      if (wakeProbe) {
         const key = `${body.callId}|${body.sessionId}`
         response(socket, JSON.stringify({wake:wakes.get(key),activity:activity.get(key)}))
+        return
+      }
+      if (relayProbe) {
+        if (!/^[a-f0-9]{32}$/.test(body.sid)) throw Error('sid')
+        if (body.action === 'hold') pausedChunks.set(body.sid, [])
+        const pending = pausedChunks.get(body.sid) || []
+        if (body.action === 'release') {
+          pausedChunks.delete(body.sid)
+          for (const deliver of pending) deliver()
+        }
+        response(socket, JSON.stringify({held:pending.length, posts:chunkPosts.get(body.sid) || 0}))
         return
       }
       let data = body.data
@@ -163,7 +177,12 @@ const server = net.createServer({allowHalfOpen: true}, socket => {
         void target.handleVoiceListen(socket, command, nodeWallet, domain)
       } else {
         if (!/^[0-9a-f]+$/i.test(data) || data.length % 2) throw Error('literal')
-        target.handleVoiceChunk(socket, Buffer.from(data, 'hex'))
+        const chunk = Buffer.from(data, 'hex')
+        const sid = chunk.subarray(4,20).toString('hex')
+        if (routePgp) chunkPosts.set(sid,(chunkPosts.get(sid) || 0)+1)
+        const pending = pausedChunks.get(sid)
+        if (pending) pending.push(() => target.handleVoiceChunk(socket, chunk))
+        else target.handleVoiceChunk(socket, chunk)
       }
     } catch { response(socket, JSON.stringify({ok:false,error:'bad_request'})) }
   }

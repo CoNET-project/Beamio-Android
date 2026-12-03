@@ -46,6 +46,7 @@ class VoiceV4SiHttpLoopbackTest {
             }
             override fun send(sid: String, literal: ByteArray): VoiceV4RelayReply =
                 VoiceV4RelayHttp.post("127.0.0.1", literal.joinToString("") { "%02x".format(it) }, urlFor)
+            override fun endDelivery(sid: String): (ByteArray) -> Unit = { send(sid, it) }
             override fun media(kind: Int, payload: ByteArray) {
                 assertEquals(0, kind)
                 synchronized(payloads) { payloads.add(payload) }
@@ -79,7 +80,9 @@ class VoiceV4SiHttpLoopbackTest {
             assertTrue(calleePort.media.await(2, TimeUnit.SECONDS))
             assertArrayEquals(byteArrayOf(3, 0, 4), synchronized(callerPort.payloads) { callerPort.payloads.single() })
             assertArrayEquals(byteArrayOf(1, 0, 2), synchronized(calleePort.payloads) { calleePort.payloads.single() })
-            caller.hangup(now)
+            val delivery = checkNotNull(caller.takeLocalHangup(now))
+            caller.stop()
+            delivery()
             assertTrue(calleePort.terminal.await(2, TimeUnit.SECONDS))
             assertEquals(listOf("authenticated_peer_end"), synchronized(calleePort.causes) { calleePort.causes.toList() })
         } finally {

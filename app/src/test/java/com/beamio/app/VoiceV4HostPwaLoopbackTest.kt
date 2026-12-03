@@ -10,6 +10,7 @@ import org.junit.Test
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URI
+import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
@@ -19,7 +20,7 @@ class VoiceV4HostPwaLoopbackTest {
         val siPort = System.getenv("V4_SI_PGP_TEST_PORT")?.toIntOrNull()
         val domain = System.getenv("V4_SI_RELAY_ID")
         val pwaRoot = System.getenv("V4_PWA_ROOT")
-        assumeTrue("R8 sources and encrypted SI loopback are required", siPort != null && domain != null && pwaRoot != null)
+        assumeTrue("R9 sources and encrypted SI loopback are required", siPort != null && domain != null && pwaRoot != null)
         val keys = fixture().getJSONArray("keys")
         val key = keys.getJSONObject(0).getString("publicKey")
         val relay = BeamioVoiceV3.Relay(checkNotNull(domain), "127.0.0.1", key)
@@ -49,8 +50,27 @@ class VoiceV4HostPwaLoopbackTest {
             assertEquals(true, browser.pwa("workerOpen"))
             assertEquals(true, host.pwa("callback", host.receivedEnvelope(browser, callback)))
             exchangeWorkerMedia(host, browser)
-            assertEquals(true, browser.pwa("workerStop", JSONObject().put("notify", true)))
-            assertEquals("authenticated_peer_end", host.pwa("terminal", host.event("voiceV4Terminal")))
+            val accept = browser.pwa("browserAcceptState") as JSONObject
+            val peerAudio = accept.getJSONObject("ev").getString("sid")
+            val peerVideo = accept.getJSONObject("eV").getString("sid")
+            host.relay(peerVideo, "hold")
+            val inFlight = host.workers.submit {
+                host.runtime!!.sendMedia(1, byteArrayOf(5, 0, 9), host.now())
+            }
+            try {
+                host.awaitHeld(peerVideo)
+                val prior = host.relay(peerAudio).getInt("posts")
+                val started = System.nanoTime()
+                assertEquals(true, browser.pwa("workerStop", JSONObject().put("notify", true)))
+                assertEquals("authenticated_peer_end", host.pwa("terminal", host.event("voiceV4Terminal")))
+                host.assertStopped("peer_end", started)
+                assertFalse(inFlight.isDone)
+                assertEquals(1, host.relay(peerVideo).getInt("held"))
+                assertEquals(prior, host.relay(peerAudio).getInt("posts"))
+            } finally {
+                host.relay(peerVideo, "release")
+                inFlight.get(2, TimeUnit.SECONDS)
+            }
         }
         withEndpoints(true) { browser, host ->
             val offer = browser.pwa("browserOffer", JSONObject().put("testKey", browser.syntheticSigner())
@@ -67,8 +87,16 @@ class VoiceV4HostPwaLoopbackTest {
             assertEquals(true, browser.pwa("browserCallback", browser.receivedEnvelope(host, callback)))
             assertEquals(true, browser.pwa("workerOpen"))
             exchangeWorkerMedia(host, browser)
-            host.systemHangup(offer)
-            assertEquals("local_hangup", host.pwa("terminal", host.event("voiceV4Terminal")))
+            val sid = offer.getJSONObject("cv").getString("sid")
+            host.relay(sid, "hold")
+            try {
+                host.systemHangup(offer)
+                assertEquals("local_hangup", host.pwa("terminal", host.event("voiceV4Terminal")))
+                host.awaitHeld(sid)
+                assertEquals(1, host.ended)
+                for (name in listOf("ev", "eV")) assertFalse(VoiceV4LoopbackSdk.holds(
+                    (browser.pwa("browserAcceptState") as JSONObject).getJSONObject(name).getString("sid")))
+            } finally { host.relay(sid, "release") }
             assertEquals("voice_end_v1", browser.pwa("workerPeerEnd"))
             assertEquals(true, browser.pwa("workerStop"))
         }
@@ -172,12 +200,21 @@ class VoiceV4HostPwaLoopbackTest {
             assertEquals("connection_lost", callee.pwa("terminal", callee.event("voiceV4Terminal")))
             println("voice_v4_dual_loss_delay_ms=$delay")
         } else {
-            assertEquals(true, caller.pwa("hangup"))
+            val sid = accept.getJSONObject("ev").getString("sid")
+            caller.relay(sid, "hold")
+            try {
+                val started = System.nanoTime()
+                assertEquals(true, caller.pwa("hangup"))
+                assertEquals("local_hangup", caller.pwa("terminal", caller.event("voiceV4Terminal")))
+                caller.assertStopped("pwa_end", started)
+                caller.awaitHeld(sid)
+                assertTrue(ownCaller.none(VoiceV4LoopbackSdk::holds))
+                assertEquals(0, callee.ended)
+            } finally { caller.relay(sid, "release") }
             assertEquals("authenticated_peer_end", callee.pwa("terminal", callee.event("voiceV4Terminal")))
-            assertEquals("local_hangup", caller.pwa("terminal", caller.event("voiceV4Terminal")))
         }
-        caller.workers.submit {}.get(2, TimeUnit.SECONDS)
-        callee.workers.submit {}.get(2, TimeUnit.SECONDS)
+        caller.finisher.submit {}.get(2, TimeUnit.SECONDS)
+        callee.finisher.submit {}.get(2, TimeUnit.SECONDS)
         assertFalse(caller.session.owns(callId, sessionId))
         assertFalse(callee.session.owns(callId, sessionId))
         assertTrue((ownCaller + ownCallee).none(VoiceV4LoopbackSdk::holds))
@@ -197,8 +234,12 @@ class VoiceV4HostPwaLoopbackTest {
         private val coldSlot = VoiceV4ColdOfferSlot()
         val media = LinkedBlockingQueue<ByteArray>()
         val workers = ScheduledThreadPoolExecutor(1)
+        val finisher = Executors.newSingleThreadExecutor()
         @Volatile var runtime: VoiceV4CallRuntime? = null
         @Volatile var ended = 0
+        @Volatile private var mediaStopped = 0L
+        @Volatile private var cameraStopped = 0L
+        @Volatile private var telecomStopped = 0L
         @Volatile private var keyLoaded = !locked
         private val salt = PasscodeLayer.newSalt()
         private val passcodeAad = PasscodeLayer.aadForAccountKey(eoa)
@@ -276,13 +317,29 @@ class VoiceV4HostPwaLoopbackTest {
 
         private fun wakeReceipt(offer: JSONObject): JSONObject {
             val handles = JSONObject().put("callId", offer.getString("callId")).put("sessionId", offer.getString("sessionId"))
-            val connection = URI.create(url).resolve("/test/wake").toURL().openConnection() as HttpURLConnection
+            return fixturePost("/test/wake", handles)
+        }
+
+        fun relay(sid: String, action: String = "status"): JSONObject =
+            fixturePost("/test/relay", JSONObject().put("sid", sid).put("action", action))
+
+        fun awaitHeld(sid: String) {
+            val limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+            do {
+                if (relay(sid).getInt("held") == 1) return
+                Thread.sleep(20L)
+            } while (System.nanoTime() < limit)
+            throw AssertionError("Original SI relay fixture did not hold a CVC2 POST")
+        }
+
+        private fun fixturePost(path: String, body: JSONObject): JSONObject {
+            val connection = URI.create(url).resolve(path).toURL().openConnection() as HttpURLConnection
             return try {
                 connection.requestMethod = "POST"
                 connection.doOutput = true
                 connection.connectTimeout = 2_000
                 connection.readTimeout = 2_000
-                connection.outputStream.use { it.write(handles.toString().toByteArray(Charsets.UTF_8)) }
+                connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
                 connection.inputStream.bufferedReader().use { JSONObject(it.readText()) }
             } finally { connection.disconnect() }
         }
@@ -318,8 +375,14 @@ class VoiceV4HostPwaLoopbackTest {
         fun systemHangup(offer: JSONObject) {
             val call = checkNotNull(session.identity(offer.getString("callId"), offer.getString("sessionId")))
             assertTrue(session.isActive(call.callId, call.sessionId))
-            val event = checkNotNull(session.requestSystemHangup(call))
-            assertNull(session.requestSystemHangup(call))
+            var systemEvent: JSONObject? = null
+            val started = System.nanoTime()
+            assertTrue(session.requestSystemHangup(call) { event ->
+                assertStopped("system_end", started)
+                systemEvent = event
+            })
+            val event = checkNotNull(systemEvent)
+            assertFalse(session.requestSystemHangup(call) { error("duplicate System End was routed") })
             val stale = JSONObject(event.toString()).put("generation", "not-the-active-generation")
             val wrongEoa = JSONObject(event.toString()).put("eoa", offer.getString("from"))
             val result = pwa("systemHangup", JSONObject().put("events", JSONArray(listOf(stale, wrongEoa, event, event)
@@ -332,6 +395,15 @@ class VoiceV4HostPwaLoopbackTest {
             assertEquals(call.callId, args.getString("callId"))
             assertEquals(call.sessionId, args.getString("sessionId"))
             assertEquals("closePageCall", result.getJSONObject(1).getString("action"))
+        }
+
+        fun assertStopped(scenario: String, started: Long) {
+            assertTrue(mediaStopped >= started && cameraStopped >= mediaStopped && telecomStopped >= cameraStopped)
+            for ((device, at) in listOf("media" to mediaStopped, "camera" to cameraStopped, "telecom" to telecomStopped)) {
+                val elapsed = TimeUnit.NANOSECONDS.toMillis(at - started)
+                assertTrue("$scenario $device took ${elapsed}ms", elapsed in 0..1_000)
+                println("voice_v4_${scenario}_${device}_delay_ms=$elapsed")
+            }
         }
         fun envelopeFor(text: String, recipient: Endpoint): String {
             val envelope = JSONObject().put("from", eoa).put("signMessage", checkNotNull(sign(eoa, text)))
@@ -415,9 +487,17 @@ class VoiceV4HostPwaLoopbackTest {
         override fun ring(call: VoiceV4BridgeLedger.Call, peer: String) = Unit
         override fun dial(call: VoiceV4BridgeLedger.Call, peer: String, prepareId: String) = Unit
         override fun promote(call: VoiceV4BridgeLedger.Call, peer: String, runtime: VoiceV4CallRuntime) { this.runtime = runtime }
-        override fun end(call: VoiceV4BridgeLedger.Call) { coldSlot.clear(call.callId, call.sessionId); ended++ }
+        override fun onDeviceThread(action: () -> Unit) = action()
+        override fun stopMedia(call: VoiceV4BridgeLedger.Call) { mediaStopped = System.nanoTime() }
+        override fun stopCamera(call: VoiceV4BridgeLedger.Call) { cameraStopped = System.nanoTime() }
+        override fun disconnectTelecom(call: VoiceV4BridgeLedger.Call) {
+            telecomStopped = System.nanoTime()
+            coldSlot.clear(call.callId, call.sessionId)
+            ended++
+        }
         override fun later(delayMs: Long, action: () -> Unit) { workers.schedule(action, delayMs, TimeUnit.MILLISECONDS) }
         override fun work(action: () -> Unit) { workers.execute(action) }
+        override fun finishWork(action: () -> Unit) { finisher.execute(action) }
         override fun transport(call: VoiceV4BridgeLedger.Call, peer: String, payer: String, active: () -> Unit,
                                terminal: (String) -> Unit) = VoiceV4HttpPort(payer, route, { _, bytes -> media.add(bytes) }, active, terminal)
         override fun sign(account: String, text: String): String? =
@@ -428,6 +508,8 @@ class VoiceV4HostPwaLoopbackTest {
             workers.setExecuteExistingDelayedTasksAfterShutdownPolicy(false)
             workers.shutdown()
             workers.awaitTermination(4, TimeUnit.SECONDS)
+            finisher.shutdown()
+            finisher.awaitTermination(4, TimeUnit.SECONDS)
             input.close()
             if (!pwaProcess.waitFor(2, TimeUnit.SECONDS)) pwaProcess.destroy()
         }

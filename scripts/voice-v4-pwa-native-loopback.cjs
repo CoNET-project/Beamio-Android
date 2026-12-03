@@ -266,6 +266,8 @@ async function execute(command) {
     return prepareBrowser(data,'caller')
   case 'browserAccept':
     return prepareBrowser(data,'callee')
+  case 'browserAcceptState':
+    return browser.accept
   case 'browserCallback': {
     const outer = await openEnvelope(data.armor,data.recipientKey)
     assert.equal(outer.from,browser.offer.to)

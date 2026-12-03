@@ -27,6 +27,7 @@ class VoiceV4CallRuntimeTest {
                 receive(literal.copyOfRange(36, literal.size))
                 return VoiceV4RelayReply.Accepted
             }
+            override fun endDelivery(sid: String): (ByteArray) -> Unit = { send(sid, it) }
             override fun media(kind: Int, payload: ByteArray) { assertEquals(0, kind); media.add(payload) }
             override fun active() { activeCount++ }
             override fun terminal(cause: String) { terminals.add(cause) }
@@ -59,11 +60,13 @@ class VoiceV4CallRuntimeTest {
         assertArrayEquals(byteArrayOf(1, 2, 0), calleePort.media.single())
         assertArrayEquals(byteArrayOf(3, 4, 0), callerPort.media.single())
         now += 10
-        caller.hangup(now)
-        assertEquals(listOf("local_hangup"), callerPort.terminals)
+        val delivery = checkNotNull(caller.takeLocalHangup(now))
+        assertFalse(caller.sendMedia(0, byteArrayOf(1, 2, 0), now))
+        assertNull(caller.takeLocalHangup(now))
+        assertTrue(calleePort.terminals.isEmpty())
+        caller.stop()
+        delivery()
         assertEquals(listOf("authenticated_peer_end"), calleePort.terminals)
-        caller.hangup(now)
-        assertEquals(1, callerPort.terminals.size)
 
         val secondBus = Bus()
         val p1 = secondBus.End("caller")
