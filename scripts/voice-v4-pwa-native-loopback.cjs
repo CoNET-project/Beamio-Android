@@ -21,7 +21,12 @@ window.top = window.self = window
 window.setTimeout = setTimeout
 window.clearTimeout = clearTimeout
 window.location = new URL('https://appassets.androidplatform.net/')
-window.BeamioShell = {postMessage(raw) { emit({channel:'shell',body:JSON.parse(raw)}) }}
+let hangupTrace
+window.BeamioShell = {postMessage(raw) {
+  const body = JSON.parse(raw)
+  if (body.action === 'voiceV4Hangup') hangupTrace?.push({action:body.action,args:body.args})
+  emit({channel:'shell',body})
+}}
 window.BeamioChat = {postMessage(raw) { emit({channel:'chat',body:JSON.parse(raw)}) }}
 const context = vm.createContext({
   window, CustomEvent, Event, Buffer, TextEncoder, TextDecoder, crypto:webcrypto,
@@ -59,15 +64,20 @@ const {verifyOfferV4} = service('voiceV4Verification')
 const {encryptForPeerTemporary,createOfferV4,createAcceptV4,decryptForOwnTemporary} = service('voiceV4Flow')
 const {createBrowserVoiceEphemeralV4} = service('voiceEphemeralV4')
 const {decodeProtectedV4} = service('voiceV4Inbox')
+const {encryptVoiceOfferEnvelope,postVoiceV4Offer} = service('voiceV4OfferDelivery')
 const {afterUiUnlock,confirmV4AnswerUnlock} = service('passcode/uiUnlockNative')
 const {requestNativeAck} = service('nativeChatRouteRegister')
 const {decrypt,readKey,readMessage,readPrivateKey} = deps('openpgp')
 const {Wallet,verifyMessage} = deps('ethers')
 const {installBeamioShellReceiver,requestBeamioShell} = load(path.join(pwa,'src/utils/beamioShellChannel'))
 const {installBeamioChatReceiver} = load(path.join(pwa,'src/utils/androidChatChannel'))
+const {installNativeCallHangupWatcher,handleShellNativeCallHangup,setConnectedCall} =
+  load(path.join(pwa,'src/utils/nativeCallHangup'))
+let pageAccount
 installNativeVoiceV4ReadyListener()
 installBeamioShellReceiver()
 installBeamioChatReceiver()
+installNativeCallHangupWatcher(payload => handleShellNativeCallHangup(payload,pageAccount))
 
 let held
 let browser
@@ -84,6 +94,28 @@ async function openEnvelope(armor, key) {
   const envelope = JSON.parse(Buffer.from(Buffer.from(opened.data).toString('utf8'),'base64').toString('utf8'))
   assert.equal(verifyMessage(envelope.text,envelope.signMessage).toLowerCase(),envelope.from)
   return envelope
+}
+
+async function postOffer(data) {
+  const offer = data.browser ? browser.offer : held
+  const wallet = new Wallet(data.testKey)
+  const offerArmor = await encryptVoiceOfferEnvelope(offer,data.peerPgp,text => wallet.signMessage(text))
+  const previousFetch = context.fetch
+  let posts = 0
+  context.fetch = (url,options) => {
+    assert.equal(url,'https://isolated-entry.conet.network/post')
+    assert.match(data.url,/^http:\/\/127\.0\.0\.1:[0-9]+\/post$/)
+    posts++
+    return fetch(data.url,options)
+  }
+  try {
+    const ok = await postVoiceV4Offer({offer,offerArmor,peerPgp:data.peerPgp,
+      ownRoute:data.mailbox,calleeRoute:data.mailbox,canSend:() => true,nodes:[
+        {domain:'isolated-mailbox',ip_addr:'127.0.0.1',armoredPublicKey:data.mailbox},
+        {domain:'isolated-entry',ip_addr:'127.0.0.2',armoredPublicKey:data.entry},
+      ]})
+    return {ok,offerArmor,posts}
+  } finally { context.fetch = previousFetch }
 }
 
 async function prepareBrowser(data, role) {
@@ -160,6 +192,7 @@ async function execute(command) {
   const {op,data} = command
   switch (op) {
   case 'ready':
+    pageAccount = data.eoa
     window.dispatchEvent(new CustomEvent('cashtreesandroid',{detail:data}))
     return bridge.readyFor(data.eoa)
   case 'create':
@@ -170,6 +203,8 @@ async function execute(command) {
     return (await requestBeamioShell('startSystemCall',nativeV4DialPayload(held,{
       prepareId:'local-prepare',dialId:'local-dial',
     }))).ok
+  case 'postOffer':
+    return postOffer(data)
   case 'incoming': {
     const outer = await openEnvelope(data.armor,data.recipientKey)
     held = JSON.parse(outer.text)
@@ -207,12 +242,23 @@ async function execute(command) {
     assert.equal(accept?.type,'voice_call_accept_v1')
     return bridge.acceptReceived(accept,args => requestNativeV4Command('voiceV4AcceptReceived',args))
   }
-  case 'active':
-    return bridge.notePhase(data)
+  case 'active': {
+    const active = bridge.notePhase(data)
+    if (active) setConnectedCall({callId:data.callId,sessionId:data.sessionId,
+      end:() => hangupTrace?.push({action:'closePageCall'})})
+    return active
+  }
   case 'hangup': {
     const intent = bridge.takeHangup()
     assert.ok(intent)
     return (await requestBeamioShell('voiceV4Hangup',intent,10_000,undefined,intent.generation)).ok
+  }
+  case 'systemHangup': {
+    hangupTrace = []
+    for (const detail of data.events) window.dispatchEvent(new CustomEvent('cashtreesandroid',{detail}))
+    const observed = hangupTrace
+    hangupTrace = undefined
+    return observed
   }
   case 'terminal':
     return bridge.noteTerminal(data)

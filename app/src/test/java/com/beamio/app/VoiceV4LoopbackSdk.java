@@ -3,6 +3,7 @@ package com.beamio.app;
 import network.conet.chat.nativekey.VoiceEphemeral;
 import network.conet.chat.nativekey.NativePgp;
 import network.conet.chat.nativekey.NativeIdentityCheck;
+import network.conet.chat.nativekey.VoiceOfferDecrypt;
 import network.conet.chat.passcode.IncomingCallRegistry;
 import network.conet.chat.passcode.PasscodeUnlockEntry;
 import network.conet.chat.passcode.SessionGeneration;
@@ -71,5 +72,12 @@ final class VoiceV4LoopbackSdk {
     static String decryptEnvelope(String privateArmor, String cipher) {
         NativePgp.Secret key = NativePgp.INSTANCE.parseSecret(privateArmor);
         return key == null ? null : NativePgp.INSTANCE.decryptMessage(key, "", cipher).getValue();
+    }
+
+    static VoiceOfferDecrypt.V4Result verifyFetchedOffer(String privateArmor, String cipher, String account, long now) {
+        NativePgp.Secret key = NativePgp.INSTANCE.parseSecret(privateArmor);
+        VoiceOfferDecrypt helper = VoiceOfferDecrypt.INSTANCE;
+        return helper.verifyV4$chat(helper.decryptVoiceOfferWith$chat(cipher,
+            armor -> NativePgp.INSTANCE.decryptMessage(key, "", armor)), account, now);
     }
 }

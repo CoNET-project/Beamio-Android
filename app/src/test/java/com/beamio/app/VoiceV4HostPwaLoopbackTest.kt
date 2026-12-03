@@ -3,10 +3,13 @@ package com.beamio.app
 import network.conet.chat.VoiceV4AcceptFactory
 import network.conet.chat.passcode.PasscodeLayer
 import org.json.JSONObject
+import org.json.JSONArray
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URI
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
@@ -16,7 +19,7 @@ class VoiceV4HostPwaLoopbackTest {
         val siPort = System.getenv("V4_SI_PGP_TEST_PORT")?.toIntOrNull()
         val domain = System.getenv("V4_SI_RELAY_ID")
         val pwaRoot = System.getenv("V4_PWA_ROOT")
-        assumeTrue("R7 sources and encrypted SI loopback are required", siPort != null && domain != null && pwaRoot != null)
+        assumeTrue("R8 sources and encrypted SI loopback are required", siPort != null && domain != null && pwaRoot != null)
         val keys = fixture().getJSONArray("keys")
         val key = keys.getJSONObject(0).getString("publicKey")
         val relay = BeamioVoiceV3.Relay(checkNotNull(domain), "127.0.0.1", key)
@@ -39,7 +42,9 @@ class VoiceV4HostPwaLoopbackTest {
             assertEquals(true, host.pwa("ready", host.ready()))
             val offer = host.pwa("create", JSONObject().put("eoa", host.eoa).put("to", browser.eoa)) as JSONObject
             assertEquals(true, host.pwa("dial"))
-            val callback = browser.pwa("browserAccept", browser.receivedEnvelope(host, offer.toString())
+            val armor = host.postOffer(offer, browser)
+            val callback = browser.pwa("browserAccept", JSONObject().put("armor", armor)
+                .put("recipientKey", browser.mailboxKey.getString("privateKey"))
                 .put("testKey", browser.syntheticSigner())) as String
             assertEquals(true, browser.pwa("workerOpen"))
             assertEquals(true, host.pwa("callback", host.receivedEnvelope(browser, callback)))
@@ -47,23 +52,48 @@ class VoiceV4HostPwaLoopbackTest {
             assertEquals(true, browser.pwa("workerStop", JSONObject().put("notify", true)))
             assertEquals("authenticated_peer_end", host.pwa("terminal", host.event("voiceV4Terminal")))
         }
-        withEndpoints(false) { browser, host ->
-            assertEquals(true, host.pwa("ready", host.ready()))
+        withEndpoints(true) { browser, host ->
             val offer = browser.pwa("browserOffer", JSONObject().put("testKey", browser.syntheticSigner())
                 .put("other", host.eoa)) as JSONObject
-            assertEquals(true, host.pwa("incoming", host.receivedEnvelope(browser, offer.toString())
-                .put("eoa", host.eoa).put("report", true)))
-            assertTrue(host.session.systemAnswer(offer.getString("callId"), offer.getString("sessionId")))
+            val armor = browser.postOffer(offer, host, browser = true)
+            host.receiveColdBeforeWebView(offer, armor)
+            assertEquals(true, host.pwa("ready", host.ready()))
+            assertEquals(true, host.pwa("incoming", JSONObject().put("armor", armor)
+                .put("recipientKey", host.mailboxKey.getString("privateKey"))
+                .put("eoa", host.eoa).put("report", false)))
             assertEquals(true, host.pwa("unlock", JSONObject().put("request", host.event("incomingCallUnlockRequest"))
-                .put("eoa", host.eoa).put("locked", false)))
+                .put("eoa", host.eoa).put("locked", true).put("passcode", TEST_PASSCODE)))
             val callback = host.pwa("acceptReady", host.event("voiceV4AcceptReady")) as String
             assertEquals(true, browser.pwa("browserCallback", browser.receivedEnvelope(host, callback)))
             assertEquals(true, browser.pwa("workerOpen"))
             exchangeWorkerMedia(host, browser)
-            assertEquals(true, host.pwa("hangup"))
+            host.systemHangup(offer)
             assertEquals("local_hangup", host.pwa("terminal", host.event("voiceV4Terminal")))
             assertEquals("voice_end_v1", browser.pwa("workerPeerEnd"))
             assertEquals(true, browser.pwa("workerStop"))
+        }
+    }
+
+    @Test(timeout = 50_000) fun androidTimesOutAfterTheBrowserWorkerLosesBothDirections() {
+        withEndpoints(false) { host, browser ->
+            assertEquals(true, host.pwa("ready", host.ready()))
+            val offer = host.pwa("create", JSONObject().put("eoa", host.eoa).put("to", browser.eoa)) as JSONObject
+            assertEquals(true, host.pwa("dial"))
+            val armor = host.postOffer(offer, browser)
+            val callback = browser.pwa("browserAccept", JSONObject().put("armor", armor)
+                .put("recipientKey", browser.mailboxKey.getString("privateKey"))
+                .put("testKey", browser.syntheticSigner())) as String
+            assertEquals(true, browser.pwa("workerOpen"))
+            assertEquals(true, host.pwa("callback", host.receivedEnvelope(browser, callback)))
+            exchangeWorkerMedia(host, browser)
+            val started = System.nanoTime()
+            assertEquals(true, browser.pwa("workerStop"))
+            assertEquals("connection_lost", host.pwa("terminal", host.event("voiceV4Terminal", timeoutSeconds = 32)))
+            val elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
+            assertTrue("Browser Worker loss took ${elapsed}ms", elapsed in 24_500..28_000)
+            assertEquals(1, host.ended)
+            assertFalse(host.session.owns(offer.getString("callId"), offer.getString("sessionId")))
+            println("voice_v4_worker_loss_delay_ms=$elapsed")
         }
     }
 
@@ -102,12 +132,8 @@ class VoiceV4HostPwaLoopbackTest {
         assertEquals(true, caller.pwa("dial"))
         val callId = offer.getString("callId")
         val sessionId = offer.getString("sessionId")
-        val offerArmor = caller.envelopeFor(offer.toString(), callee)
-        // Cold delivery is the exact body MainActivity adopts after the verified inbox/OS pending action.
-        if (cold) {
-            assertEquals(null, callee.adoptBeforeWebView(offerArmor, caller.eoa))
-            assertTrue(callee.session.systemAnswer(callId, sessionId))
-        }
+        val offerArmor = caller.postOffer(offer, callee)
+        if (cold) callee.receiveColdBeforeWebView(offer, offerArmor)
         assertEquals(true, callee.pwa("ready", callee.ready()))
         assertEquals(true, callee.pwa("incoming", JSONObject().put("armor", offerArmor)
             .put("recipientKey", callee.mailboxKey.getString("privateKey")).put("eoa", callee.eoa).put("report", !cold)))
@@ -159,8 +185,8 @@ class VoiceV4HostPwaLoopbackTest {
         assertEquals(1, callee.ended)
     }
 
-    private class Endpoint(digit: String, relay: BeamioVoiceV3.Relay, entry: BeamioVoiceV3.Relay,
-                           url: String, locked: Boolean) :
+    private class Endpoint(digit: String, private val relay: BeamioVoiceV3.Relay, private val entry: BeamioVoiceV3.Relay,
+                           private val url: String, locked: Boolean) :
         VoiceV4HostSession.Platform, AutoCloseable {
         private val testKey = digit.repeat(64)
         val mailboxKey = fixture().getJSONArray("keys").getJSONObject(digit.toInt())
@@ -168,6 +194,7 @@ class VoiceV4HostPwaLoopbackTest {
             checkNotNull(BeamioNativeEthSigner.signEip191(testKey, "loopback"))))
         private val messages = LinkedBlockingQueue<JSONObject>()
         private val events = LinkedBlockingQueue<JSONObject>()
+        private val coldSlot = VoiceV4ColdOfferSlot()
         val media = LinkedBlockingQueue<ByteArray>()
         val workers = ScheduledThreadPoolExecutor(1)
         @Volatile var runtime: VoiceV4CallRuntime? = null
@@ -223,22 +250,93 @@ class VoiceV4HostPwaLoopbackTest {
         fun forgetUnrelatedSid(sid: String) = sdk.forget(sid)
         fun ready(): JSONObject {
             assertTrue(session.ready(eoa))
+            coldSlot.snapshot(eoa, now())?.let { (body, answered) ->
+                assertNull(session.incoming(body))
+                assertTrue(answered && session.systemAnswer(body.getString("callId"), body.getString("sessionId")))
+            }
             return event("voiceV4NativeReady")
+        }
+
+        fun postOffer(offer: JSONObject, recipient: Endpoint, browser: Boolean = false): String {
+            val posted = pwa("postOffer", JSONObject().put("testKey", syntheticSigner()).put("browser", browser)
+                .put("peerPgp", recipient.mailboxKey.getString("publicKey")).put("mailbox", relay.armor)
+                .put("entry", entry.armor).put("url", url)) as JSONObject
+            assertTrue(posted.getBoolean("ok"))
+            assertEquals(1, posted.getInt("posts"))
+            val armor = posted.getString("offerArmor")
+            val state = wakeReceipt(offer)
+            assertEquals(1, state.getJSONObject("activity").getInt("stores"))
+            val wake = state.getJSONObject("wake")
+            assertEquals(1, wake.getInt("count"))
+            val copies = wake.getJSONArray("offlineArmors")
+            assertEquals(1, copies.length())
+            assertEquals(armor, copies.getString(0))
+            return copies.getString(0)
+        }
+
+        private fun wakeReceipt(offer: JSONObject): JSONObject {
+            val handles = JSONObject().put("callId", offer.getString("callId")).put("sessionId", offer.getString("sessionId"))
+            val connection = URI.create(url).resolve("/test/wake").toURL().openConnection() as HttpURLConnection
+            return try {
+                connection.requestMethod = "POST"
+                connection.doOutput = true
+                connection.connectTimeout = 2_000
+                connection.readTimeout = 2_000
+                connection.outputStream.use { it.write(handles.toString().toByteArray(Charsets.UTF_8)) }
+                connection.inputStream.bufferedReader().use { JSONObject(it.readText()) }
+            } finally { connection.disconnect() }
+        }
+
+        fun receiveColdBeforeWebView(offer: JSONObject, originalArmor: String) {
+            val receipt = wakeReceipt(offer).getJSONObject("wake")
+            val data = receipt.getJSONObject("data")
+            assertEquals(setOf("type", "callId", "sessionId", "calleeEoa", "expiresAt"), data.keys().asSequence().toSet())
+            assertEquals("voiceCall", data.getString("type"))
+            assertEquals(BeamioIncomingPushGate.Verdict.RING, BeamioIncomingPushGate.verdict(now(), receipt.getLong("sentTime"),
+                data.getString("expiresAt"), null))
+            val wake = checkNotNull(VoiceV4OfferFetch.Wake.fromPush(data.keys().asSequence().associateWith(data::getString)))
+            assertEquals(eoa, wake.calleeEoa)
+            assertFalse(session.owns(wake.callId, wake.sessionId))
+            val fetched = checkNotNull(VoiceV4OfferFetch.fetch(wake, entry.ip, entry.armor, relay.armor, { url }) { armor, at ->
+                assertEquals(originalArmor.trim(), armor)
+                VoiceV4LoopbackSdk.verifyFetchedOffer(mailboxKey.getString("privateKey"), armor, eoa, at)
+            })
+            assertEquals(1, wakeReceipt(offer).getJSONObject("activity").getInt("fetches"))
+            assertEquals(offer.toString(), fetched.toString())
+            assertTrue(coldSlot.offer(VoiceV4ColdOfferSlot.body(fetched, eoa), wake.expiresAt) { true })
+            assertFalse(coldSlot.offer(VoiceV4ColdOfferSlot.body(fetched, eoa), wake.expiresAt) { error("second ring") })
+            assertFalse(coldSlot.answer(wake.callId, "e".repeat(32), now()))
+            assertTrue(coldSlot.answer(wake.callId, wake.sessionId, now()))
+            assertNull(coldSlot.snapshot(offer.getString("from"), now()))
+            assertTrue(events.isEmpty())
+            val wrongSession = wake.copy(sessionId = "e".repeat(32))
+            assertNull(VoiceV4OfferFetch.fetch(wrongSession, entry.ip, entry.armor, relay.armor, { url }) { _, _ ->
+                error("SI must not return a different session")
+            })
+        }
+
+        fun systemHangup(offer: JSONObject) {
+            val call = checkNotNull(session.identity(offer.getString("callId"), offer.getString("sessionId")))
+            assertTrue(session.isActive(call.callId, call.sessionId))
+            val event = checkNotNull(session.requestSystemHangup(call))
+            assertNull(session.requestSystemHangup(call))
+            val stale = JSONObject(event.toString()).put("generation", "not-the-active-generation")
+            val wrongEoa = JSONObject(event.toString()).put("eoa", offer.getString("from"))
+            val result = pwa("systemHangup", JSONObject().put("events", JSONArray(listOf(stale, wrongEoa, event, event)
+                .map(NativeCallHangupEvent::chatEvent)))) as JSONArray
+            assertEquals(2, result.length())
+            assertEquals("voiceV4Hangup", result.getJSONObject(0).getString("action"))
+            val args = result.getJSONObject(0).getJSONObject("args")
+            assertEquals(call.generation, args.getString("generation"))
+            assertEquals(call.eoa, args.getString("eoa"))
+            assertEquals(call.callId, args.getString("callId"))
+            assertEquals(call.sessionId, args.getString("sessionId"))
+            assertEquals("closePageCall", result.getJSONObject(1).getString("action"))
         }
         fun envelopeFor(text: String, recipient: Endpoint): String {
             val envelope = JSONObject().put("from", eoa).put("signMessage", checkNotNull(sign(eoa, text)))
                 .put("text", text).put("timestamp", now())
             return BeamioNativeRoutePgp.encryptToRoute(recipient.mailboxKey.getString("publicKey"), envelope.toString())
-        }
-        fun adoptBeforeWebView(armor: String, expectedSigner: String): String? {
-            val base64 = checkNotNull(VoiceV4LoopbackSdk.decryptEnvelope(mailboxKey.getString("privateKey"), armor))
-            val clear = String(java.util.Base64.getDecoder().decode(base64), Charsets.UTF_8)
-            val offer = checkNotNull(VoiceSignalTrust.verifiedInner(clear, expectedSigner))
-            val args = JSONObject().put("callId", offer.getString("callId")).put("sessionId", offer.getString("sessionId"))
-                .put("proto", 4).put("offer", offer).put("peerAddress", expectedSigner).put("to", eoa)
-            assertTrue(session.ready(eoa))
-            event("voiceV4NativeReady")
-            return session.incoming(args)
         }
         fun event(action: String, timeoutSeconds: Long = 12): JSONObject {
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds)
@@ -317,7 +415,7 @@ class VoiceV4HostPwaLoopbackTest {
         override fun ring(call: VoiceV4BridgeLedger.Call, peer: String) = Unit
         override fun dial(call: VoiceV4BridgeLedger.Call, peer: String, prepareId: String) = Unit
         override fun promote(call: VoiceV4BridgeLedger.Call, peer: String, runtime: VoiceV4CallRuntime) { this.runtime = runtime }
-        override fun end(call: VoiceV4BridgeLedger.Call) { ended++ }
+        override fun end(call: VoiceV4BridgeLedger.Call) { coldSlot.clear(call.callId, call.sessionId); ended++ }
         override fun later(delayMs: Long, action: () -> Unit) { workers.schedule(action, delayMs, TimeUnit.MILLISECONDS) }
         override fun work(action: () -> Unit) { workers.execute(action) }
         override fun transport(call: VoiceV4BridgeLedger.Call, peer: String, payer: String, active: () -> Unit,
