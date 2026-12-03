@@ -10,7 +10,6 @@ import java.io.File
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicLong
 
 class VoiceV4HostPwaLoopbackTest {
     private fun withEndpoints(locked: Boolean, test: (Endpoint, Endpoint) -> Unit) {
@@ -139,12 +138,13 @@ class VoiceV4HostPwaLoopbackTest {
         val ownCallee = listOf("ev", "eV").map { accept.getJSONObject(it).getString("sid") }
         assertTrue((ownCaller + ownCallee).all(VoiceV4LoopbackSdk::holds))
         if (lose) {
-            caller.expireLink()
-            assertEquals("connection_lost", caller.pwa("terminal", caller.event("voiceV4Terminal")))
-            assertTrue(callee.session.owns(callId, sessionId))
-            assertTrue(ownCallee.all(VoiceV4LoopbackSdk::holds))
-            callee.expireLink()
+            val quietAt = System.nanoTime()
+            val callerTerminal = caller.event("voiceV4Terminal", timeoutSeconds = 32)
+            val delay = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - quietAt)
+            assertTrue("Dual condition delay was ${delay}ms", delay in 24_500..28_000)
+            assertEquals("connection_lost", caller.pwa("terminal", callerTerminal))
             assertEquals("connection_lost", callee.pwa("terminal", callee.event("voiceV4Terminal")))
+            println("voice_v4_dual_loss_delay_ms=$delay")
         } else {
             assertEquals(true, caller.pwa("hangup"))
             assertEquals("authenticated_peer_end", callee.pwa("terminal", callee.event("voiceV4Terminal")))
@@ -166,7 +166,6 @@ class VoiceV4HostPwaLoopbackTest {
         val mailboxKey = fixture().getJSONArray("keys").getJSONObject(digit.toInt())
         val eoa = checkNotNull(network.conet.chat.VoiceV4Wire.recover("loopback",
             checkNotNull(BeamioNativeEthSigner.signEip191(testKey, "loopback"))))
-        private val offset = AtomicLong()
         private val messages = LinkedBlockingQueue<JSONObject>()
         private val events = LinkedBlockingQueue<JSONObject>()
         val media = LinkedBlockingQueue<ByteArray>()
@@ -216,7 +215,7 @@ class VoiceV4HostPwaLoopbackTest {
             }, "pwa-loopback-reader").apply { isDaemon = true }.start()
         }
 
-        fun now() = System.currentTimeMillis() + offset.get()
+        fun now() = System.currentTimeMillis()
         fun syntheticSigner() = "0x$testKey"
         fun receivedEnvelope(sender: Endpoint, text: String): JSONObject = JSONObject()
             .put("armor", sender.envelopeFor(text, this)).put("recipientKey", mailboxKey.getString("privateKey"))
@@ -241,12 +240,8 @@ class VoiceV4HostPwaLoopbackTest {
             event("voiceV4NativeReady")
             return session.incoming(args)
         }
-        fun expireLink() {
-            offset.addAndGet(25_001)
-            runtime!!.tick(now())
-        }
-        fun event(action: String): JSONObject {
-            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(12)
+        fun event(action: String, timeoutSeconds: Long = 12): JSONObject {
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds)
             while (System.nanoTime() < deadline) {
                 val payload = events.poll(200, TimeUnit.MILLISECONDS)
                 if (payload?.optString("action") == action) return payload
