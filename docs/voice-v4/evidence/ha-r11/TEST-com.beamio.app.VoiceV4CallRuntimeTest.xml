@@ -1,0 +1,4 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<testsuite name="com.beamio.app.VoiceV4CallRuntimeTest" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-12-03T07:13:23.262Z" time="0.088">
+  <testcase name="bothDirectionsMediaAuthenticatedEndAndDualLoss" classname="com.beamio.app.VoiceV4CallRuntimeTest" time="0.088" />
+</testsuite>
