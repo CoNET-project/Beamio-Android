@@ -56,6 +56,11 @@ internal class VoiceV4BridgeLedger {
     @Synchronized fun find(args: JSONObject): Call? =
         entries.keys.firstOrNull { matches(it, args) }
 
+    /** A snapshot of the verified original, never a bridge-supplied replacement. */
+    @Synchronized fun retainedOffer(call: Call): JSONObject? =
+        entries[call]?.takeIf { !it.ended && readyEoa == call.eoa }
+            ?.offer?.let { JSONObject(it.toString()) }
+
     @Synchronized fun bindRequest(call: Call, reqId: Long, command: String): Boolean =
         entries[call]?.takeIf { !it.ended }?.gate?.bindRequest(reqId, command) == true
 
