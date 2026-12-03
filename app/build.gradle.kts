@@ -190,9 +190,9 @@ val embeddedPwaContentSha256: String = run {
     lines.forEach { all.update((it + "\n").toByteArray(Charsets.UTF_8)) }
     hex(all.digest())
 }
-// Spec r3np §25.52Y.38 item 2 (a) / r3nq §25.52Y.41 item 3: the embedded PWA's capability bits (e.g. the walletCredential bit)
-// come only from the build manifest handed to the PWA version gate (-PpwaFreezeManifest or -PpwaQaManifest, with
-// -PpwaUnreleasedTest=true): its "capabilities" array of strings, bound to its zip_sha256, which must equal pwa-embed.lock.
+// Spec r3np §25.52Y.38 item 2 (a) / r3nq §25.52Y.41 item 3: QA capability bits
+// come from the test manifest handed to the PWA version gate. The formal release/store
+// variants override these fields below using the separate, pinned V4 binding verdict.
 // No other source: not the page, not a shell constant, not a Gradle switch. Without such a manifest the list is empty, so
 // walletCredential and the shellRecordRead W-field read-back answer not_trusted.
 val pwaCapabilities: List<String> = run {
@@ -660,17 +660,19 @@ afterEvaluate { verifyStoreNoOta.configure { dependsOn("minifyStoreWithR8") } }
  * The resolved chat SDK AAR must have the SHA-256 pinned in app/chat-sdk.lock. Runs before every build; there is
  * no skip property. A QA-only lock (chat_sdk_qa=true) also blocks packaging a store APK or AAB.
  */
+val chatSdkAarCoordinate = "network.conet:chat:$chatSdkVersion@aar"
+val chatSdkAarFiles by lazy {
+    configurations.detachedConfiguration(dependencies.create(chatSdkAarCoordinate)).apply { isTransitive = false }
+}
 val verifyChatSdkLock by tasks.registering {
     group = "verification"
     description = "Fail unless the resolved chat SDK AAR matches app/chat-sdk.lock"
     outputs.upToDateWhen { false }
-    val coordinate = "network.conet:chat:$chatSdkVersion@aar"
-    val aarFiles = configurations.detachedConfiguration(dependencies.create(coordinate)).apply { isTransitive = false }
     doLast {
-        val aar = aarFiles.singleFile
+        val aar = chatSdkAarFiles.singleFile
         val sha = MessageDigest.getInstance("SHA-256").digest(aar.readBytes()).joinToString("") { "%02x".format(it) }
         if (sha != chatSdkLockedSha) {
-            throw GradleException("chat SDK $coordinate sha256 $sha != app/chat-sdk.lock $chatSdkLockedSha. Build refused.")
+            throw GradleException("chat SDK $chatSdkAarCoordinate sha256 $sha != app/chat-sdk.lock $chatSdkLockedSha. Build refused.")
         }
         logger.lifecycle("{\"gate\":\"chat-sdk-lock\",\"result\":\"PASS\",\"version\":\"$chatSdkVersion\",\"aar_sha256\":\"$sha\",\"qa\":$chatSdkLockedQa}")
     }
@@ -685,6 +687,65 @@ val verifyChatSdkNotQaForStore by tasks.registering {
 tasks.matching { it.name == "preBuild" }.configureEach { dependsOn(verifyChatSdkLock) }
 tasks.configureEach {
     if (name == "packageStore" || name == "packageStoreBundle" || name == "signStoreBundle") dependsOn(verifyChatSdkNotQaForStore)
+}
+
+// Formal V4 capability binding is deliberately separate from the older QA manifest path above.
+// The shared freeze verifier currently accepts only the legacy manifest schema: it returns no V4 bit.
+// A v2 manifest can become eligible only after the shared verifier and its pin are reviewed separately.
+val voiceV4FormalScriptSha = "d9309bf09643d82aa5dab9f093478ad750e2571b8ebc87188990d1ee54d0f3c9"
+val voiceV4FormalTestProperties = setOf(
+    "pwaUnreleasedTest", "pwaFreezeManifest", "pwaQaManifest", "chatSdkLocalRepo",
+    "qaReleaseVariant", "otaQaPublicKey", "otaManifestUrl", "remotePwaUpdate",
+    "chatQaHooks", "qaWriteGuard", "qaCleartextNsc", "legacySensitiveBridge",
+    "pwaApprovedVer", "pwaApprovedSha", "pwaApproval",
+)
+fun voiceV4TestInputs(): List<String> = voiceV4FormalTestProperties.filter { providers.gradleProperty(it).isPresent }.sorted()
+fun voiceV4FormalBinding(): Map<String, Any?> {
+    val script = rootProject.file("scripts/voice-v4-formal-binding.py")
+    if (!script.isFile) throw GradleException("formal V4 binding checker missing")
+    val scriptSha = MessageDigest.getInstance("SHA-256").digest(script.readBytes()).joinToString("") { "%02x".format(it) }
+    if (scriptSha != voiceV4FormalScriptSha) throw GradleException("formal V4 binding checker pin mismatch")
+    val command = mutableListOf("python3", "-I", script.path, "--app-dir", projectDir.path,
+        "--resolved-aar", chatSdkAarFiles.singleFile.path)
+    voiceV4TestInputs().forEach { command += listOf("--test-input", it) }
+    val process = ProcessBuilder(command).directory(rootProject.projectDir).redirectErrorStream(true).start()
+    val output = process.inputStream.bufferedReader().readText()
+    if (process.waitFor() != 0) throw GradleException("formal V4 binding refused: ${output.trim()}")
+    @Suppress("UNCHECKED_CAST")
+    val result = JsonSlurper().parseText(output) as? Map<String, Any?>
+        ?: throw GradleException("formal V4 binding checker returned no object")
+    if (result["result"] != "PASS" && result["result"] != "NO_V4")
+        throw GradleException("formal V4 binding checker did not pass")
+    if (result["result"] == "NO_V4" && result["capabilities"] != emptyList<String>())
+        throw GradleException("unverified legacy manifest returned capabilities")
+    return result
+}
+val voiceV4FormalResult by lazy { voiceV4FormalBinding() }
+val verifyVoiceV4FormalBinding by tasks.registering {
+    group = "verification"
+    description = "Reject formal release/store packaging without the same approved V4 binding decision"
+    dependsOn(verifyChatSdkLock)
+    outputs.upToDateWhen { false }
+    doLast {
+        if (chatSdkLock["chat_sdk_qa"] != "false") {
+            throw GradleException("formal release/store packaging requires chat_sdk_qa=false")
+        }
+        val commitId = Regex("[0-9a-f]{40}")
+        if (!chatSdkVersion.matches(Regex("[0-9]+[.][0-9]+[.][0-9]+")) ||
+            listOf("chat_sdk_source_commit", "chat_sdk_code_commit").any {
+                chatSdkLock[it]?.matches(commitId) != true
+            }
+        ) {
+            throw GradleException("formal release/store packaging requires a formal SDK version and source/code commits")
+        }
+        if (voiceV4TestInputs().isNotEmpty()) throw GradleException("formal release/store packaging refuses test properties: ${voiceV4TestInputs()}")
+        val latest = voiceV4FormalBinding() // recheck after BuildConfig generation
+        if (latest != voiceV4FormalResult) throw GradleException("formal V4 binding changed during this build")
+    }
+}
+tasks.configureEach {
+    if (name in setOf("packageRelease", "packageReleaseBundle", "signReleaseBundle",
+            "packageStore", "packageStoreBundle", "signStoreBundle")) dependsOn(verifyVoiceV4FormalBinding)
 }
 
 /**
@@ -725,6 +786,33 @@ tasks.configureEach {
 // AGP 9 creates host unit tests for the test build type only; also run them for `store`
 // (testStoreUnitTest proves the update daemon is not on the store classpath).
 androidComponents {
+    // AGP selects the actual build type; task-name text never authorizes capabilities.
+    // QA SDKs and any test input leave formal BuildConfig fields empty, including direct
+    // generateReleaseBuildConfig/generateStoreBuildConfig and testReleaseUnitTest calls.
+    fun formalFields(variant: com.android.build.api.variant.Variant) {
+        val buildConfigFields = variant.buildConfigFields
+            ?: throw GradleException("formal BuildConfig fields are unavailable for ${variant.name}")
+        val caps = providers.provider {
+            if (chatSdkLockedQa || voiceV4TestInputs().isNotEmpty()) ""
+            else {
+                val raw = voiceV4FormalResult["capabilities"] as? List<*>
+                    ?: throw GradleException("formal V4 binding has no capability list")
+                if (raw.any { it != "voice.v4.native-answer-generation" })
+                    throw GradleException("formal V4 binding returned an unrecognized capability")
+                raw.joinToString(",")
+            }
+        }
+        buildConfigFields.put("PWA_CAPABILITIES", caps.map {
+            com.android.build.api.variant.BuildConfigField("String", "\"$it\"", "Formal frozen PWA capabilities")
+        })
+        buildConfigFields.put("PWA_CAPABILITIES_ZIP_SHA256", caps.map {
+            val sha = if (it.isEmpty()) "" else voiceV4FormalResult["zip_sha256"]?.toString()
+                ?: throw GradleException("formal V4 binding has no ZIP SHA256")
+            com.android.build.api.variant.BuildConfigField("String", "\"$sha\"", "Approved formal ZIP SHA256")
+        })
+    }
+    onVariants(selector().withBuildType("release")) { formalFields(it) }
+    onVariants(selector().withBuildType("store")) { formalFields(it) }
     // HD.1: the debugqa application id is exactly com.beamio.app.t168.
     onVariants(selector().withBuildType("debugqa")) { variant ->
         variant.applicationId.set("com.beamio.app.t168")

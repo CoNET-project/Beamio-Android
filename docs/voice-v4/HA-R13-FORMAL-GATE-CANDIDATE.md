@@ -1,0 +1,69 @@
+# Android Voice V4 formal binding candidate (local only)
+
+## Scope and status
+
+Base: `320728fe18757109251429f73578d9f01df969c0`. This increment changes only
+the Android host worktree. The existing 0.53.75 ZIP, PWA lock, SDK lock, freeze
+manifest, approval records, Firebase configuration, and shared freeze checker are
+unchanged. It does not produce a release artifact or claim V4 production readiness.
+
+`scripts/voice-v4-formal-binding.py` implements a pure decision with synthetic
+inputs and a production CLI. The CLI has no approval override: for a new manifest
+it calls the pinned `verify-delegated-freeze.py`, compares that verifier's full
+manifest digest and approved ZIP identity with the Android lock and actual ZIP,
+then checks the resolved AAR against the formal SDK lock. The old or absent
+manifest returns `NO_V4` and leaves the existing shell version gate in control.
+An invalid new manifest returns a refusal and never falls back to old semantics.
+
+The same Gradle verdict supplies release/store BuildConfig capability fields.
+The package tasks recheck it, reject QA SDK locks and test properties, and retain
+the existing AAR hash and PWA version gates. The direct BuildConfig generators
+get empty capability fields when the SDK lock is QA or test inputs are present.
+Independent review of the local candidate is pending.
+
+## Shared checker handoff (separate owner)
+
+Current delegated manifest interface: the exact 10-key set in
+`scripts/verify-delegated-freeze.py:84,303`; an added field is refused. Its
+`approval.txt` and `binding.json` already bind the complete manifest SHA256, and
+the verifier returns that digest plus approved ZIP SHA256 and version. No current
+approval or lock should be rewritten for this candidate.
+
+Proposed new interface: explicit `schema: "beamio-pwa-freeze-v2"` and required
+`capabilities` array, in addition to the 10 legacy fields. The old exact set
+continues to mean no V4 capability. The new exact set validates types, duplicates,
+size and the exact `voice.v4.native-answer-generation` name. Unknown schema and
+malformed v2 must be refused without legacy retry. The existing approval and
+binding digest chain must cover the entire new manifest bytes; update the
+reviewed shared verifier and all affected script pins only in its owner's change.
+The schema name is a candidate for that owner's interface review.
+
+Until this shared change is independently reviewed and pinned, the current
+verifier rejects every new v2 manifest. A synthetic positive result in this
+worktree proves the local binding logic only.
+
+## Local evidence and remaining gates
+
+- Synthetic test before implementation: RC1, missing decision module.
+- Synthetic test after implementation: `python3 -I scripts/test-voice-v4-formal-binding.py`
+  RC0, 12 tests. Inputs and approvals are generated in memory or temporary
+  directories; no real approval or production lock is used.
+- Current legacy manifest and embedded ZIP parse: RC0; capabilities empty.
+- `git diff --check`: RC0.
+- Gradle 9.4.1 with JDK 21 configured the project offline. With the approved
+  legacy 0.53.75 freeze and the pinned local QA Maven input, Gradle executed both
+  BuildConfig generators and emitted empty capability and ZIP SHA256 fields for
+  release and store.
+- The direct formal verification passed the AAR hash check for
+  `0.2.35-v4-ha-origin`
+  (`ae69b53c1ce8f8c1632612a8a5a64658ac366014a453e46ddd76dd576f98fbc3`),
+  then returned exit 1 with `formal release/store packaging requires chat_sdk_qa=false`.
+- Separate dry runs for `assembleRelease`, `bundleRelease`, `assembleStore`
+  and `bundleStore` each returned exit 0 and included `verifyVoiceV4FormalBinding`.
+
+Independent review should reproduce the Gradle cases and check mixed tasks,
+input replacement and stale-cache behavior. After the
+shared checker lands, repeat the synthetic matrix against its real candidate
+interface. Actual formally published AAR, website release registration, shared
+ZIP, APK/AAB single-ZIP inspection and device FCM/Telecom/WebView acceptance
+remain separate release gates.
