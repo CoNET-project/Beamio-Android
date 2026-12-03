@@ -8,7 +8,7 @@ Status: **incomplete; native V4 remains closed**. This checkpoint is Android-hos
 - PWA r6: `b042472fa8794d04f9bbb96a51ff38ce9070067f`, `P/READY-r6` matches source HEAD. `P/r6/SHA256SUMS` verifies four simulated bridge traces, including `android-caller.json` and `android-callee.json`.
 - PWA host handoff: `docs/VOICE-V4-NATIVE-HANDOFF-R6.md` at that commit.
 - Android SDK r4 source `7ca8fe5402cf81c2c1c676a9c1d9b63c86924aa2`; locked local QA AAR SHA256 `ea9e2150c71fecad2057dc500f87f7bdb3fb0fff67a47f758eb9cbc90fba21f0` (`network.conet:chat:0.2.34-v4-ha-r4`). Lock gate passed.
-- Authoritative contract r4: `beamio-chat-sdk` `cf159d7df9a3d4f571090b473bcac77dad4a53c5`, §7. R6 proposed commands are not yet in the authoritative contract.
+- The task input named contract r4 `cf159d7df9a3d4f571090b473bcac77dad4a53c5`. A newer local interface-seat r5 commit, `beamio-chat-sdk` `377aeffef04288dc8d5d0a964e1f86abcd7b336c`, was verified during this turn and supersedes its §7 bridge text. The host's read-only `app/src/test/resources/voice-v4/` copy now matches r5 byte for byte: contract SHA256 `117785a0f2ed318b970c7b93ff98d8e45ad87f17166f9ef8d68d44e952954f03`, manifest SHA256 `40de227917770da59b59ee382ae18cb536ab71e5ad06db212126364c7dd41073`. The r5 source generator verified 13 vectors and its manifest; the host copy's manifest passed. The copied generator cannot run in isolation because the host has no Node `ethers` dependency; it was run against the identical source directory in the interface repository, read-only.
 
 ## R6 / §7 integration ledger
 
@@ -25,13 +25,13 @@ Status: **incomplete; native V4 remains closed**. This checkpoint is Android-hos
 
 ## Verification
 
-- Offline `:app:testReleaseUnitTest -PchatSdkNativeKey=true -PchatSdkLocalRepo=<task Maven>` with the delegated freeze record variables: **116 suites, 747 tests, 0 failures, 0 errors, 9 skipped**. Previous HA r6 baseline: 115 suites, 744 tests, 0 failures, 0 errors, 9 skipped.
-- New JVM tests cover whole-offer signing/revalidation, failure cleanup of exactly the two local caller sids, and selecting each of the two OpenPGP recipient sids from the contract's cross-language fixtures. They do not exercise a live WebView or native SDK private key.
+- Offline `:app:testReleaseUnitTest -PchatSdkNativeKey=true -PchatSdkLocalRepo=<task Maven>` with the delegated freeze record variables: **116 suites, 748 tests, 0 failures, 0 errors, 9 skipped**. Previous HA r6 baseline: 115 suites, 744 tests, 0 failures, 0 errors, 9 skipped.
+- New JVM tests cover whole-offer signing/revalidation, failure cleanup of exactly the two local caller sids, selecting each of the two OpenPGP recipient sids from the cross-language fixtures, and selecting the declared sid from the r5 encrypted accept fixture. They do not exercise a live WebView or native SDK private key.
 - PWA r6 specimen manifest: **4/4 SHA256 passed**. The specimens are simulated traces and do not prove a host bridge or SI round trip.
 - `git diff --check` passed. Added source has no WebSocket connection, Upgrade or URL. No new dependency was added; full artifact and abnormal runtime WebSocket acceptance remains untested because no package or V4 runtime was produced.
 
-## Interface-seat additions needed
+## Contract and cross-package state
 
-The authoritative r4 §7.1–7.2 does not name `voiceV4CreateOffer` or `voiceV4DecryptInner`. Add the exact two command/ACK shapes, host ownership of the complete signed offer and generation, OpenPGP key-ID sid selection, no private-key export, and generation-scoped cancel/reload/late-success cleanup from the four numbered R6 handoff paragraphs. Also specify Android cold-launch delivery of `{callId,sessionId,eoa,generation,remainingMs,phase}` and how the surviving answer intent is rebound before `voiceV4ResumeAnswer`. These are proposed contract changes, not an implemented runtime claim.
+Interface r5 §7 now records the exact two command/ACK shapes, host ownership of the complete signed offer and generation, OpenPGP key-ID sid selection, no private-key export, and generation-scoped cancel/reload/late-success cleanup. It also specifies Android cold-launch delivery from a verified offer plus OS answer intent and local waiting ledger, with current-WebView redelivery before `voiceV4ResumeAnswer`. No additional R6 clause needs interface-seat transcription on the current local evidence. Interface r5 remains a local commit and has not established five-package acceptance.
 
 The PWA r6 source is a local candidate. Its production code now calls these two proposed commands and `voiceV4ResumeAnswer`, but the host work remains blocked by its own V4 transport, Telecom and cold-start integration. The shell's currently embedded PWA is version `0.53.75`, not the r6 candidate; formal shell QA additionally waits for the published PWA prerequisite.

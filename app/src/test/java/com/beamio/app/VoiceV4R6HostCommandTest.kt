@@ -57,6 +57,16 @@ class VoiceV4R6HostCommandTest {
         assertNull(VoiceV4InnerDecrypt.selectSid(offer, "bad armor"))
     }
 
+    @Test fun r5ProtectedAcceptFixtureSelectsItsDeclaredOriginalCallerSid() {
+        val vector = JSONObject(checkNotNull(javaClass.classLoader
+            ?.getResourceAsStream("voice-v4/vectors/lifecycle/native-bridge-r5.json"))
+            .bufferedReader().readText())
+        val offer = vector.getJSONObject("caller").getJSONObject("ack").getJSONObject("result").getJSONObject("offer")
+        val protected = vector.getJSONObject("decrypt")
+        val armor = protected.getJSONObject("payload").getString("armor")
+        assertEquals(protected.getString("selectedSid"), VoiceV4InnerDecrypt.selectSid(offer, armor))
+    }
+
     private class FakeOfferApi(private val sample: JSONObject, private val failSign: Boolean = false) : VoiceV4CallerOffer.Api {
         val forgotten = ArrayList<String>()
         private var prepared = 0
