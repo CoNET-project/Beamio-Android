@@ -12,6 +12,9 @@ internal object VoiceV4BridgeAction {
         val eoa = args.opt("eoa") as? String ?: return base.put("ok", false).put("error", "bad_request")
         val to = args.opt("to") as? String ?: return base.put("ok", false).put("error", "bad_request")
         if (!ledger.runtimeReady(eoa)) return base.put("ok", false).put("error", "runtime_unavailable")
+        val id = when (reqId) { is Int -> reqId.toLong(); is Long -> reqId; else -> null }
+            ?: return base.put("ok", false).put("error", "bad_request")
+        if (!ledger.reserveCreateRequest(id)) return base.put("ok", false).put("error", "duplicate_request")
         val created = factory.create(eoa, to, nowMs) ?: return base.put("ok", false).put("error", "offer_unavailable")
         return base.put("generation", created.first.generation).put("ok", true)
             .put("result", JSONObject().put("offer", created.second))

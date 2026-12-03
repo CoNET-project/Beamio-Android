@@ -77,4 +77,23 @@ class VoiceV4BridgeLedgerTest {
         assertFalse(ledger.matches(newCall, args))
         assertFalse(ledger.acceptAck(newCall, ack, "voiceV4AcceptReceived"))
     }
+
+    @Test fun r6HostRequestsAreUniqueWithinTheCurrentWebViewGeneration() {
+        val ledger = VoiceV4BridgeLedger()
+        val original = offer
+        val caller = original.getString("from")
+        ledger.setRuntimeReady(caller, true)
+        assertTrue(ledger.reserveCreateRequest(301L))
+        assertFalse(ledger.reserveCreateRequest(301L))
+        val call = checkNotNull(ledger.openCaller(caller, original, now))
+        assertTrue(ledger.bindRequest(call, 302L, "voiceV4DecryptInner"))
+        assertFalse(ledger.bindRequest(call, 302L, "voiceV4DecryptInner"))
+        assertFalse(ledger.bindRequest(call, 302L, "voiceV4AcceptReceived"))
+        assertEquals(call.generation, checkNotNull(ledger.ack(call, 302L,
+            JSONObject().put("plaintext", "test"))).getString("generation"))
+        ledger.invalidateRuntime()
+        assertFalse(ledger.bindRequest(call, 303L, "voiceV4DecryptInner"))
+        ledger.setRuntimeReady(caller, true)
+        assertTrue(ledger.reserveCreateRequest(301L))
+    }
 }

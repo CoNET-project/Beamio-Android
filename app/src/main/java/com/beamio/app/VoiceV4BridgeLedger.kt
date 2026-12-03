@@ -14,15 +14,17 @@ internal class VoiceV4BridgeLedger {
     )
 
     private data class Entry(val call: Call, val offer: JSONObject, val gate: VoiceV4GenerationGate,
-                             var accepted: Boolean = false, var ended: Boolean = false)
+                             var accepted: Boolean = false, var ended: Boolean = false,
+                             val requestIds: MutableSet<Long> = HashSet())
     private val entries = HashMap<Call, Entry>()
+    private val createRequestIds = HashSet<Long>()
     private var readyEoa: String? = null
 
     @Synchronized fun runtimeReady(eoa: String): Boolean = readyEoa == eoa
 
     @Synchronized fun setRuntimeReady(eoa: String, ready: Boolean) {
         val next = if (ready && EOA.matches(eoa)) eoa else null
-        if (readyEoa != next) entries.clear()
+        if (readyEoa != next) { entries.clear(); createRequestIds.clear() }
         readyEoa = next
     }
 
@@ -30,7 +32,11 @@ internal class VoiceV4BridgeLedger {
     @Synchronized fun invalidateRuntime() {
         readyEoa = null
         entries.clear()
+        createRequestIds.clear()
     }
+
+    @Synchronized fun reserveCreateRequest(reqId: Long): Boolean =
+        readyEoa != null && reqId in 1L..9007199254740991L && createRequestIds.add(reqId)
 
     @Synchronized fun openCaller(eoa: String, offer: JSONObject, nowMs: Long): Call? {
         if (readyEoa != eoa || offer.optString("from") != eoa ||
@@ -63,8 +69,15 @@ internal class VoiceV4BridgeLedger {
         entries[call]?.takeIf { !it.ended && readyEoa == call.eoa }
             ?.offer?.let { JSONObject(it.toString()) }
 
-    @Synchronized fun bindRequest(call: Call, reqId: Long, command: String): Boolean =
-        entries[call]?.takeIf { !it.ended }?.gate?.bindRequest(reqId, command) == true
+    @Synchronized fun bindRequest(call: Call, reqId: Long, command: String): Boolean {
+        val entry = entries[call]?.takeIf { !it.ended && readyEoa == call.eoa } ?: return false
+        if (reqId !in 1L..9007199254740991L || reqId in entry.requestIds) return false
+        // SDK r4 knows only its three original bridge commands. R6 decrypt is
+        // host-only; the same generation and unique reqId still apply here.
+        if (command != "voiceV4DecryptInner" && !entry.gate.bindRequest(reqId, command)) return false
+        entry.requestIds.add(reqId)
+        return true
+    }
 
     @Synchronized fun ack(call: Call, reqId: Long, result: JSONObject? = null, error: String? = null): JSONObject? =
         entries[call]?.gate?.ack(reqId, result, error)
