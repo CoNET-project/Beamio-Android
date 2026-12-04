@@ -291,12 +291,13 @@ android {
         // Manifest v2 golden-vector runner shared by the JVM unit tests and the instrumented test (API 24–32).
         getByName("test").let { it.java.directories.add("src/sharedTest/java"); it.kotlin.directories.add("src/sharedTest/java") }
         getByName("androidTest").let { it.java.directories.add("src/sharedTest/java"); it.kotlin.directories.add("src/sharedTest/java") }
-        // S25 r6 (QA worktree only): the .acc test APK compiles only the synthetic probe package. PageSyncRealBridgeTest,
-        // Ah6BridgeInstrumentation, the other androidTest classes and sharedTest are left out of this build.
+        // S25 r6 (QA worktree only): the .acc test APK compiles only the S25 G1/G4 step package, which lives outside the default androidTest
+        // source set (src/s25AccTest), so the default and release test builds never compile it. PageSyncRealBridgeTest, Ah6BridgeInstrumentation,
+        // the other androidTest classes and sharedTest are left out of this build.
         if (debugqaApplicationId == "com.beamio.app.t168.acc") {
             getByName("androidTest").let {
-                it.java.setSrcDirs(listOf("src/androidTest/java/com/beamio/app/s25preread"))
-                it.kotlin.setSrcDirs(listOf("src/androidTest/java/com/beamio/app/s25preread"))
+                it.java.setSrcDirs(listOf("src/s25AccTest/java"))
+                it.kotlin.setSrcDirs(listOf("src/s25AccTest/java"))
             }
             // With testBuildType=debugqa the unit-test variant is debugqa; keep the same debug-only unit tests in it
             // (src/testDebug is unchanged), so the guard battery runs the same classes as the debug variant did.

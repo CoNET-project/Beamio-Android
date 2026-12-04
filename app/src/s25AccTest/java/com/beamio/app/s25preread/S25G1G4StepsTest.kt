@@ -10,14 +10,12 @@ import android.webkit.WebView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
 import org.junit.Assume
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
-import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -29,12 +27,15 @@ import java.util.concurrent.atomic.AtomicReference
 /**
  * S25 G1 / G4 step tests: F1 (page-store move-aside), F1R (restore), C1 (in-process PLAIN pointer write), M1 (in-place title write of the G3 record).
  *
- * Opt-in only: every test runs only when instrumentation argument `s25Step` names it (F1, F1R, C1, M1). Otherwise it is skipped, so a class-wide
- * run moves and writes nothing. Each step needs its own confirmation argument from the device seat (see the review scope note).
+ * Two gates on every state-writing step (F1, F1R, C1, M1), both required:
+ *  1. instrumentation argument `s25Step` names the step (otherwise Assume skips it, so a class-wide run writes nothing);
+ *  2. the instrumentation target package is com.beamio.app.t168.acc (otherwise Assume skips it, so a run against any other target writes nothing).
+ * Each step also needs its own confirmation argument from the device seat (see the review scope note).
  *
- * Target: com.beamio.app.t168.acc. Instrumented in the target process (same UID), so the sandbox is the app's own. No run-as, no pm clear,
- * no deleteDatabase, no product hook, no log call. Output: fixed category keys through sendStatus only. No mnemonic, EOA, keyID, title or raw
- * reply is ever emitted; the backups stay in the test process's private cache and are removed at close-out by the seat.
+ * Instrumented in the target process (same UID), so the sandbox is the app's own. No run-as, no pm clear, no deleteDatabase, no product hook,
+ * no log call. Output: fixed category keys through sendStatus only. No mnemonic, EOA, keyID, title or raw reply is ever emitted.
+ * Copies kept on disk: C1 keeps the previous pointer value (an account address and version, not a secret) in the test's private cache, removed
+ * at close-out by the seat. M1 keeps no disk copy of the title; its in-run rollback uses the original title held in memory.
  */
 @RunWith(AndroidJUnit4::class)
 class S25G1G4StepsTest {
@@ -46,11 +47,19 @@ class S25G1G4StepsTest {
     private val c1Phrase = (List(10) { "abandon" } + "about").joinToString(" ")
     private val utcRegex = Regex("^[0-9]{8}T[0-9]{6}Z$")
     private val pointerRegex = Regex("^0x[0-9a-f]{40}\\|plain\\|[0-9]+$")
+    /** The M1 identity prefix: 0x plus at least 12 hex digits. A shorter or non-hex value is refused (no write). */
+    private val keyIdPrefixRegex = Regex("^0x[0-9a-fA-F]{12,}$")
 
     private fun arg(key: String): String? = InstrumentationRegistry.getArguments().getString(key)
 
     private fun selected(step: String) {
         Assume.assumeTrue("step $step not selected", arg("s25Step") == step)
+    }
+
+    /** Second gate for every state-writing step: the instrumentation target must be the .acc package. Any other target skips the step. */
+    private fun targetGate() {
+        val pkg = InstrumentationRegistry.getInstrumentation().targetContext.packageName
+        Assume.assumeTrue("target package is not $targetPackage", pkg == targetPackage)
     }
 
     private fun confirmed(key: String) {
@@ -68,10 +77,6 @@ class S25G1G4StepsTest {
         File(InstrumentationRegistry.getInstrumentation().targetContext.applicationInfo.dataDir)
 
     private fun freeMb(f: File): Long = StatFs(f.path).availableBytes / (1024L * 1024L)
-
-    private fun sha256Prefix(text: String): String =
-        MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }.take(12)
 
     /** Length category only (small under 256, medium under 4096, large otherwise). */
     private fun lenCategory(s: String): String = when {
@@ -95,6 +100,7 @@ class S25G1G4StepsTest {
     fun f1MoveAppWebviewAside() {
         selected("F1")
         confirmed("forceStopConfirmed")
+        targetGate()
         val root = dataRoot()
         val src = File(root, "app_webview")
         val suffix = utcNow()
@@ -126,6 +132,7 @@ class S25G1G4StepsTest {
     fun f1RestoreAppWebview() {
         selected("F1R")
         confirmed("forceStopConfirmed")
+        targetGate()
         val suffix = arg("f1Suffix") ?: abort("f1Suffix missing")
         if (!utcRegex.matches(suffix)) abort("f1Suffix format")
         val root = dataRoot()
@@ -150,6 +157,7 @@ class S25G1G4StepsTest {
     @Test
     fun c1WritePlainPointer() {
         selected("C1")
+        targetGate()
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext
         val dir = File(ctx.noBackupFilesDir, "mnemonic_sets_v1")
         val pointer = File(dir, "current.v1")
@@ -196,19 +204,22 @@ class S25G1G4StepsTest {
     }
 
     // ---------------------------------------------------------------------------------------------------------------------------------
-    // M1: in-place rewrite of the by-sequence title of the G3 synthetic account record, inside the page's IndexedDB (_pouch_conet).
-    // Only the title of the current revision changes. rev, document-store, seq and row count stay the same.
-    // Gates P2 to P4 are read-only and run first. Any failed gate means no write.
-    // Required: p1Confirmed=1 (seat read the G3 cold-start log: idb=valid), targetDocId=<G3 record doc id from the G3 inventory>.
-    // Optional: expectedKeyIdPrefix=0x (checked against the record's profile keyID; only the 1/0 result is output).
+    // M1: in-place rewrite of the by-sequence title of the G3 QA account record (PWA self-created, PLAN r3 §八.12), inside the page's IndexedDB
+    // (_pouch_conet). Only the title of the current revision changes, and inside it only mnemonicPhrase. rev, document-store, seq and row count
+    // stay the same. Gates P2 to P4 are read-only and run first. Any failed gate means no write.
+    // Required: p1Confirmed=1 (seat read the G3 cold-start log: idb=valid), targetDocId=<G3 record doc id from the G3 inventory>,
+    // expectedKeyIdPrefix=<0x plus at least 12 hex digits, from the G3 registration record>. A missing or weak prefix is refused before any write.
     // ---------------------------------------------------------------------------------------------------------------------------------
 
     @Test
     fun m1InPlaceCorruptTitle() {
         selected("M1")
         confirmed("p1Confirmed")
+        targetGate()
         val docId = arg("targetDocId")?.takeIf { it.isNotBlank() && it.length <= 200 } ?: abort("targetDocId missing")
-        val keyPrefix = arg("expectedKeyIdPrefix")?.takeIf { it.isNotBlank() }
+        // Identity gate, checked before the activity starts. Missing or weak: abort, nothing is read or written.
+        val keyPrefix = arg("expectedKeyIdPrefix")?.takeIf { keyIdPrefixRegex.matches(it) }
+            ?: abort("expectedKeyIdPrefix missing or weaker than 0x plus 12 hex digits (no write)")
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext
         val rep = linkedMapOf("CASE" to "M1")
         val intent = Intent(Intent.ACTION_MAIN)
@@ -247,30 +258,29 @@ class S25G1G4StepsTest {
             val decoded = runCatching { String(Base64.decode(title, Base64.DEFAULT), Charsets.UTF_8) }.getOrNull()
             val json = decoded?.let { runCatching { JSONObject(it) }.getOrNull() }
             val profiles = json?.optJSONArray("profiles")
-            val keyId = profiles?.optJSONObject(0)?.optString("keyID", "") ?: ""
-            val keyOk = keyPrefix == null || keyId.startsWith(keyPrefix)
+            // Identity (P1): at least one profile, and every profile keyID carries the required prefix. Only the result is output.
+            val keyIds = (0 until (profiles?.length() ?: 0)).map { profiles?.optJSONObject(it)?.optString("keyID", "") ?: "" }
+            val keyOk = keyIds.isNotEmpty() && keyIds.all { it.startsWith(keyPrefix) }
             rep["R1_TITLE_LEN"] = lenCategory(title)
             rep["R1_B64_JSON"] = flag(json != null)
             rep["R1_MNEMONIC_FIELD"] = flag(json?.opt("mnemonicPhrase") is String)
-            rep["R1_KEYID_PRESENT"] = flag(keyId.isNotEmpty())
-            if (keyPrefix != null) rep["R1_KEYID_PREFIX_OK"] = flag(keyOk)
-            if (json == null || keyId.isEmpty() || !keyOk) {
+            rep["R1_KEYID_PRESENT"] = flag(keyIds.any { it.isNotEmpty() })
+            rep["R1_PROFILE_COUNT_CATEGORY"] = when (keyIds.size) { 0 -> "none"; 1 -> "one"; else -> "many" }
+            rep["R1_KEYID_PREFIX_OK"] = flag(keyOk)
+            if (json == null || !keyOk || json.opt("mnemonicPhrase") !is String) {
                 rep["RESULT"] = "REFUSED_R1"
                 report(rep)
                 abort("M1 structure not as expected, no write")
             }
 
-            // Backup of the original title (test-private cache; contains the synthetic payload only; removed at close-out).
-            val utc = utcNow()
-            val backupDir = File(ctx.cacheDir, "s25g1g4").apply { mkdirs() }
-            File(backupDir, "m1-title.$utc.b64").writeText(title, Charsets.UTF_8)
+            // No disk copy of the title (decision in the fix receipt). The original title stays in memory for the in-run rollback only. The new
+            // record differs from the original in one field (mnemonicPhrase), so the original can be rebuilt from the G3 set and the kept fields.
+            rep["BACKUP"] = "memory_only"
             rep["BACKUP_LEN"] = lenCategory(title)
-            rep["BACKUP_SHA256_PREFIX"] = sha256Prefix(title)
-            rep["BACKUP_FILE_SUFFIX"] = utc
 
-            // New title: the synthetic invalid phrase with the original profiles (keyID kept). Base64 of UTF-8 JSON.
+            // New title: the synthetic invalid phrase replaces mnemonicPhrase. Every other top-level field of the original JSON is kept as it is.
             val winningRev = read.optString("winningRev", "")
-            val newJson = JSONObject().put("mnemonicPhrase", c1Phrase).put("profiles", profiles ?: JSONArray())
+            val newJson = JSONObject(json.toString()).put("mnemonicPhrase", c1Phrase)
             val newTitle = Base64.encodeToString(newJson.toString().toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
             rep["NEW_TITLE_LEN"] = lenCategory(newTitle)
 
