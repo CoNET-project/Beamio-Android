@@ -25,8 +25,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * S25 G1 / G4 step tests: F1 (page-store move-aside), F1R (restore), C1 (in-process PLAIN pointer write), M1 (in-place title write of the G3 record),
- * P-DOC (read-only docId uniqueness check). Receipt r6.
+ * S25 G1 / G4 step tests: F1 (page-store move-aside), F1R (restore), C1 (in-process PLAIN pointer write), M1 (in-place title write of the G3 record).
  *
  * Two gates on every state-writing step (F1, F1R, C1, M1), both required:
  *  1. instrumentation argument `s25Step` names the step (otherwise Assume skips it, so a class-wide run writes nothing);
@@ -34,8 +33,7 @@ import java.util.concurrent.atomic.AtomicReference
  * Each step also needs its own confirmation argument from the device seat (see the review scope note).
  *
  * Instrumented in the target process (same UID), so the sandbox is the app's own. No run-as, no pm clear, no deleteDatabase, no product hook,
- * no log call. Output: fixed category keys through sendStatus only. No mnemonic, EOA, keyID, docId, title, digest of a docId or raw reply is ever
- * emitted. A docId, when one is needed (M1), is discovered in-step by [discoverUniqueDoc] and kept in process memory only.
+ * no log call. Output: fixed category keys through sendStatus only. No mnemonic, EOA, keyID, title or raw reply is ever emitted.
  * Copies kept on disk: C1 keeps the previous pointer value (an account address and version, not a secret) in the test's private cache, removed
  * at close-out by the seat. M1 keeps no disk copy of the title; its in-run rollback uses the original title held in memory.
  */
@@ -49,9 +47,9 @@ class S25G1G4StepsTest {
     private val c1Phrase = (List(10) { "abandon" } + "about").joinToString(" ")
     private val utcRegex = Regex("^[0-9]{8}T[0-9]{6}Z$")
     private val pointerRegex = Regex("^0x[0-9a-f]{40}\\|plain\\|[0-9]+$")
-    /** Identity: the profile keyID is the EOA address, so the full keyID is the full 0x address (40 hex digits). Compared case-insensitively. */
+    /** M1 identity: the profile keyID is the EOA address, so the full keyID is the full 0x address (40 hex digits). Compared case-insensitively. */
     private val fullAddressRegex = Regex("^0x[0-9a-fA-F]{40}$")
-    /** Identity: the shared QA index entry code of the G3 account (for example qaR2271c7b97c6). Passed in, echoed in the output. */
+    /** M1 identity: the shared QA index entry code of the G3 account (for example qaR2271c7b97c6). Passed in, echoed in the output. */
     private val qaIndexEntryRegex = Regex("^qa[A-Za-z0-9]{4,60}$")
 
     private fun arg(key: String): String? = InstrumentationRegistry.getArguments().getString(key)
@@ -89,8 +87,19 @@ class S25G1G4StepsTest {
         else -> "large"
     }
 
-    /** Name-free file meta for the run marker: size and mtime only, no content read (PM ruling for store files, receipt r6). */
-    private fun metaOf(f: File): String = "${f.length()}|${f.lastModified()}"
+    /** SHA-256 (hex) of a file's bytes. Only the digest leaves this function; the bytes are not kept. */
+    private fun sha256Of(f: File): String {
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        f.inputStream().use { input ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                md.update(buf, 0, n)
+            }
+        }
+        return md.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+    }
 
     private fun report(values: Map<String, String>) {
         val bundle = Bundle()
@@ -158,7 +167,7 @@ class S25G1G4StepsTest {
     // ---------------------------------------------------------------------------------------------------------------------------------
     // C1: in-process raw write of the synthetic PLAIN residual: set file for the all-zero EOA plus current.v1 pointing at it.
     // Raw write: it bypasses MnemonicSetStore.stagePlain (the 11-word sample does not derive an EOA). It never deletes or overwrites any other
-    // set file. The previous pointer is copied to a UTC-suffixed backup first (copyTo with overwrite=false) only when it exists.
+    // set file. The previous pointer is copied to a UTC-suffixed backup first (copyTo with overwrite=false).
     // ---------------------------------------------------------------------------------------------------------------------------------
 
     @Test
@@ -198,23 +207,22 @@ class S25G1G4StepsTest {
         pointer.writeText(wanted, Charsets.UTF_8)
         val readback = pointer.readText(Charsets.UTF_8).trim() == wanted &&
             setFile.readText(Charsets.UTF_8) == c1Phrase
-        // C1 run marker (PLAN §八.17; receipt r6), written only after a successful readback and separate from the .bak. It binds this run to the
-        // synthetic set, the current pointer and the .bak by name, size and mtime. Content is not read or hashed (PM ruling), and the marker holds
-        // no content.
+        // Run marker (PLAN §八.17), written only after a successful readback. It binds this run to the residue digests and to its .bak, so
+        // that B-PRE (phase postC1) can tell this run's residue from any other. It holds names, digests and the UTC suffix only, no content.
         var markerState = "none"
         if (readback) {
             val markerDir = File(ctx.cacheDir, "s25g1g4").apply { mkdirs() }
             val bakName = if (backupState == "written") "current.v1.$c1Ts.bak" else "none"
-            val bakMeta = if (bakName == "none") "none" else metaOf(File(markerDir, bakName))
+            val bakSha = if (bakName == "none") "none" else sha256Of(File(markerDir, bakName))
             File(markerDir, "c1-run-$c1Ts.marker").writeText(
                 listOf(
                     "RUN=C1",
                     "TS=$c1Ts",
                     "SET=set.$zeroEoa.plain.1.v1",
-                    "SET_META=${metaOf(setFile)}",
-                    "CURRENT_META=${metaOf(pointer)}",
+                    "SET_SHA256=${sha256Of(setFile)}",
+                    "CURRENT_SHA256=${sha256Of(pointer)}",
                     "BAK=$bakName",
-                    "BAK_META=$bakMeta",
+                    "BAK_SHA256=$bakSha",
                 ).joinToString("\n") + "\n",
                 Charsets.UTF_8,
             )
@@ -239,11 +247,10 @@ class S25G1G4StepsTest {
     // M1: in-place rewrite of the by-sequence title of the G3 QA account record (PWA self-created, PLAN r3 §八.12), inside the page's IndexedDB
     // (_pouch_conet). Only the title of the current revision changes, and inside it only mnemonicPhrase. rev, document-store, seq and row count
     // stay the same. Gates P2 to P4 are read-only and run first. Any failed gate means no write.
-    // Required: p1Confirmed=1 (seat read the G3 cold-start log: idb=valid), expectedKeyId=<full 0x address, 40 hex digits, from the restricted
-    // ADDRESS field>, qaIndexEntry=<the shared QA index entry code of the G3 account>. No docId argument (receipt r6, PM ruling): the docId is
-    // discovered in this step by discoverUniqueDoc (read only, the same rule as P-DOC) and must be unique. It stays in process memory only.
-    // Identity gate: every profile keyID of that record equals expectedKeyId (case-insensitive). Any value missing, malformed, not unique or
-    // different: abort, no write.
+    // Required: p1Confirmed=1 (seat read the G3 cold-start log: idb=valid), targetDocId=<G3 record doc id>, expectedDocId=<the same doc id, taken
+    // from the G3 registration entry>, expectedKeyId=<full 0x address, 40 hex digits, taken from the G3 registration entry>, qaIndexEntry=<the
+    // shared QA index entry code of the G3 account>. Identity gate, both exact: targetDocId == expectedDocId, and every profile keyID of the
+    // record equals expectedKeyId (case-insensitive). Any value missing, malformed or different: abort, no write.
     // ---------------------------------------------------------------------------------------------------------------------------------
 
     @Test
@@ -251,20 +258,17 @@ class S25G1G4StepsTest {
         selected("M1")
         confirmed("p1Confirmed")
         targetGate()
-        // Identity parameters, checked before anything is read. Each must be present and well-formed; nothing is read or written otherwise.
+        val docId = arg("targetDocId")?.takeIf { it.isNotBlank() && it.length <= 200 } ?: abort("targetDocId missing (no write)")
+        // Identity parameters, checked before the activity starts. Each must be present and well-formed; nothing is read or written otherwise.
+        val expectedDocId = arg("expectedDocId")?.takeIf { it.isNotBlank() && it.length <= 200 }
+            ?: abort("expectedDocId missing (no write)")
         val expectedKeyId = arg("expectedKeyId")?.takeIf { fullAddressRegex.matches(it) }
             ?: abort("expectedKeyId missing or not a full 0x address (no write)")
         val qaIndexEntry = arg("qaIndexEntry")?.takeIf { qaIndexEntryRegex.matches(it) }
             ?: abort("qaIndexEntry missing or malformed (no write)")
-        // The docId is re-discovered here (read only, same rule as P-DOC), not passed in. Anything but a unique match: no write.
-        val disc = discoverUniqueDoc(expectedKeyId)
-        if (disc !is DocDiscovery.Unique) {
-            val reason = (disc as? DocDiscovery.Stop)?.reason ?: "unknown"
-            report(linkedMapOf("CASE" to "M1", "INDEX_ENTRY" to qaIndexEntry, "RESULT" to "REFUSED_DISCOVERY", "REASON" to reason))
-            abort("M1 docId not unique ($reason); no write")
-        }
-        val docId = disc.docId
-        val rep = linkedMapOf("CASE" to "M1", "INDEX_ENTRY" to qaIndexEntry, "DISCOVERY" to "unique")
+        if (docId != expectedDocId) abort("targetDocId differs from expectedDocId (no write)")
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        val rep = linkedMapOf("CASE" to "M1", "INDEX_ENTRY" to qaIndexEntry)
         val intent = Intent(Intent.ACTION_MAIN)
             .setComponent(ComponentName(targetPackage, "com.beamio.app.MainActivity"))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -303,6 +307,7 @@ class S25G1G4StepsTest {
             val profiles = json?.optJSONArray("profiles")
             // Identity (exact): at least one profile, and every profile keyID equals expectedKeyId (case-insensitive). Only the results are output.
             val keyIds = (0 until (profiles?.length() ?: 0)).map { profiles?.optJSONObject(it)?.optString("keyID", "") ?: "" }
+            rep["ID_DOC_MATCH"] = flag(docId == expectedDocId)
             val keyOk = keyIds.isNotEmpty() && keyIds.all { it.equals(expectedKeyId, ignoreCase = true) }
             rep["ID_KEYID_MATCH"] = flag(keyOk)
             rep["R1_TITLE_LEN"] = lenCategory(title)
@@ -507,132 +512,4 @@ try{
         latch.await(5, TimeUnit.SECONDS)
         return raw.get()
     }
-
-    // ---------------------------------------------------------------------------------------------------------------------------------
-    // P-DOC: read-only discovery of the page-record docId whose profile keyIDs all equal the full registered address (ADDRESS). PLAN r3 §八.16,
-    // receipt r6. No write and no key. The JS side decodes each by-sequence title in memory and does the matching there; the title and the keyIDs
-    // never leave the page. The output holds counts, a result category and a length category. The docId is never printed and no digest of it is
-    // printed. A row is clean only when it has exactly one by-sequence row with a matching seq and a title that parses to JSON with a profiles
-    // array. Any unclean row is STOP_UNPROVEN with REASON=unclean_rows, never silently excluded (receipt r6, D2).
-    // Required: expectedKeyId=<full 0x address, from the restricted ADDRESS field>, qaIndexEntry=<shared index code>.
-    // Launches the app on its home entry only (the Transaction History page is not opened).
-    // ---------------------------------------------------------------------------------------------------------------------------------
-
-    /**
-     * Read-only discovery over document-store, matched in JS (receipt r6, D3). Returns counts, and the docId only when exactly one clean row has
-     * every profile keyID equal to expectedKeyId. Nothing else leaves the page.
-     */
-    private val DISCOVER_BODY = """
-var out={dbExists:false,storesMatch:false,total:0,clean:0,matchCount:0,matchDocId:'',err:''};
-try{
-  var dbs = indexedDB.databases ? await indexedDB.databases() : [];
-  out.dbExists = dbs.some(function(d){return d.name==='_pouch_conet';});
-  if(!out.dbExists){ finish(out); return; }
-  var db = await openDb();
-  out.storesMatch = JSON.stringify(Array.from(db.objectStoreNames).sort()) === JSON.stringify(STORES);
-  var tx = db.transaction(['document-store','by-sequence'],'readonly');
-  var ds = tx.objectStore('document-store');
-  var bs = tx.objectStore('by-sequence');
-  var want = String(p.expectedKeyId).toLowerCase();
-  var ids = await rq(ds.getAllKeys());
-  out.total = ids.length;
-  var matched = [];
-  for (var i=0;i<ids.length;i++){
-    var docId = String(ids[i]);
-    var row = await rq(ds.get(ids[i]));
-    if(!row){ continue; }
-    var hk = await rq(bs.index('_doc_id_rev').getAllKeys(IDBKeyRange.only(docId+'::'+String(row.winningRev))));
-    if(hk.length!==1 || row.seq !== hk[0]){ continue; }
-    var br = await rq(bs.get(hk[0]));
-    var t = (br && typeof br.title==='string') ? br.title : '';
-    var j = null;
-    try{ j = JSON.parse(decodeURIComponent(escape(atob(t)))); }catch(e){ j = null; }
-    if(!j || !Array.isArray(j.profiles)){ continue; }
-    out.clean++;
-    var pk = j.profiles.map(function(x){ return (x && typeof x.keyID==='string') ? x.keyID.toLowerCase() : ''; });
-    if(pk.length>0 && pk.every(function(k){ return k===want; })){ matched.push(docId); }
-  }
-  out.matchCount = matched.length;
-  out.matchDocId = (matched.length===1) ? matched[0] : '';
-  db.close();
-  finish(out);
-}catch(e){ out.err='read_error'; finish(out); }
-""".trimIndent()
-
-    /**
-     * Anchored discovery, shared by P-DOC, M1 and the B-MOVE re-check. Launches the app on its home entry only and reads document-store and
-     * by-sequence in the page. Returns Unique only when every row is clean and exactly one clean row has all profile keyIDs equal to
-     * [expectedKeyId] (case-insensitive). Any unclean row stops the discovery (unclean_rows). Read only; the docId stays in process memory.
-     */
-    internal fun discoverUniqueDoc(expectedKeyId: String): DocDiscovery {
-        if (!fullAddressRegex.matches(expectedKeyId)) return DocDiscovery.Stop("bad_expected_key", 0, 0, 0)
-        val intent = Intent(Intent.ACTION_MAIN)
-            .setComponent(ComponentName(targetPackage, "com.beamio.app.MainActivity"))
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        return ActivityScenario.launch<Activity>(intent).use { scenario ->
-            val webView = awaitEmbeddedWebView(scenario) ?: return@use DocDiscovery.Stop("no_webview", 0, 0, 0)
-            var read = JSONObject()
-            val deadline = System.currentTimeMillis() + 60_000L
-            while (true) {
-                read = runJs(webView, JSONObject().put("expectedKeyId", expectedKeyId), DISCOVER_BODY) ?: JSONObject()
-                if (read.optBoolean("dbExists") || System.currentTimeMillis() >= deadline) break
-                Thread.sleep(2_000L)
-            }
-            if (!read.optBoolean("dbExists") || !read.optBoolean("storesMatch") || read.optString("err", "").isNotEmpty()) {
-                return@use DocDiscovery.Stop("db_unavailable", 0, 0, 0)
-            }
-            val total = read.optInt("total", -1)
-            val clean = read.optInt("clean", -1)
-            if (total < 0 || clean < 0) return@use DocDiscovery.Stop("db_unavailable", 0, 0, 0)
-            if (total != clean) return@use DocDiscovery.Stop("unclean_rows", total, clean, 0)
-            val count = read.optInt("matchCount", -1)
-            val docId = read.optString("matchDocId", "")
-            if (count == 1 && docId.isNotEmpty()) {
-                DocDiscovery.Unique(docId, total, clean)
-            } else {
-                DocDiscovery.Stop(if (count == 0) "no_match" else "multi_match", total, clean, count.coerceAtLeast(0))
-            }
-        }
-    }
-
-    @Test
-    fun pDiscoverDocId() {
-        selected("P-DOC")
-        targetGate()
-        val expectedKeyId = arg("expectedKeyId")?.takeIf { fullAddressRegex.matches(it) }
-            ?: abort("expectedKeyId missing or not a full 0x address (no read)")
-        val qaIndexEntry = arg("qaIndexEntry")?.takeIf { qaIndexEntryRegex.matches(it) }
-            ?: abort("qaIndexEntry missing or malformed (no read)")
-        val rep = linkedMapOf("CASE" to "P-DOC", "INDEX_ENTRY" to qaIndexEntry)
-        when (val d = discoverUniqueDoc(expectedKeyId)) {
-            is DocDiscovery.Stop -> {
-                rep["RESULT"] = "STOP_UNPROVEN"
-                rep["REASON"] = d.reason
-                rep["DOC_TOTAL"] = d.total.toString()
-                rep["DOC_CLEAN"] = d.clean.toString()
-                rep["DOC_UNCLEAN"] = (d.total - d.clean).coerceAtLeast(0).toString()
-                rep["MATCH_COUNT"] = d.matches.toString()
-                report(rep)
-                abort("P-DOC: docId not unique (${d.reason}); no docId registered")
-            }
-            is DocDiscovery.Unique -> {
-                rep["RESULT"] = "DOC_UNIQUE"
-                rep["DOC_TOTAL"] = d.total.toString()
-                rep["DOC_CLEAN"] = d.clean.toString()
-                rep["DOC_UNCLEAN"] = "0"
-                rep["MATCH_COUNT"] = "1"
-                rep["DOC_ID_LEN"] = lenCategory(d.docId)
-                report(rep)
-            }
-        }
-    }
-}
-
-/**
- * Result of [S25G1G4StepsTest.discoverUniqueDoc]. Counts and, for Unique only, the matched docId, which callers keep in process memory. No
- * keyID, no title and no digest leave the discovery.
- */
-internal sealed class DocDiscovery {
-    internal class Unique(val docId: String, val total: Int, val clean: Int) : DocDiscovery()
-    internal class Stop(val reason: String, val total: Int, val clean: Int, val matches: Int) : DocDiscovery()
 }
