@@ -256,6 +256,9 @@ class S25BEntryTest {
         val names = (proof as WalletProof.Proven).names
         val byName = before.associateBy { it.name }
         if (names.any { it !in walletControlNames || byName[it] == null }) abort("proof names outside wallet control files (no move)")
+        // Moved names keep their own names, and none may contain .isolated. (the SDK writes audit rows for such names at start).
+        // pgp.v1.* files never move.
+        if (names.any { it.contains(".isolated.") || it.startsWith("pgp.v1.") }) abort("moved name is .isolated. or a pgp file (no move)")
         if (!bDir.mkdirs()) abort("B target directory could not be created (no move)")
         var moved = 0
         for (name in names) {
@@ -315,11 +318,21 @@ class S25BEntryTest {
         if (bEntries.any { it.name !in preByName }) abort("B directory holds a name not in the pre manifest (no restore)")
         if (g4Dir.exists()) abort("G4 target directory exists (no restore)")
 
-        // 1. G4 wallet control files move aside. Nothing is deleted or merged.
-        val g4Current = inventory(nativeDir).filter { it.name in walletControlNames }
+        // 1. Everything in native_wallet_v1 that the pre manifest does not name was written by G4: wallet control files, .isolated. copies
+        //    of residue (the storage seat r2: G4 copies the REC residue to .isolated. files), audit rows. All of it moves aside whole, and its
+        //    names, sizes and digests go into the record before any move. Nothing is deleted or merged.
+        val g4Current = inventory(nativeDir).filter { it.name !in preByName.keys }
         var g4Moved = 0
+        val g4Record = File(File(ctx.cacheDir, "s25b").apply { mkdirs() }, "restore-$bSuffix-$g4Suffix.manifest")
         if (g4Current.isNotEmpty()) {
             if (!g4Dir.mkdirs()) abort("G4 directory could not be created (no restore)")
+            g4Record.writeText(
+                g4Current.joinToString("\n") { e ->
+                    val kind = if (e.name.contains(".isolated.")) "ISOLATED_COPY" else classifyNative(e.name)
+                    "G4|${e.name}|${e.size}|${e.sha256}|$kind"
+                } + "\n",
+                Charsets.UTF_8,
+            )
             for (e in g4Current) {
                 if (!File(nativeDir, e.name).renameTo(File(g4Dir, e.name))) abort("G4 move failed after $g4Moved entries; directories kept")
                 g4Moved++
@@ -340,12 +353,17 @@ class S25BEntryTest {
         val postPage = flag(aliasPresent(pageAlias))
         val stateSame = postState == preState
         val aliasSame = postWrap == preWrap && postPage == prePage
-        val ok = namesSizesDigests && pgpSame && stateSame && aliasSame
+        // The name set after restore equals the pre set: nothing from G4 is left in native_wallet_v1, and nothing from the pre set is missing.
+        val nameSetSame = restored.keys == preByName.keys
+        val ok = namesSizesDigests && pgpSame && stateSame && aliasSame && nameSetSame
         report(
             linkedMapOf(
                 "CASE" to "B-RESTORE",
                 "RESULT" to if (ok) "RESTORED_VERIFIED" else "RESTORE_MISMATCH",
                 "G4_MOVED" to g4Moved.toString(),
+                "G4_ISOLATED_COPIES" to g4Current.count { it.name.contains(".isolated.") }.toString(),
+                "G4_RECORD" to (if (g4Record.isFile) "cache/s25b/${g4Record.name}" else "none"),
+                "NAMESET_SAME" to flag(nameSetSame),
                 "B_RESTORED" to bEntries.size.toString(),
                 "NAMES_SIZES_DIGESTS" to flag(namesSizesDigests),
                 "PGP_UNCHANGED" to flag(pgpSame),

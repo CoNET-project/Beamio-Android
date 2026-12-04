@@ -1,23 +1,6 @@
-# Chat SDK pin. The build resolves network.conet:chat:<chat_sdk_version> and fails unless that AAR's
-# SHA-256 equals chat_sdk_aar_sha256. The local maven directory stays a build parameter (-PchatSdkLocalRepo), never here.
-# chat_sdk_qa=false: formal public AAR. Pinned 2026-11-17: 0.2.6, publish commit 3a8e601.
-# Maven: network.conet:chat:0.2.6, source repo https://github.com/CoNET-project/chat-sdk-android, publish commit 3a8e601.
-# Replaces the 0.2.23 proposal; 0.2.23 is not used (its init and provisionIdentity refuse key material).
-# Pinned 2026-11-23: formal network.conet:chat:0.2.29, main fc1a276 on chat-sdk-android (replaces 0.2.28 f4b10cb).
-# Pinned 2026-11-24: formal network.conet:chat:0.2.30, main 6b48bb0 on chat-sdk-android (replaces 0.2.29 fc1a276).
-# Source and code commit are recorded as the published main commit; the AAR hash below is the binding pin.
-# Only the AAR is pinned by the build; pom, module and sources jar were checked online at lock time.
-# Pinned 2026-11-25: formal network.conet:chat:0.2.32, main and tag v0.2.32 at aa56cd0 on chat-sdk-android (replaces 0.2.30 6b48bb0);
-# enables accountCreateRegister in formal builds (spec r3si/r3sj item 63).
-# Pinned 2026-12-01: formal network.conet:chat:0.2.33. Tag v0.2.33 peels to the maven publish commit adeb371 on main, so
-# chat_sdk_source_commit is adeb371 (the tag and published main). chat_sdk_code_commit is 006f6b6d: the code the AAR is built from.
-# adeb371 changes only README and the maven artifacts relative to 006f6b6d (replaces 0.2.32 aa56cd0).
-# The AAR SHA-256 was checked against the raw maven file and its .sha256 sidecar.
-# Local HA IPv4/IPv6-address routing metadata with validated HTTPS SI origins. Supply the task Maven directory.
-# QA-only AAR built from clean SDK code 93ffbfe8c500ffb8174f8e80d098fd7766b7d2fa.
-# Rollback: restore the r9 lock from 42e01ef980d9551063b256d5bf1b5ec4a74ec205.
-chat_sdk_version=0.2.35-v4-ha-origin
-chat_sdk_aar_sha256=ae69b53c1ce8f8c1632612a8a5a64658ac366014a453e46ddd76dd576f98fbc3
+# Internal Android S25 QA only; fixed R4 baseline plus R6 wallet-owner generation patch.
+chat_sdk_version=0.2.35-wallet-first-read-r3-pgp-neutral-r6-owner-generation-20261203
+chat_sdk_aar_sha256=fe2b82079ceada33fce6619e321dff072589cab531418bf32860d9b6b1eaaf10
 chat_sdk_source_commit=93ffbfe8c500ffb8174f8e80d098fd7766b7d2fa
 chat_sdk_code_commit=93ffbfe8c500ffb8174f8e80d098fd7766b7d2fa
 chat_sdk_qa=true

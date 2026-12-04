@@ -474,4 +474,116 @@ try{
         latch.await(5, TimeUnit.SECONDS)
         return raw.get()
     }
+
+    // ---------------------------------------------------------------------------------------------------------------------------------
+    // P-DOC: read-only discovery of the page-record docId whose profile keyID equals the full registered address (ADDRESS). Plan PLAN r3 §八.16.
+    // No write and no key: the JS side decodes each by-sequence title in memory and returns only docId, profile keyIDs (public addresses) and
+    // parse flags; the title never leaves the page. The output holds counts and, when exactly one record matches, its length and a SHA-256
+    // prefix. The plaintext docId is printed only with revealDocId=1 (default off).
+    // Any other outcome (no database, no match, several matches, unparsed or unindexed rows) is STOP_UNPROVEN: no docId is registered.
+    // Required: expectedKeyId=<full 0x address, from the restricted ADDRESS field>, qaIndexEntry=<shared index code>.
+    // Launches the app on its home entry only (the Transaction History page is not opened).
+    // ---------------------------------------------------------------------------------------------------------------------------------
+
+    /** Read-only discovery over document-store. Each winning by-sequence title is decoded in JS; only docId, keyIDs and flags return. */
+    private val DISCOVER_BODY = """
+var out={dbExists:false,storesMatch:false,docs:[],err:''};
+try{
+  var dbs = indexedDB.databases ? await indexedDB.databases() : [];
+  out.dbExists = dbs.some(function(d){return d.name==='_pouch_conet';});
+  if(!out.dbExists){ finish(out); return; }
+  var db = await openDb();
+  out.storesMatch = JSON.stringify(Array.from(db.objectStoreNames).sort()) === JSON.stringify(STORES);
+  var tx = db.transaction(['document-store','by-sequence'],'readonly');
+  var ds = tx.objectStore('document-store');
+  var bs = tx.objectStore('by-sequence');
+  var ids = await rq(ds.getAllKeys());
+  for (var i=0;i<ids.length;i++){
+    var docId = String(ids[i]);
+    var row = await rq(ds.get(ids[i]));
+    var rec = {docId:docId, indexHits:0, seqMatch:false, parsed:false, keyIds:[]};
+    if(row){
+      var hk = await rq(bs.index('_doc_id_rev').getAllKeys(IDBKeyRange.only(docId+'::'+String(row.winningRev))));
+      rec.indexHits = hk.length;
+      if(hk.length===1){
+        var br = await rq(bs.get(hk[0]));
+        rec.seqMatch = (row.seq === hk[0]);
+        var t = (br && typeof br.title==='string') ? br.title : '';
+        try{
+          var j = JSON.parse(decodeURIComponent(escape(atob(t))));
+          rec.parsed = true;
+          var pr = Array.isArray(j.profiles) ? j.profiles : [];
+          rec.keyIds = pr.map(function(x){ return (x && typeof x.keyID==='string') ? x.keyID : ''; });
+        }catch(e){ rec.parsed = false; }
+      }
+    }
+    out.docs.push(rec);
+  }
+  db.close();
+  finish(out);
+}catch(e){ out.err='read_error'; finish(out); }
+""".trimIndent()
+
+    @Test
+    fun pDiscoverDocId() {
+        selected("P-DOC")
+        targetGate()
+        val expectedKeyId = arg("expectedKeyId")?.takeIf { fullAddressRegex.matches(it) }
+            ?: abort("expectedKeyId missing or not a full 0x address (no read)")
+        val qaIndexEntry = arg("qaIndexEntry")?.takeIf { qaIndexEntryRegex.matches(it) }
+            ?: abort("qaIndexEntry missing or malformed (no read)")
+        val reveal = arg("revealDocId") == "1"
+        val rep = linkedMapOf("CASE" to "P-DOC", "INDEX_ENTRY" to qaIndexEntry, "REVEAL_DOC_ID" to reveal.toString())
+        val intent = Intent(Intent.ACTION_MAIN)
+            .setComponent(ComponentName(targetPackage, "com.beamio.app.MainActivity"))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        ActivityScenario.launch<Activity>(intent).use { scenario ->
+            val webView = awaitEmbeddedWebView(scenario)
+            if (webView == null) {
+                rep["RESULT"] = "STOP_UNPROVEN"
+                rep["REASON"] = "no_webview"
+                report(rep)
+                abort("P-DOC no embedded WebView")
+            }
+            var read = JSONObject()
+            val deadline = System.currentTimeMillis() + 60_000L
+            while (true) {
+                read = runJs(webView, JSONObject(), DISCOVER_BODY) ?: JSONObject()
+                if (read.optBoolean("dbExists") || System.currentTimeMillis() >= deadline) break
+                Thread.sleep(2_000L)
+            }
+            if (!read.optBoolean("dbExists") || !read.optBoolean("storesMatch") || read.optString("err", "").isNotEmpty()) {
+                rep["RESULT"] = "STOP_UNPROVEN"
+                rep["REASON"] = "db_unavailable"
+                report(rep)
+                abort("P-DOC page database not readable; no docId")
+            }
+            val docs = read.optJSONArray("docs")
+            val list = (0 until (docs?.length() ?: 0)).map { docs!!.getJSONObject(it) }
+            val clean = list.filter { it.optInt("indexHits") == 1 && it.optBoolean("seqMatch") && it.optBoolean("parsed") }
+            val matches = clean.filter { d ->
+                val arr = d.optJSONArray("keyIds")
+                val ids = (0 until (arr?.length() ?: 0)).map { arr!!.optString(it, "") }
+                ids.isNotEmpty() && ids.all { it.equals(expectedKeyId, ignoreCase = true) }
+            }
+            rep["DOC_TOTAL"] = list.size.toString()
+            rep["DOC_PARSED"] = list.count { it.optBoolean("parsed") }.toString()
+            rep["DOC_CLEAN_INDEX"] = clean.size.toString()
+            rep["MATCH_COUNT"] = matches.size.toString()
+            if (matches.size == 1) {
+                val docId = matches[0].optString("docId", "")
+                rep["RESULT"] = "DOC_UNIQUE"
+                rep["DOC_ID_LEN"] = docId.length.toString()
+                rep["DOC_ID_SHA256_16"] = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(docId.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }.take(16)
+                // The plaintext docId is printed only when the operator passes revealDocId=1 (default off; PM decision pending, see receipt r4).
+                if (reveal) rep["DOC_ID"] = docId
+            } else {
+                rep["RESULT"] = "STOP_UNPROVEN"
+                rep["REASON"] = if (matches.isEmpty()) "no_match" else "multi_match"
+            }
+            report(rep)
+            if (matches.size != 1) abort("P-DOC: docId not unique; no docId registered")
+        }
+    }
 }
