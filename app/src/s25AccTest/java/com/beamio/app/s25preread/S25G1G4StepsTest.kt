@@ -87,6 +87,20 @@ class S25G1G4StepsTest {
         else -> "large"
     }
 
+    /** SHA-256 (hex) of a file's bytes. Only the digest leaves this function; the bytes are not kept. */
+    private fun sha256Of(f: File): String {
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        f.inputStream().use { input ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                md.update(buf, 0, n)
+            }
+        }
+        return md.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+    }
+
     private fun report(values: Map<String, String>) {
         val bundle = Bundle()
         values.forEach { (key, value) -> bundle.putString(key, value) }
@@ -170,10 +184,11 @@ class S25G1G4StepsTest {
             pointerRegex.matches(pointer.readText(Charsets.UTF_8).trim()) -> "plain"
             else -> "other"
         }
+        val c1Ts = utcNow()
         var backupState = "none"
         if (pointer.isFile) {
             val backupDir = File(ctx.cacheDir, "s25g1g4").apply { mkdirs() }
-            pointer.copyTo(File(backupDir, "current.v1.${utcNow()}.bak"), overwrite = false)
+            pointer.copyTo(File(backupDir, "current.v1.$c1Ts.bak"), overwrite = false)
             backupState = "written"
         }
         dir.mkdirs()
@@ -192,6 +207,27 @@ class S25G1G4StepsTest {
         pointer.writeText(wanted, Charsets.UTF_8)
         val readback = pointer.readText(Charsets.UTF_8).trim() == wanted &&
             setFile.readText(Charsets.UTF_8) == c1Phrase
+        // Run marker (PLAN §八.17), written only after a successful readback. It binds this run to the residue digests and to its .bak, so
+        // that B-PRE (phase postC1) can tell this run's residue from any other. It holds names, digests and the UTC suffix only, no content.
+        var markerState = "none"
+        if (readback) {
+            val markerDir = File(ctx.cacheDir, "s25g1g4").apply { mkdirs() }
+            val bakName = if (backupState == "written") "current.v1.$c1Ts.bak" else "none"
+            val bakSha = if (bakName == "none") "none" else sha256Of(File(markerDir, bakName))
+            File(markerDir, "c1-run-$c1Ts.marker").writeText(
+                listOf(
+                    "RUN=C1",
+                    "TS=$c1Ts",
+                    "SET=set.$zeroEoa.plain.1.v1",
+                    "SET_SHA256=${sha256Of(setFile)}",
+                    "CURRENT_SHA256=${sha256Of(pointer)}",
+                    "BAK=$bakName",
+                    "BAK_SHA256=$bakSha",
+                ).joinToString("\n") + "\n",
+                Charsets.UTF_8,
+            )
+            markerState = "written"
+        }
         report(
             linkedMapOf(
                 "CASE" to "C1",
@@ -200,6 +236,8 @@ class S25G1G4StepsTest {
                 "BACKUP" to backupState,
                 "READBACK" to flag(readback),
                 "WRITE_MODE" to "RAW_NO_PRODUCT_GUARD",
+                "C1_SUFFIX" to c1Ts,
+                "C1_MARKER" to markerState,
             ),
         )
         if (!readback) abort("C1 readback mismatch")
@@ -524,6 +562,45 @@ try{
 }catch(e){ out.err='read_error'; finish(out); }
 """.trimIndent()
 
+    /**
+     * Anchored discovery, shared by P-DOC and by the B-MOVE re-check (receipt r5). Launches the app on its home entry only, reads
+     * document-store and by-sequence in the page, and returns Unique only when exactly one record has index hit 1, seq match, a parsed title,
+     * and profile keyIDs that all equal [expectedKeyId] (case-insensitive). The keyID and the docId come from the same record. Read only.
+     */
+    internal fun discoverUniqueDoc(expectedKeyId: String): DocDiscovery {
+        val intent = Intent(Intent.ACTION_MAIN)
+            .setComponent(ComponentName(targetPackage, "com.beamio.app.MainActivity"))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return ActivityScenario.launch<Activity>(intent).use { scenario ->
+            val webView = awaitEmbeddedWebView(scenario) ?: return@use DocDiscovery.Stop("no_webview", 0, 0, 0, 0)
+            var read = JSONObject()
+            val deadline = System.currentTimeMillis() + 60_000L
+            while (true) {
+                read = runJs(webView, JSONObject(), DISCOVER_BODY) ?: JSONObject()
+                if (read.optBoolean("dbExists") || System.currentTimeMillis() >= deadline) break
+                Thread.sleep(2_000L)
+            }
+            if (!read.optBoolean("dbExists") || !read.optBoolean("storesMatch") || read.optString("err", "").isNotEmpty()) {
+                return@use DocDiscovery.Stop("db_unavailable", 0, 0, 0, 0)
+            }
+            val docs = read.optJSONArray("docs")
+            val list = (0 until (docs?.length() ?: 0)).map { docs!!.getJSONObject(it) }
+            val clean = list.filter { it.optInt("indexHits") == 1 && it.optBoolean("seqMatch") && it.optBoolean("parsed") }
+            val matches = clean.filter { d ->
+                val arr = d.optJSONArray("keyIds")
+                val ids = (0 until (arr?.length() ?: 0)).map { arr!!.optString(it, "") }
+                ids.isNotEmpty() && ids.all { it.equals(expectedKeyId, ignoreCase = true) }
+            }
+            val total = list.size
+            val parsed = list.count { it.optBoolean("parsed") }
+            if (matches.size == 1) {
+                DocDiscovery.Unique(matches[0].optString("docId", ""), total, parsed, clean.size)
+            } else {
+                DocDiscovery.Stop(if (matches.isEmpty()) "no_match" else "multi_match", total, parsed, clean.size, matches.size)
+            }
+        }
+    }
+
     @Test
     fun pDiscoverDocId() {
         selected("P-DOC")
@@ -534,56 +611,39 @@ try{
             ?: abort("qaIndexEntry missing or malformed (no read)")
         val reveal = arg("revealDocId") == "1"
         val rep = linkedMapOf("CASE" to "P-DOC", "INDEX_ENTRY" to qaIndexEntry, "REVEAL_DOC_ID" to reveal.toString())
-        val intent = Intent(Intent.ACTION_MAIN)
-            .setComponent(ComponentName(targetPackage, "com.beamio.app.MainActivity"))
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        ActivityScenario.launch<Activity>(intent).use { scenario ->
-            val webView = awaitEmbeddedWebView(scenario)
-            if (webView == null) {
+        when (val d = discoverUniqueDoc(expectedKeyId)) {
+            is DocDiscovery.Stop -> {
                 rep["RESULT"] = "STOP_UNPROVEN"
-                rep["REASON"] = "no_webview"
+                rep["REASON"] = d.reason
+                rep["DOC_TOTAL"] = d.total.toString()
+                rep["DOC_PARSED"] = d.parsed.toString()
+                rep["DOC_CLEAN_INDEX"] = d.clean.toString()
+                rep["MATCH_COUNT"] = d.matches.toString()
                 report(rep)
-                abort("P-DOC no embedded WebView")
+                abort("P-DOC: docId not unique (${d.reason}); no docId registered")
             }
-            var read = JSONObject()
-            val deadline = System.currentTimeMillis() + 60_000L
-            while (true) {
-                read = runJs(webView, JSONObject(), DISCOVER_BODY) ?: JSONObject()
-                if (read.optBoolean("dbExists") || System.currentTimeMillis() >= deadline) break
-                Thread.sleep(2_000L)
-            }
-            if (!read.optBoolean("dbExists") || !read.optBoolean("storesMatch") || read.optString("err", "").isNotEmpty()) {
-                rep["RESULT"] = "STOP_UNPROVEN"
-                rep["REASON"] = "db_unavailable"
-                report(rep)
-                abort("P-DOC page database not readable; no docId")
-            }
-            val docs = read.optJSONArray("docs")
-            val list = (0 until (docs?.length() ?: 0)).map { docs!!.getJSONObject(it) }
-            val clean = list.filter { it.optInt("indexHits") == 1 && it.optBoolean("seqMatch") && it.optBoolean("parsed") }
-            val matches = clean.filter { d ->
-                val arr = d.optJSONArray("keyIds")
-                val ids = (0 until (arr?.length() ?: 0)).map { arr!!.optString(it, "") }
-                ids.isNotEmpty() && ids.all { it.equals(expectedKeyId, ignoreCase = true) }
-            }
-            rep["DOC_TOTAL"] = list.size.toString()
-            rep["DOC_PARSED"] = list.count { it.optBoolean("parsed") }.toString()
-            rep["DOC_CLEAN_INDEX"] = clean.size.toString()
-            rep["MATCH_COUNT"] = matches.size.toString()
-            if (matches.size == 1) {
-                val docId = matches[0].optString("docId", "")
+            is DocDiscovery.Unique -> {
                 rep["RESULT"] = "DOC_UNIQUE"
-                rep["DOC_ID_LEN"] = docId.length.toString()
-                rep["DOC_ID_SHA256_16"] = java.security.MessageDigest.getInstance("SHA-256")
-                    .digest(docId.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }.take(16)
-                // The plaintext docId is printed only when the operator passes revealDocId=1 (default off; PM decision pending, see receipt r4).
-                if (reveal) rep["DOC_ID"] = docId
-            } else {
-                rep["RESULT"] = "STOP_UNPROVEN"
-                rep["REASON"] = if (matches.isEmpty()) "no_match" else "multi_match"
+                rep["DOC_TOTAL"] = d.total.toString()
+                rep["DOC_PARSED"] = d.parsed.toString()
+                rep["DOC_CLEAN_INDEX"] = d.clean.toString()
+                rep["MATCH_COUNT"] = "1"
+                rep["DOC_ID_LEN"] = d.docId.length.toString()
+                rep["DOC_ID_SHA256_16"] = docDigest16(d.docId)
+                // The plaintext docId is printed only with revealDocId=1 (default off; PM decision, receipt r5 §6).
+                if (reveal) rep["DOC_ID"] = d.docId
+                report(rep)
             }
-            report(rep)
-            if (matches.size != 1) abort("P-DOC: docId not unique; no docId registered")
         }
     }
 }
+
+/** Result of [S25G1G4StepsTest.discoverUniqueDoc]: counts and the matched docId only. No keyID and no title leave the page. */
+internal sealed class DocDiscovery {
+    internal class Unique(val docId: String, val total: Int, val parsed: Int, val clean: Int) : DocDiscovery()
+    internal class Stop(val reason: String, val total: Int, val parsed: Int, val clean: Int, val matches: Int) : DocDiscovery()
+}
+
+/** SHA-256 of the docId, first 16 hex digits. This digest is what the B-MOVE argument carries, never the docId itself. */
+internal fun docDigest16(docId: String): String =
+    java.security.MessageDigest.getInstance("SHA-256").digest(docId.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }.take(16)

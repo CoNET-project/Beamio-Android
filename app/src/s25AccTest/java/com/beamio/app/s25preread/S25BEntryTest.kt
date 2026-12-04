@@ -3,8 +3,7 @@ package com.beamio.app.s25preread
 import android.os.Bundle
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import network.conet.chat.nativekey.NativeWallet
-import network.conet.chat.nativekey.NativeWalletVault
+import org.json.JSONObject
 import org.junit.Assume
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -17,46 +16,71 @@ import java.util.Locale
 import java.util.TimeZone
 
 /**
- * S25 B steps (plan PLAN r3 §八.14): wallet-entry scoped quarantine for the stage-A-then-G4 check.
+ * S25 B steps (PLAN r3 §八.14 to §八.17, receipt r5). Wallet-entry scoped quarantine for the stage-A-then-G4 check.
  *
- *  - B-PRE (read only, no move): inventory of native_wallet_v1 and mnemonic_sets_v1 (names, sizes, sha256 of bytes, mtime), vault state
- *    category, wrap alias presence. Writes a manifest (names, sizes, digests, no content) to the test's private cacheDir. Decision:
- *      NO_ENTRY          no wallet control file and no store entry; records the starting point only, creates nothing.
- *      STOP_UNPROVEN     anything that cannot be classified, any residue (isolated, sealed, discard, retained, audit), or any wallet entry.
- *  - B-MOVE: moves the wallet control files of this round's account (only when walletProof() proves them, see below) into a new sibling
- *    directory native_wallet_v1.B-<UTC>. PGP files stay in place. Refuses when the target directory exists.
- *  - B-RESTORE: moves the wallet control files written since (G4) into native_wallet_v1.G4-<UTC>, moves the B entries back, and compares
- *    names, sizes and sha256 with the pre manifest, the PGP digests, the vault state category and the alias presence. Nothing is deleted.
+ *  - B-PRE (read only; no move; no vault state read, so nothing is decrypted). Inventory of native_wallet_v1 and mnemonic_sets_v1 (name, size,
+ *    sha256, mtime), wrap and page alias presence, and a manifest in the test's private cache. Phase `baseline` runs before the C1 write, phase
+ *    `postC1` after it (with the C1 run suffix). Decision: NO_ENTRY | CLASSIFIED | STOP_UNPROVEN. Only CLASSIFIED in phase postC1 feeds B-MOVE.
+ *  - B-MOVE: moves the wallet control files whose self-declared account equals expectedKeyId (method A: the clear top-level `eoa` of the
+ *    envelope, nothing decrypted) into native_wallet_v1.B-<UTC>. Before the move it re-checks the digests, and it re-checks the docId by an
+ *    anchored read (keyID and docId from one record), then re-checks the digests again. PGP files and store files never move.
+ *  - B-RESTORE (fresh process): moves everything that G4 wrote aside into native_wallet_v1.G4-<UTC> (recorded first, isolated copies included),
+ *    moves the B entries back, and checks the name set, sizes, digests, PGP files, mnemonic_sets_v1 and the alias presence against the postC1
+ *    manifest. Nothing is deleted. The cold-start state is read by the device seat from the product's own logs, not here.
  *
- * Gates on every step, all required: instrumentation argument s25Step names the step, and the target package is com.beamio.app.t168.acc.
- * B-MOVE and B-RESTORE also need forceStopConfirmed=1 (the device seat ran am force-stop on .acc first).
+ * Gates on every step: instrumentation argument s25Step names the step and the target package is com.beamio.app.t168.acc. Confirmations
+ * (forceStopConfirmed, bPreConfirmed, productEoaMatched, freshProcess) come from the device seat as "1".
  * Output: fixed category keys through sendStatus only. No mnemonic, EOA, keyID, docId, title, content or key material is emitted.
  * No Log call. No run-as, no pm clear, no product hook.
- *
- * walletProof(): the wallet control files are the vault's own account record. Their account can only be read through the vault's
- * Ready state, which opens the phrase record (a decryption inside the SDK). No non-decrypting vault API exists at 93ffbfe8, and the
- * plaintext eoa field of wallet.v1.mnem is read only by a private SDK function. So the proof returns Unprovable and B-MOVE stops.
- * This is the open decision recorded in the receipt; the move and restore code is written but not reachable until a proof source is approved.
  */
 @RunWith(AndroidJUnit4::class)
 class S25BEntryTest {
 
     private val targetPackage = "com.beamio.app.t168.acc"
+    private val zeroEoa = "0x" + "0".repeat(40)
     private val utcRegex = Regex("^[0-9]{8}T[0-9]{6}Z$")
     private val fullAddressRegex = Regex("^0x[0-9a-fA-F]{40}$")
     private val qaIndexEntryRegex = Regex("^qa[A-Za-z0-9]{4,60}$")
+    private val digest16Regex = Regex("^[0-9a-f]{16}$")
+    private val pointerRegex = Regex("^(0x[0-9a-f]{40})\\|(plain|v3)\\|([0-9]+)$")
+    private val plainSetRegex = Regex("^set\\.(0x[0-9a-f]{40})\\.plain\\.[0-9]+\\.v1$")
+    private val v3SetRegex = Regex("^set\\..+\\.v3\\..+\\.v1$")
     private val walletControlNames = setOf("wallet.v1.rec", "wallet.v1.ok", "wallet.v1.mnem", "wallet.v1.intent", "wallet.v1.commit")
     private val wrapAlias = "beamio.wallet.wrap.v1"
     private val pageAlias = "beamio.page.record.v1"
     private val nativeDirName = "native_wallet_v1"
     private val storeDirName = "mnemonic_sets_v1"
 
+    /**
+     * Policy for account store entries (plain set files of expectedKeyId). Independent review r2 §2.1: keeping them breaks the B isolation
+     * premise, because the store is an account source. Fail closed until PM rules. false = STOP_UNPROVEN.
+     */
+    private val keepAccountStoreEntries = false
+
     private data class Entry(val name: String, val size: Long, val sha256: String, val mtime: Long)
 
-    private sealed class WalletProof {
-        class Proven(val names: List<String>) : WalletProof()
-        class Unprovable(val reason: String) : WalletProof()
-    }
+    private data class PreManifest(
+        val phase: String,
+        val decision: String,
+        val nativeDigest: String,
+        val storeDigest: String,
+        val wrapAlias: String,
+        val pageAlias: String,
+        val nativeEntries: List<Entry>,
+        val storeEntries: List<Entry>,
+    )
+
+    private data class StoreVerdict(
+        val stop: List<String>,
+        val accountSets: Int,
+        val c1Sets: Int,
+        val pointer: String,
+        val c1Verified: Boolean,
+    )
+
+    private data class Identity(val full: String, val bare: String)
+
+    private class Proof(val ok: Boolean, val reason: String, val flags: Map<String, String>)
 
     private fun arg(key: String): String? = InstrumentationRegistry.getArguments().getString(key)
 
@@ -109,6 +133,7 @@ class S25BEntryTest {
         }
     }
 
+    /** Digest over name, size and sha256 of each entry, sorted by name. The same function is used for the manifest and for every check. */
     private fun digestOf(entries: List<Entry>): String {
         val md = MessageDigest.getInstance("SHA-256")
         entries.sortedBy { it.name }.forEach { md.update("${it.name}|${it.size}|${it.sha256}\n".toByteArray(Charsets.UTF_8)) }
@@ -129,13 +154,12 @@ class S25BEntryTest {
 
     private fun isStopClass(category: String): Boolean = category.startsWith("RESIDUE_") || category == "UNCLASSIFIED"
 
-    /** Vault state as a category only: NoKey, Ready or Locked. Ready is reached through the SDK's own read (see the header). */
-    private fun vaultStateCategory(ctx: android.content.Context): String =
-        when (NativeWallet.vault(ctx).state()) {
-            is NativeWalletVault.State.NoKey -> "NoKey"
-            is NativeWalletVault.State.Ready -> "Ready"
-            is NativeWalletVault.State.Locked -> "Locked"
-        }
+    /** Category of an entry that G4 wrote, from its name only. */
+    private fun g4Kind(name: String): String = when {
+        name.contains(".isolated.") -> "ISOLATED_COPY"
+        name in walletControlNames -> "WALLET_CONTROL"
+        else -> classifyNative(name)
+    }
 
     private fun aliasPresent(alias: String): Boolean {
         val ks = KeyStore.getInstance("AndroidKeyStore")
@@ -143,23 +167,160 @@ class S25BEntryTest {
         return ks.containsAlias(alias)
     }
 
+    private fun identityArgs(): Identity {
+        val full = arg("expectedKeyId")?.takeIf { fullAddressRegex.matches(it) }
+            ?: abort("expectedKeyId missing or not a full 0x address (no step)")
+        arg("qaIndexEntry")?.takeIf { qaIndexEntryRegex.matches(it) } ?: abort("qaIndexEntry missing or malformed (no step)")
+        return Identity(full = full.lowercase(), bare = full.lowercase().removePrefix("0x"))
+    }
+
+    private fun loadManifest(cacheDir: File, suffix: String): PreManifest? {
+        val file = File(File(cacheDir, "s25b"), "pre-$suffix.manifest")
+        if (!file.isFile) return null
+        val lines = file.readLines(Charsets.UTF_8)
+        fun value(key: String): String? = lines.firstOrNull { it.startsWith("$key=") }?.substringAfter("=")
+        fun entries(prefix: String): List<Entry> = lines.filter { it.startsWith("$prefix|") }.map { line ->
+            val p = line.split("|")
+            Entry(p[1], p[2].toLong(), p[3], p[4].toLong())
+        }
+        val phase = value("PHASE") ?: return null
+        val decision = value("DECISION") ?: return null
+        val nativeDigest = value("NATIVE_DIGEST") ?: return null
+        val storeDigest = value("STORE_DIGEST") ?: return null
+        val wrap = value("WRAP_ALIAS") ?: return null
+        val page = value("PAGE_ALIAS") ?: return null
+        return PreManifest(phase, decision, nativeDigest, storeDigest, wrap, page, entries("NATIVE"), entries("STORE"))
+    }
+
     /**
-     * The attribution proof for the wallet control files of this round's account. Its only possible source at 93ffbfe8 is a read that
-     * opens the phrase record, which is not allowed here. Returns Unprovable until a non-decrypting source is approved by the PM.
-     * The full identity (expectedKeyId, expectedDocId, qaIndexEntry) is needed for that source and is checked by the callers.
+     * True only for postC1 with this run's C1 marker: the marker names the zero-EOA set and the current pointer by digest, and the .bak of the
+     * previous pointer exists with its digest. Names, digests and suffix are compared; no content is read into the output.
      */
-    private fun walletProof(): WalletProof =
-        WalletProof.Unprovable("no_approved_non_decrypt_account_source")
+    private fun c1Verified(phase: String, c1Suffix: String?, cacheDir: File, storeDir: File): Boolean {
+        if (phase != "postC1" || c1Suffix == null || !utcRegex.matches(c1Suffix)) return false
+        val dir = File(cacheDir, "s25g1g4")
+        val marker = File(dir, "c1-run-$c1Suffix.marker")
+        if (!marker.isFile) return false
+        val kv = marker.readLines(Charsets.UTF_8).mapNotNull { line ->
+            val i = line.indexOf('=')
+            if (i > 0) line.substring(0, i) to line.substring(i + 1) else null
+        }.toMap()
+        if (kv["RUN"] != "C1" || kv["TS"] != c1Suffix || kv["SET"] != "set.$zeroEoa.plain.1.v1") return false
+        val setFile = File(storeDir, "set.$zeroEoa.plain.1.v1")
+        val pointer = File(storeDir, "current.v1")
+        val bak = kv["BAK"] ?: return false
+        if (bak == "none" || !setFile.isFile || !pointer.isFile) return false
+        val bakFile = File(dir, bak)
+        return bakFile.isFile &&
+            sha256(setFile) == kv["SET_SHA256"] &&
+            sha256(pointer) == kv["CURRENT_SHA256"] &&
+            sha256(bakFile) == kv["BAK_SHA256"]
+    }
+
+    /**
+     * Store classification (receipt r5 §2, PM rule with the review r2 objection kept visible). Names and the current pointer are read; set
+     * contents are not. Account sets are STOP while keepAccountStoreEntries is false. The all-zero EOA set is accepted only in postC1 with the
+     * run marker. v3 sets and anything else stop.
+     */
+    private fun classifyStore(
+        store: List<Entry>,
+        storeDir: File,
+        expectedLower: String,
+        phase: String,
+        c1Suffix: String?,
+        cacheDir: File,
+    ): StoreVerdict {
+        val stops = mutableListOf<String>()
+        val c1Ok = c1Verified(phase, c1Suffix, cacheDir, storeDir)
+        var accountSets = 0
+        var c1Sets = 0
+        var pointer = "absent"
+        for (e in store) {
+            val name = e.name
+            val plain = plainSetRegex.matchEntire(name)
+            when {
+                name == "current.v1" -> {
+                    val text = File(storeDir, name).readText(Charsets.UTF_8).trim()
+                    val m = pointerRegex.matchEntire(text)
+                    pointer = when {
+                        m == null -> "invalid"
+                        m.groupValues[2] != "plain" -> "v3"
+                        m.groupValues[1] == expectedLower -> "account"
+                        m.groupValues[1] == zeroEoa && m.groupValues[3] == "1" && c1Ok -> "c1"
+                        else -> "other"
+                    }
+                    if (pointer != "account" && pointer != "c1") stops += "pointer_$pointer"
+                }
+                plain != null -> {
+                    val eoa = plain.groupValues[1]
+                    if (eoa == expectedLower) {
+                        accountSets++
+                        if (!keepAccountStoreEntries) stops += "account_set_policy"
+                    } else if (eoa == zeroEoa && name == "set.$zeroEoa.plain.1.v1") {
+                        if (phase != "postC1") {
+                            stops += "c1_residue_at_baseline"
+                        } else if (!c1Ok) {
+                            stops += "c1_residue_without_marker"
+                        } else {
+                            c1Sets++
+                        }
+                    } else {
+                        stops += "plain_set_other"
+                    }
+                }
+                v3SetRegex.matches(name) -> stops += "v3_set"
+                else -> stops += "store_unclassified"
+            }
+        }
+        if (store.isNotEmpty() && store.none { it.name == "current.v1" }) stops += "pointer_absent_with_sets"
+        return StoreVerdict(stops.distinct(), accountSets, c1Sets, pointer, c1Ok)
+    }
+
+    /**
+     * Method A (receipt r5 §1): each wallet control file that is JSON names its account in the clear top-level `eoa`. The MNEM envelope and the
+     * REC record carry that field in clear (SDK 93ffbfe8: NativeWalletVault phraseReadable and recordOwnedBy read only the field). Nothing is
+     * decrypted here. The proof is the file's self-declaration, not a derivation from key material.
+     */
+    private fun selfDeclaredProof(nativeDir: File, expectedLower: String): Proof {
+        val flags = linkedMapOf<String, String>()
+        val present = (nativeDir.listFiles()?.map { it.name } ?: emptyList()).filter { it in walletControlNames }.toSet()
+        fun declaredEoa(name: String): String? {
+            val text = File(nativeDir, name).readText(Charsets.UTF_8)
+            return runCatching { JSONObject(text).optString("eoa", "").lowercase() }.getOrNull()?.ifEmpty { null }
+        }
+        if ("wallet.v1.mnem" !in present) return Proof(false, "mnem_absent", flags)
+        val mnemEoa = declaredEoa("wallet.v1.mnem")
+        flags["SELF_MNEM_EOA"] = flag(mnemEoa == expectedLower)
+        if (mnemEoa == null) return Proof(false, "mnem_eoa_undeclared", flags)
+        if (mnemEoa != expectedLower) return Proof(false, "mnem_eoa_other", flags)
+        for (name in listOf("wallet.v1.rec", "wallet.v1.intent", "wallet.v1.commit")) {
+            if (name !in present) continue
+            val short = name.removePrefix("wallet.v1.")
+            val declared = declaredEoa(name)
+            flags["SELF_${short.uppercase()}_EOA"] = flag(declared == expectedLower)
+            if (declared != expectedLower) return Proof(false, "${short}_eoa_not_account", flags)
+        }
+        val markPresent = "wallet.v1.ok" in present
+        flags["MARK_PRESENT"] = flag(markPresent)
+        if (markPresent && "wallet.v1.rec" !in present) return Proof(false, "marker_without_rec", flags)
+        return Proof(true, "self_declared_match", flags)
+    }
 
     // ---------------------------------------------------------------------------------------------------------------------------------
-    // B-PRE: read only. Inventory, state category, alias presence, manifest to cacheDir, decision (NO_ENTRY or STOP_UNPROVEN).
-    // Required: expectedKeyId (full 0x address), expectedDocId, qaIndexEntry (same format rules as M1).
+    // B-PRE: read only. Phase baseline (before C1) or postC1 (after C1, with its run suffix). Manifest to cacheDir, decision, no move.
+    // Required: expectedKeyId (full 0x address), qaIndexEntry, phase, and c1Suffix when phase=postC1.
     // ---------------------------------------------------------------------------------------------------------------------------------
 
     @Test
     fun bPreInventory() {
         selected("B-PRE")
         targetGate()
+        val phase = arg("phase")?.takeIf { it == "baseline" || it == "postC1" } ?: abort("phase must be baseline or postC1 (no inventory)")
+        val c1Suffix = if (phase == "postC1") {
+            arg("c1Suffix")?.takeIf { utcRegex.matches(it) } ?: abort("c1Suffix missing for postC1 (no inventory)")
+        } else {
+            null
+        }
         val identity = identityArgs()
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext
         val ts = utcNow()
@@ -167,58 +328,74 @@ class S25BEntryTest {
         val storeDir = File(ctx.noBackupFilesDir, storeDirName)
         val nativeEntries = inventory(nativeDir)
         val storeEntries = inventory(storeDir)
-        val state = vaultStateCategory(ctx)
         val wrapPresent = aliasPresent(wrapAlias)
         val pagePresent = aliasPresent(pageAlias)
-
         val categories = nativeEntries.groupingBy { classifyNative(it.name) }.eachCount()
         val pgpForAccount = nativeEntries.count { it.name.startsWith("pgp.v1.") && it.name.contains(identity.bare) }
-        val pgpOther = categories["PGP_RECORD"]?.minus(pgpForAccount) ?: 0
-        val walletPresent = nativeEntries.any { it.name in walletControlNames }
-        val storePresent = storeEntries.isNotEmpty()
-        val stopResidue = nativeEntries.any { isStopClass(classifyNative(it.name)) }
+        val pgpOther = (categories["PGP_RECORD"] ?: 0) - pgpForAccount
+        val walletCount = nativeEntries.count { it.name in walletControlNames }
+        val residue = nativeEntries.count { isStopClass(classifyNative(it.name)) }
+        val verdict = classifyStore(storeEntries, storeDir, identity.full, phase, c1Suffix, ctx.cacheDir)
+
+        val stops = mutableListOf<String>()
+        if (residue > 0) stops += "native_residue"
+        // G4 reuses the wrap alias only while it is present (receipt r5 §4). Without it, a restored MNEM could not be opened.
+        if (walletCount > 0 && !wrapPresent) stops += "wrap_alias_absent_with_wallet"
+        stops += verdict.stop
+        val decision = when {
+            stops.isNotEmpty() -> "STOP_UNPROVEN"
+            walletCount == 0 && storeEntries.isEmpty() -> "NO_ENTRY"
+            else -> "CLASSIFIED"
+        }
 
         val manifestDir = File(ctx.cacheDir, "s25b").apply { mkdirs() }
         val manifest = File(manifestDir, "pre-$ts.manifest")
-        val lines = mutableListOf("STATE=$state", "WRAP_ALIAS=${flag(wrapPresent)}", "PAGE_ALIAS=${flag(pagePresent)}")
+        val lines = mutableListOf(
+            "PHASE=$phase",
+            "DECISION=$decision",
+            "TS=$ts",
+            "WRAP_ALIAS=${flag(wrapPresent)}",
+            "PAGE_ALIAS=${flag(pagePresent)}",
+            "NATIVE_DIGEST=${digestOf(nativeEntries)}",
+            "STORE_DIGEST=${digestOf(storeEntries)}",
+        )
         nativeEntries.forEach { lines += "NATIVE|${it.name}|${it.size}|${it.sha256}|${it.mtime}" }
         storeEntries.forEach { lines += "STORE|${it.name}|${it.size}|${it.sha256}|${it.mtime}" }
         manifest.writeText(lines.joinToString("\n") + "\n", Charsets.UTF_8)
 
-        val decision = when {
-            stopResidue -> "STOP_UNPROVEN"
-            walletPresent || storePresent -> "STOP_UNPROVEN"
-            else -> "NO_ENTRY"
-        }
-        val reason = when {
-            stopResidue -> "unclassified_or_residue_present"
-            walletPresent || storePresent -> "wallet_entry_present_proof_unavailable"
-            else -> "none"
-        }
         report(
             linkedMapOf(
                 "CASE" to "B-PRE",
+                "PHASE" to phase,
                 "RESULT" to decision,
-                "REASON" to reason,
+                "REASON" to (if (stops.isEmpty()) "none" else stops.distinct().joinToString(",")),
                 "TS" to ts,
-                "VAULT_STATE" to state,
                 "WRAP_ALIAS" to flag(wrapPresent),
                 "PAGE_ALIAS" to flag(pagePresent),
                 "NATIVE_COUNT" to nativeEntries.size.toString(),
                 "NATIVE_DIGEST" to digestOf(nativeEntries),
-                "NATIVE_WALLET_CONTROL" to nativeEntries.count { it.name in walletControlNames }.toString(),
+                "NATIVE_WALLET_CONTROL" to walletCount.toString(),
                 "NATIVE_PGP_FOR_ACCOUNT" to pgpForAccount.toString(),
                 "NATIVE_PGP_OTHER" to pgpOther.toString(),
-                "NATIVE_RESIDUE" to nativeEntries.count { isStopClass(classifyNative(it.name)) }.toString(),
+                "NATIVE_RESIDUE" to residue.toString(),
                 "STORE_COUNT" to storeEntries.size.toString(),
+                "STORE_DIGEST" to digestOf(storeEntries),
+                "STORE_POINTER" to verdict.pointer,
+                "STORE_ACCOUNT_SETS" to verdict.accountSets.toString(),
+                "STORE_C1_SETS" to verdict.c1Sets.toString(),
+                "C1_MARKER_VERIFIED" to flag(verdict.c1Verified),
                 "MANIFEST" to "cache/s25b/${manifest.name}",
             ),
         )
+        if (decision == "STOP_UNPROVEN") abort("B-PRE stopped: ${stops.distinct().joinToString(",")}")
     }
 
     // ---------------------------------------------------------------------------------------------------------------------------------
-    // B-MOVE: refuses unless the proof holds. Moves only wallet control files into native_wallet_v1.B-<UTC>. PGP never moves.
-    // Required: forceStopConfirmed=1, bPreConfirmed=1, bSuffix=<UTC of the B-PRE manifest>, expectedKeyId, expectedDocId, qaIndexEntry.
+    // B-MOVE: only the postC1 CLASSIFIED manifest, the self-declared account, and the anchored docId may let it move. Only wallet control files
+    // move, into native_wallet_v1.B-<UTC>. PGP and store files never move. Refuses if the target directory exists.
+    // Required: forceStopConfirmed=1, bPreConfirmed=1, productEoaMatched=1 (device seat, booleans only, see RUNBOOK 9),
+    //           bSuffix=<TS of the postC1 manifest>, expectedKeyId, expectedDocIdDigest16 (first 16 hex of SHA-256 of the docId, from P-DOC),
+    //           qaIndexEntry.
     // ---------------------------------------------------------------------------------------------------------------------------------
 
     @Test
@@ -227,67 +404,90 @@ class S25BEntryTest {
         targetGate()
         confirmed("forceStopConfirmed")
         confirmed("bPreConfirmed")
+        confirmed("productEoaMatched")
         val identity = identityArgs()
+        val docDigest = arg("expectedDocIdDigest16")?.takeIf { digest16Regex.matches(it) }
+            ?: abort("expectedDocIdDigest16 missing or malformed (no move)")
         val bSuffix = arg("bSuffix")?.takeIf { utcRegex.matches(it) } ?: abort("bSuffix missing or malformed (no move)")
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext
         val nativeDir = File(ctx.filesDir, nativeDirName)
+        val storeDir = File(ctx.noBackupFilesDir, storeDirName)
         val bDir = File(ctx.filesDir, "$nativeDirName.B-$bSuffix")
         if (bDir.exists()) abort("B target directory exists (no move)")
-        val pre = File(File(ctx.cacheDir, "s25b"), "pre-$bSuffix.manifest")
-        if (!pre.isFile) abort("pre manifest missing (no move)")
-        val before = inventory(nativeDir)
-        if (before.none { it.name in walletControlNames }) {
+        val pre = loadManifest(ctx.cacheDir, bSuffix) ?: abort("manifest for bSuffix missing (no move)")
+        if (pre.phase != "postC1" || pre.decision != "CLASSIFIED") abort("manifest is not postC1 CLASSIFIED (no move)")
+
+        fun stop(reason: String): Nothing {
+            report(linkedMapOf("CASE" to "B-MOVE", "RESULT" to "STOP_UNPROVEN", "REASON" to reason, "BSUFFIX" to bSuffix))
+            abort("B-MOVE stopped: $reason")
+        }
+
+        // 1. Digests must equal the postC1 baseline before anything else.
+        if (digestOf(inventory(nativeDir)) != pre.nativeDigest || digestOf(inventory(storeDir)) != pre.storeDigest) {
+            stop("digest_changed_before_check")
+        }
+        if (inventory(nativeDir).none { it.name in walletControlNames }) {
             report(linkedMapOf("CASE" to "B-MOVE", "RESULT" to "NOTHING_TO_MOVE", "BSUFFIX" to bSuffix))
             return
         }
-        val proof = walletProof()
-        if (proof is WalletProof.Unprovable) {
-            report(
-                linkedMapOf(
-                    "CASE" to "B-MOVE",
-                    "RESULT" to "STOP_UNPROVEN",
-                    "REASON" to proof.reason,
-                    "NATIVE_WALLET_CONTROL" to before.count { it.name in walletControlNames }.toString(),
-                    "KEY_ID_LEN" to identity.full.length.toString(),
-                ),
-            )
+        // 2. Anchored docId re-check, immediately before the move. The read launches the app; the digests are checked again after it.
+        val disc = S25G1G4StepsTest().discoverUniqueDoc(identity.full)
+        if (disc !is DocDiscovery.Unique) stop("doc_" + ((disc as? DocDiscovery.Stop)?.reason ?: "unknown"))
+        if (docDigest16(disc.docId) != docDigest) stop("doc_digest_mismatch")
+        if (digestOf(inventory(nativeDir)) != pre.nativeDigest || digestOf(inventory(storeDir)) != pre.storeDigest) {
+            stop("changed_by_launch")
+        }
+        // 3. Method A: the self-declared account of every wallet control file must be expectedKeyId.
+        val proof = selfDeclaredProof(nativeDir, identity.full)
+        if (!proof.ok) {
+            report(linkedMapOf("CASE" to "B-MOVE", "RESULT" to "STOP_UNPROVEN", "REASON" to proof.reason, "BSUFFIX" to bSuffix) + proof.flags)
             abort("B-MOVE stopped: ${proof.reason}")
         }
-        val names = (proof as WalletProof.Proven).names
-        val byName = before.associateBy { it.name }
-        if (names.any { it !in walletControlNames || byName[it] == null }) abort("proof names outside wallet control files (no move)")
-        // Moved names keep their own names, and none may contain .isolated. (the SDK writes audit rows for such names at start).
-        // pgp.v1.* files never move.
-        if (names.any { it.contains(".isolated.") || it.startsWith("pgp.v1.") }) abort("moved name is .isolated. or a pgp file (no move)")
+        // 4. Move only the wallet control files, into a new directory. Nothing is deleted.
+        val now = inventory(nativeDir)
+        val names = now.map { it.name }.filter { it in walletControlNames }
+        if (names.any { it.contains(".isolated.") || it.startsWith("pgp.v1.") }) stop("moved_name_not_allowed")
         if (!bDir.mkdirs()) abort("B target directory could not be created (no move)")
         var moved = 0
         for (name in names) {
             if (!File(nativeDir, name).renameTo(File(bDir, name))) abort("move failed after $moved entries; directories kept")
             moved++
         }
-        val after = inventory(nativeDir)
-        val afterByName = after.associateBy { it.name }
-        val pgpSame = before.filter { it.name.startsWith("pgp.v1.") }.all { p -> afterByName[p.name]?.sha256 == p.sha256 }
-        val movedGone = names.none { afterByName.containsKey(it) }
-        val movedSame = names.all { n -> inventory(bDir).any { it.name == n && it.sha256 == byName[n]!!.sha256 && it.size == byName[n]!!.size } }
+        // 5. Verify: the moved files are gone from native_wallet_v1 and present in bDir with the same size and digest, PGP and store are unchanged,
+        //    and the rest of native_wallet_v1 equals the baseline without the moved names.
+        val nativePost = inventory(nativeDir)
+        val storePost = inventory(storeDir)
+        val bNow = inventory(bDir)
+        val byNamePre = now.associateBy { it.name }
+        val pgpSame = pre.nativeEntries.filter { it.name.startsWith("pgp.v1.") }.all { p ->
+            nativePost.any { it.name == p.name && it.size == p.size && it.sha256 == p.sha256 }
+        }
+        val movedGone = names.none { n -> nativePost.any { it.name == n } }
+        val movedSame = names.all { n -> bNow.any { it.name == n && it.size == byNamePre[n]!!.size && it.sha256 == byNamePre[n]!!.sha256 } }
+        val restSame = digestOf(nativePost) == digestOf(now.filter { it.name !in names })
+        val storeSame = digestOf(storePost) == pre.storeDigest
+        val ok = pgpSame && movedGone && movedSame && restSame && storeSame
         report(
             linkedMapOf(
                 "CASE" to "B-MOVE",
-                "RESULT" to if (pgpSame && movedGone && movedSame) "MOVED_VERIFIED" else "MOVED_MISMATCH",
+                "RESULT" to if (ok) "MOVED_VERIFIED" else "MOVED_MISMATCH",
                 "MOVED" to moved.toString(),
                 "PGP_UNCHANGED" to flag(pgpSame),
                 "MOVED_GONE" to flag(movedGone),
                 "MOVED_SAME" to flag(movedSame),
+                "NATIVE_REST_SAME" to flag(restSame),
+                "STORE_UNCHANGED" to flag(storeSame),
+                "DOC_DIGEST_MATCH" to "1",
                 "BSUFFIX" to bSuffix,
-            ),
+            ) + proof.flags,
         )
-        if (!(pgpSame && movedGone && movedSame)) abort("B-MOVE verification mismatch; directories kept")
+        if (!ok) abort("B-MOVE verification mismatch; directories kept")
     }
 
     // ---------------------------------------------------------------------------------------------------------------------------------
-    // B-RESTORE: run in a fresh process after force-stop. Moves G4 wallet files aside, moves the B entries back, compares everything with the
-    // pre manifest. Nothing is deleted; any mismatch stops and keeps every directory.
-    // Required: forceStopConfirmed=1, bSuffix=<UTC of the B-PRE manifest>, g4Suffix=<UTC chosen by the seat for the G4 directory>.
+    // B-RESTORE: run in a fresh process after force-stop, after G4. Moves what G4 wrote aside (recorded first), moves the B entries back, and
+    // compares with the postC1 manifest. A missing B directory is NOT a success (NO_B_DIR stops the step). Nothing is deleted.
+    // Required: forceStopConfirmed=1, freshProcess=1, bSuffix=<TS of the postC1 manifest>, g4Suffix=<UTC chosen by the seat for the G4 directory>.
     // ---------------------------------------------------------------------------------------------------------------------------------
 
     @Test
@@ -295,98 +495,93 @@ class S25BEntryTest {
         selected("B-RESTORE")
         targetGate()
         confirmed("forceStopConfirmed")
+        confirmed("freshProcess")
         val bSuffix = arg("bSuffix")?.takeIf { utcRegex.matches(it) } ?: abort("bSuffix missing or malformed (no restore)")
         val g4Suffix = arg("g4Suffix")?.takeIf { utcRegex.matches(it) } ?: abort("g4Suffix missing or malformed (no restore)")
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext
         val nativeDir = File(ctx.filesDir, nativeDirName)
+        val storeDir = File(ctx.noBackupFilesDir, storeDirName)
         val bDir = File(ctx.filesDir, "$nativeDirName.B-$bSuffix")
         val g4Dir = File(ctx.filesDir, "$nativeDirName.G4-$g4Suffix")
         if (!bDir.isDirectory) {
             report(linkedMapOf("CASE" to "B-RESTORE", "RESULT" to "NO_B_DIR", "BSUFFIX" to bSuffix))
-            return
+            abort("B-RESTORE: NO_B_DIR is not a success")
         }
-        val pre = File(File(ctx.cacheDir, "s25b"), "pre-$bSuffix.manifest")
-        if (!pre.isFile) abort("pre manifest missing (no restore)")
-        val preLines = pre.readLines(Charsets.UTF_8)
-        val preState = preLines.first { it.startsWith("STATE=") }.removePrefix("STATE=")
-        val preWrap = preLines.first { it.startsWith("WRAP_ALIAS=") }.removePrefix("WRAP_ALIAS=")
-        val prePage = preLines.first { it.startsWith("PAGE_ALIAS=") }.removePrefix("PAGE_ALIAS=")
-        val preNative = preLines.filter { it.startsWith("NATIVE|") }.map { it.split("|") }
-            .map { Entry(it[1], it[2].toLong(), it[3], it[4].toLong()) }
-        val preByName = preNative.associateBy { it.name }
-        val bEntries = inventory(bDir)
-        if (bEntries.any { it.name !in preByName }) abort("B directory holds a name not in the pre manifest (no restore)")
+        val pre = loadManifest(ctx.cacheDir, bSuffix) ?: abort("manifest for bSuffix missing (no restore)")
+        if (pre.phase != "postC1" || pre.decision != "CLASSIFIED") abort("manifest is not postC1 CLASSIFIED (no restore)")
         if (g4Dir.exists()) abort("G4 target directory exists (no restore)")
 
-        // 1. Everything in native_wallet_v1 that the pre manifest does not name was written by G4: wallet control files, .isolated. copies
-        //    of residue (the storage seat r2: G4 copies the REC residue to .isolated. files), audit rows. All of it moves aside whole, and its
-        //    names, sizes and digests go into the record before any move. Nothing is deleted or merged.
-        val g4Current = inventory(nativeDir).filter { it.name !in preByName.keys }
+        fun mismatch(reason: String): Nothing {
+            report(linkedMapOf("CASE" to "B-RESTORE", "RESULT" to "RESTORE_MISMATCH", "REASON" to reason, "BSUFFIX" to bSuffix, "G4SUFFIX" to g4Suffix))
+            abort("B-RESTORE mismatch: $reason; keep every directory and report the suffixes")
+        }
+
+        val preNames = pre.nativeEntries.map { it.name }.toSet()
+        val prePgp = pre.nativeEntries.filter { it.name.startsWith("pgp.v1.") }
+        val bEntries = inventory(bDir)
+        if (bEntries.any { it.name !in walletControlNames || it.name !in preNames }) mismatch("b_entry_outside_manifest")
+
+        // 1. Everything in native_wallet_v1 that is not a PGP record of the postC1 set was written by G4 after B-MOVE. That includes the
+        //    .isolated. copies and the audit rows. It moves aside whole, and its names, sizes and digests are recorded first. A new PGP name stops.
+        val g4 = inventory(nativeDir).filter { e -> prePgp.none { it.name == e.name } }
+        if (g4.any { it.name.startsWith("pgp.v1.") }) mismatch("pgp_name_outside_manifest")
         var g4Moved = 0
-        val g4Record = File(File(ctx.cacheDir, "s25b").apply { mkdirs() }, "restore-$bSuffix-$g4Suffix.manifest")
-        if (g4Current.isNotEmpty()) {
+        val record = File(File(ctx.cacheDir, "s25b").apply { mkdirs() }, "restore-$bSuffix-$g4Suffix.manifest")
+        if (g4.isNotEmpty()) {
             if (!g4Dir.mkdirs()) abort("G4 directory could not be created (no restore)")
-            g4Record.writeText(
-                g4Current.joinToString("\n") { e ->
-                    val kind = if (e.name.contains(".isolated.")) "ISOLATED_COPY" else classifyNative(e.name)
-                    "G4|${e.name}|${e.size}|${e.sha256}|$kind"
-                } + "\n",
+            record.writeText(
+                g4.joinToString("\n") { "G4|${it.name}|${it.size}|${it.sha256}|${g4Kind(it.name)}" } + "\n",
                 Charsets.UTF_8,
             )
-            for (e in g4Current) {
+            for (e in g4) {
                 if (!File(nativeDir, e.name).renameTo(File(g4Dir, e.name))) abort("G4 move failed after $g4Moved entries; directories kept")
                 g4Moved++
             }
         }
-        // 2. B entries move back. A name that already exists in native_wallet_v1 stops the step.
+        // 2. B entries move back. A name still present stops the step.
         for (e in bEntries) {
             if (File(nativeDir, e.name).exists()) abort("name conflict on restore; directories kept")
             if (!File(bDir, e.name).renameTo(File(nativeDir, e.name))) abort("restore move failed; directories kept")
         }
-        // 3. Verify against the pre manifest.
-        val restored = inventory(nativeDir).associateBy { it.name }
-        val namesSizesDigests = preNative.filter { it.name in walletControlNames || it.name in bEntries.map { b -> b.name } }
-            .all { p -> restored[p.name]?.let { it.size == p.size && it.sha256 == p.sha256 } == true }
-        val pgpSame = preNative.filter { it.name.startsWith("pgp.v1.") }.all { p -> restored[p.name]?.sha256 == p.sha256 }
-        val postState = vaultStateCategory(ctx)
-        val postWrap = flag(aliasPresent(wrapAlias))
-        val postPage = flag(aliasPresent(pageAlias))
-        val stateSame = postState == preState
-        val aliasSame = postWrap == preWrap && postPage == prePage
-        // The name set after restore equals the pre set: nothing from G4 is left in native_wallet_v1, and nothing from the pre set is missing.
-        val nameSetSame = restored.keys == preByName.keys
-        val ok = namesSizesDigests && pgpSame && stateSame && aliasSame && nameSetSame
+        // 3. Verify against the postC1 manifest.
+        val restored = inventory(nativeDir)
+        val restoredNames = restored.map { it.name }.toSet()
+        val extra = restoredNames - preNames
+        val missing = preNames - restoredNames
+        val nameSetSame = extra.isEmpty() && missing.isEmpty()
+        val namesSizesDigests = pre.nativeEntries.all { p ->
+            restored.any { it.name == p.name && it.size == p.size && it.sha256 == p.sha256 }
+        }
+        val pgpSame = prePgp.all { p -> restored.any { it.name == p.name && it.sha256 == p.sha256 } }
+        val storeSame = digestOf(inventory(storeDir)) == pre.storeDigest
+        val aliasSame = flag(aliasPresent(wrapAlias)) == pre.wrapAlias && flag(aliasPresent(pageAlias)) == pre.pageAlias
+        val bLeft = inventory(bDir).size
+        val ok = nameSetSame && namesSizesDigests && pgpSame && storeSame && aliasSame && bLeft == 0
+        val g4Categories = g4.groupingBy { g4Kind(it.name) }.eachCount()
+        val extraCategories = extra.groupingBy { classifyNative(it) }.eachCount()
         report(
             linkedMapOf(
                 "CASE" to "B-RESTORE",
                 "RESULT" to if (ok) "RESTORED_VERIFIED" else "RESTORE_MISMATCH",
                 "G4_MOVED" to g4Moved.toString(),
-                "G4_ISOLATED_COPIES" to g4Current.count { it.name.contains(".isolated.") }.toString(),
-                "G4_RECORD" to (if (g4Record.isFile) "cache/s25b/${g4Record.name}" else "none"),
+                "G4_WALLET_CONTROL" to (g4Categories["WALLET_CONTROL"] ?: 0).toString(),
+                "G4_ISOLATED_COPIES" to (g4Categories["ISOLATED_COPY"] ?: 0).toString(),
+                "G4_OTHER" to (g4.size - (g4Categories["WALLET_CONTROL"] ?: 0) - (g4Categories["ISOLATED_COPY"] ?: 0)).toString(),
+                "G4_RECORD" to (if (record.isFile) "cache/s25b/${record.name}" else "none"),
                 "NAMESET_SAME" to flag(nameSetSame),
-                "B_RESTORED" to bEntries.size.toString(),
+                "EXTRA_COUNT" to extra.size.toString(),
+                "MISSING_COUNT" to missing.size.toString(),
+                "EXTRA_CATEGORIES" to extraCategories.entries.sortedBy { it.key }.joinToString(",") { "${it.key}:${it.value}" }.ifEmpty { "none" },
                 "NAMES_SIZES_DIGESTS" to flag(namesSizesDigests),
                 "PGP_UNCHANGED" to flag(pgpSame),
-                "STATE_PRE" to preState,
-                "STATE_POST" to postState,
-                "STATE_SAME" to flag(stateSame),
+                "STORE_SAME" to flag(storeSame),
                 "ALIAS_SAME" to flag(aliasSame),
-                "B_DIR_LEFT" to inventory(bDir).size.toString(),
+                "B_RESTORED" to bEntries.size.toString(),
+                "B_DIR_LEFT" to bLeft.toString(),
                 "BSUFFIX" to bSuffix,
                 "G4SUFFIX" to g4Suffix,
             ),
         )
-        if (!ok) abort("B-RESTORE mismatch: keep every directory and report the suffixes")
-    }
-
-    private data class Identity(val full: String, val bare: String)
-
-    /** Full identity arguments, checked for format before any step runs. Bare = the 40 hex digits without 0x, lower case. */
-    private fun identityArgs(): Identity {
-        val full = arg("expectedKeyId")?.takeIf { fullAddressRegex.matches(it) }
-            ?: abort("expectedKeyId missing or not a full 0x address (no step)")
-        arg("expectedDocId")?.takeIf { it.isNotBlank() && it.length <= 200 } ?: abort("expectedDocId missing (no step)")
-        arg("qaIndexEntry")?.takeIf { qaIndexEntryRegex.matches(it) } ?: abort("qaIndexEntry missing or malformed (no step)")
-        return Identity(full = full.lowercase(), bare = full.lowercase().removePrefix("0x"))
+        if (!ok) mismatch("verification")
     }
 }

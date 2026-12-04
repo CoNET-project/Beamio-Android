@@ -1,0 +1,29 @@
+# chat-sdk AAR registration record (S25 internal QA). Registration evidence only; this is NOT a build log.
+aar_version=0.2.35-wallet-first-read-r3-pgp-neutral-r6-owner-generation-20261203
+aar_sha256=fe2b82079ceada33fce6619e321dff072589cab531418bf32860d9b6b1eaaf10
+source_commit=93ffbfe8c500ffb8174f8e80d098fd7766b7d2fa
+wip_base=93ffbfe8 plus 19 working-tree files (15 tracked modified, 4 untracked)
+wip_tracked_diff_sha256=fd170d7423ec1372d1143f888fbe30ac8ba2c14f75721dc55a254629cadefa2d (git diff 93ffbfe8, 1359 lines)
+build_log=not found in the records searched; the AAR is not rebuilt here (receipt r5 section 1.3)
+same_named_observer_aar=da63826ef6084ebb87804b2639da388ccbabdded5bb660cec0c1e2aadfe82480 (observer build; differs only in nativekey/NativeSyncAck.class; not used for S25 runs)
+lock_file=app/chat-sdk.lock sha256=633eff41f39385972c862f04751d2dbee646e7be2370d37a5898b140c96ff8b1
+# wip entries: sha256  path (relative to the SDK repository root; registration-time working-tree state)
+921287a7f1f4230bed4c3a6e8783b57e1403bee6c5739277b3724c4f07bcd0ab  chat/src/main/java/network/conet/chat/BeamioConetChatHistoryStore.kt
+ca777eb7514994e6321ee28328501a43411e9dd164186ff93352f31e3abfc763  chat/src/main/java/network/conet/chat/BeamioConetChatListenSession.kt
+830c25c312fb21397c40d617bfd65df7e621bf02b516e8e2d390716430841e70  chat/src/main/java/network/conet/chat/BeamioConetChatModule.kt
+8dceed9a031cd4c77314175defc0fbcbb03cccd67c4b26f026890489df4c0c48  chat/src/main/java/network/conet/chat/BeamioConetChatProtocol.kt
+cd56212ba19511b9dc497a35120d25367877679509fae780d825eb7df7fb7985  chat/src/main/java/network/conet/chat/BeamioOwnRouteCheck.kt
+e8f1702775a0dab82f3bc800163e0da5cdf09ab4bada4072a29e7be09096391a  chat/src/main/java/network/conet/chat/HistoryRequestOwnership.kt
+5d6ec4a0a31644abe810d5dac49d3bc293f1e4984a12c9a9482e817fc20fbc5f  chat/src/main/java/network/conet/chat/SessionRouteRefresh.kt
+e65b123d0564601efc8488f8215a69b1f62fdab0aaf23fad22d8eb2084c01ec7  chat/src/main/java/network/conet/chat/nativekey/PgpRestoreBridge.kt
+85c24f5f4eb669a32f4a0d96b9e7cf55d76ae8f9e7458637f5c3cef5b4bc22ec  chat/src/main/java/network/conet/chat/nativekey/PgpRestoreMachine.kt
+fd7e4c085f03c0a8946943ff3a741bba28dff18800c0a34e49e026edbd73013f  chat/src/main/java/network/conet/chat/nativekey/ShellRecord.kt
+dff148711616ae3c93c51c2773b32842a5e3f5292481fd65993689c2144bf32a  chat/src/test/java/network/conet/chat/ChatDaemonConformanceTest.kt
+f7be44576400b939d754d554302b3ca14a9b69a5822fe9f2f30a673397a96ef8  chat/src/test/java/network/conet/chat/HistoryBatchTest.kt
+9bfa8200d1b0a3b58b3a36dc612521f28bd0369fb2c321da65a7057d10573780  chat/src/test/java/network/conet/chat/HistoryLocalIntegrationTest.kt
+a1d7e139c76cf83f61dbc90bc071189e9a7d080ad7f55cab16bd4665b851b155  chat/src/test/java/network/conet/chat/HistoryRequestOwnershipTest.kt
+d4230bf2b9b27490f2cf5c25d8fabe9465a0870b040d4bc5108994c1d7f37750  chat/src/test/java/network/conet/chat/OwnRouteCheckTest.kt
+d0c1580f6d0ed232ea48144c14ecf4d666c95489dd9675fb033db455d711531c  chat/src/test/java/network/conet/chat/SessionRouteRefreshTest.kt
+642a86124bd2b74675f2b03f005c73564088e42f3d42c1d9484c2862bceb49e3  chat/src/test/java/network/conet/chat/nativekey/AccountSwitchVoiceKeysTest.kt
+593d9a50896447db26170399eba00860e5cc368aeab3d1d91684428b8383fa1e  chat/src/test/java/network/conet/chat/nativekey/ModuleStateReadGuardTest.kt
+b74da49103cac171166816c76f2862e79d3082bbbfdfaae003829086b85675be  chat/src/test/java/network/conet/chat/nativekey/PgpRestoreBridgeTest.kt
