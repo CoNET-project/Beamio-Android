@@ -47,8 +47,10 @@ class S25G1G4StepsTest {
     private val c1Phrase = (List(10) { "abandon" } + "about").joinToString(" ")
     private val utcRegex = Regex("^[0-9]{8}T[0-9]{6}Z$")
     private val pointerRegex = Regex("^0x[0-9a-f]{40}\\|plain\\|[0-9]+$")
-    /** The M1 identity prefix: 0x plus at least 12 hex digits. A shorter or non-hex value is refused (no write). */
-    private val keyIdPrefixRegex = Regex("^0x[0-9a-fA-F]{12,}$")
+    /** M1 identity: the profile keyID is the EOA address, so the full keyID is the full 0x address (40 hex digits). Compared case-insensitively. */
+    private val fullAddressRegex = Regex("^0x[0-9a-fA-F]{40}$")
+    /** M1 identity: the shared QA index entry code of the G3 account (for example qaR2271c7b97c6). Passed in, echoed in the output. */
+    private val qaIndexEntryRegex = Regex("^qa[A-Za-z0-9]{4,60}$")
 
     private fun arg(key: String): String? = InstrumentationRegistry.getArguments().getString(key)
 
@@ -207,8 +209,10 @@ class S25G1G4StepsTest {
     // M1: in-place rewrite of the by-sequence title of the G3 QA account record (PWA self-created, PLAN r3 §八.12), inside the page's IndexedDB
     // (_pouch_conet). Only the title of the current revision changes, and inside it only mnemonicPhrase. rev, document-store, seq and row count
     // stay the same. Gates P2 to P4 are read-only and run first. Any failed gate means no write.
-    // Required: p1Confirmed=1 (seat read the G3 cold-start log: idb=valid), targetDocId=<G3 record doc id from the G3 inventory>,
-    // expectedKeyIdPrefix=<0x plus at least 12 hex digits, from the G3 registration record>. A missing or weak prefix is refused before any write.
+    // Required: p1Confirmed=1 (seat read the G3 cold-start log: idb=valid), targetDocId=<G3 record doc id>, expectedDocId=<the same doc id, taken
+    // from the G3 registration entry>, expectedKeyId=<full 0x address, 40 hex digits, taken from the G3 registration entry>, qaIndexEntry=<the
+    // shared QA index entry code of the G3 account>. Identity gate, both exact: targetDocId == expectedDocId, and every profile keyID of the
+    // record equals expectedKeyId (case-insensitive). Any value missing, malformed or different: abort, no write.
     // ---------------------------------------------------------------------------------------------------------------------------------
 
     @Test
@@ -216,12 +220,17 @@ class S25G1G4StepsTest {
         selected("M1")
         confirmed("p1Confirmed")
         targetGate()
-        val docId = arg("targetDocId")?.takeIf { it.isNotBlank() && it.length <= 200 } ?: abort("targetDocId missing")
-        // Identity gate, checked before the activity starts. Missing or weak: abort, nothing is read or written.
-        val keyPrefix = arg("expectedKeyIdPrefix")?.takeIf { keyIdPrefixRegex.matches(it) }
-            ?: abort("expectedKeyIdPrefix missing or weaker than 0x plus 12 hex digits (no write)")
+        val docId = arg("targetDocId")?.takeIf { it.isNotBlank() && it.length <= 200 } ?: abort("targetDocId missing (no write)")
+        // Identity parameters, checked before the activity starts. Each must be present and well-formed; nothing is read or written otherwise.
+        val expectedDocId = arg("expectedDocId")?.takeIf { it.isNotBlank() && it.length <= 200 }
+            ?: abort("expectedDocId missing (no write)")
+        val expectedKeyId = arg("expectedKeyId")?.takeIf { fullAddressRegex.matches(it) }
+            ?: abort("expectedKeyId missing or not a full 0x address (no write)")
+        val qaIndexEntry = arg("qaIndexEntry")?.takeIf { qaIndexEntryRegex.matches(it) }
+            ?: abort("qaIndexEntry missing or malformed (no write)")
+        if (docId != expectedDocId) abort("targetDocId differs from expectedDocId (no write)")
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext
-        val rep = linkedMapOf("CASE" to "M1")
+        val rep = linkedMapOf("CASE" to "M1", "INDEX_ENTRY" to qaIndexEntry)
         val intent = Intent(Intent.ACTION_MAIN)
             .setComponent(ComponentName(targetPackage, "com.beamio.app.MainActivity"))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -258,16 +267,22 @@ class S25G1G4StepsTest {
             val decoded = runCatching { String(Base64.decode(title, Base64.DEFAULT), Charsets.UTF_8) }.getOrNull()
             val json = decoded?.let { runCatching { JSONObject(it) }.getOrNull() }
             val profiles = json?.optJSONArray("profiles")
-            // Identity (P1): at least one profile, and every profile keyID carries the required prefix. Only the result is output.
+            // Identity (exact): at least one profile, and every profile keyID equals expectedKeyId (case-insensitive). Only the results are output.
             val keyIds = (0 until (profiles?.length() ?: 0)).map { profiles?.optJSONObject(it)?.optString("keyID", "") ?: "" }
-            val keyOk = keyIds.isNotEmpty() && keyIds.all { it.startsWith(keyPrefix) }
+            rep["ID_DOC_MATCH"] = flag(docId == expectedDocId)
+            val keyOk = keyIds.isNotEmpty() && keyIds.all { it.equals(expectedKeyId, ignoreCase = true) }
+            rep["ID_KEYID_MATCH"] = flag(keyOk)
             rep["R1_TITLE_LEN"] = lenCategory(title)
             rep["R1_B64_JSON"] = flag(json != null)
             rep["R1_MNEMONIC_FIELD"] = flag(json?.opt("mnemonicPhrase") is String)
             rep["R1_KEYID_PRESENT"] = flag(keyIds.any { it.isNotEmpty() })
             rep["R1_PROFILE_COUNT_CATEGORY"] = when (keyIds.size) { 0 -> "none"; 1 -> "one"; else -> "many" }
-            rep["R1_KEYID_PREFIX_OK"] = flag(keyOk)
-            if (json == null || !keyOk || json.opt("mnemonicPhrase") !is String) {
+            if (!keyOk) {
+                rep["RESULT"] = "REFUSED_IDENTITY"
+                report(rep)
+                abort("M1 keyID does not equal expectedKeyId, no write")
+            }
+            if (json == null || json.opt("mnemonicPhrase") !is String) {
                 rep["RESULT"] = "REFUSED_R1"
                 report(rep)
                 abort("M1 structure not as expected, no write")
