@@ -4,7 +4,7 @@ aar_sha256=fe2b82079ceada33fce6619e321dff072589cab531418bf32860d9b6b1eaaf10
 source_commit=93ffbfe8c500ffb8174f8e80d098fd7766b7d2fa
 wip_base=93ffbfe8 plus 19 working-tree files (15 tracked modified, 4 untracked)
 wip_tracked_diff_sha256=fd170d7423ec1372d1143f888fbe30ac8ba2c14f75721dc55a254629cadefa2d (git diff 93ffbfe8, 1359 lines)
-build_log=not found in the records searched; the AAR is not rebuilt here (receipt r5 section 1.3)
+build_log=未找到 fe2b82 的完整构建日志（已搜索的记录中无）；本轮未重建该 AAR，本文件仅为登记证据，不是构建日志
 same_named_observer_aar=da63826ef6084ebb87804b2639da388ccbabdded5bb660cec0c1e2aadfe82480 (observer build; differs only in nativekey/NativeSyncAck.class; not used for S25 runs)
 lock_file=app/chat-sdk.lock sha256=633eff41f39385972c862f04751d2dbee646e7be2370d37a5898b140c96ff8b1
 # wip entries: sha256  path (relative to the SDK repository root; registration-time working-tree state)
