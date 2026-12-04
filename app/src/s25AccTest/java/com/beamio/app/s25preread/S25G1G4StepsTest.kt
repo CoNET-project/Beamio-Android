@@ -25,9 +25,10 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * S25 G1 / G4 step tests: F1 (page-store move-aside), F1R (restore), C1 (in-process PLAIN pointer write), M1 (in-place title write of the G3 record).
+ * S25 G1 / G4 step tests (r7 overwrite set): F1 (page-store move-aside), C1 (in-process PLAIN pointer write), M1 (in-place title write of the G3 record).
+ * F1 is the only move; it has no restore step in this build (the moved copy stays in the data dir until close-out).
  *
- * Two gates on every state-writing step (F1, F1R, C1, M1), both required:
+ * Two gates on every state-writing step (F1, C1, M1), both required:
  *  1. instrumentation argument `s25Step` names the step (otherwise Assume skips it, so a class-wide run writes nothing);
  *  2. the instrumentation target package is com.beamio.app.t168.acc (otherwise Assume skips it, so a run against any other target writes nothing).
  * Each step also needs its own confirmation argument from the device seat (see the review scope note).
@@ -45,7 +46,6 @@ class S25G1G4StepsTest {
 
     /** Synthetic 11-word string, not a valid BIP-39 phrase; not a secret. Same as the C1 sample. */
     private val c1Phrase = (List(10) { "abandon" } + "about").joinToString(" ")
-    private val utcRegex = Regex("^[0-9]{8}T[0-9]{6}Z$")
     private val pointerRegex = Regex("^0x[0-9a-f]{40}\\|plain\\|[0-9]+$")
     /** M1 identity: the profile keyID is the EOA address, so the full keyID is the full 0x address (40 hex digits). Compared case-insensitively. */
     private val fullAddressRegex = Regex("^0x[0-9a-fA-F]{40}$")
@@ -141,27 +141,6 @@ class S25G1G4StepsTest {
             ),
         )
         if (result == "ABORT_DST_EXISTS" || result == "FAILED_RENAME") abort("F1 $result")
-    }
-
-    /** F1R: rename the moved store back to app_webview. Needs the suffix from the F1 output. Never overwrites an existing app_webview. */
-    @Test
-    fun f1RestoreAppWebview() {
-        selected("F1R")
-        confirmed("forceStopConfirmed")
-        targetGate()
-        val suffix = arg("f1Suffix") ?: abort("f1Suffix missing")
-        if (!utcRegex.matches(suffix)) abort("f1Suffix format")
-        val root = dataRoot()
-        val src = File(root, "app_webview.F1-$suffix")
-        val dst = File(root, "app_webview")
-        val result = when {
-            !src.exists() -> "NOOP_SRC_ABSENT"
-            dst.exists() -> "ABORT_DST_EXISTS"
-            src.renameTo(dst) -> "RESTORED"
-            else -> "FAILED_RENAME"
-        }
-        report(linkedMapOf("CASE" to "F1R", "RESULT" to result, "SUFFIX" to suffix))
-        if (result == "ABORT_DST_EXISTS" || result == "FAILED_RENAME") abort("F1R $result")
     }
 
     // ---------------------------------------------------------------------------------------------------------------------------------
