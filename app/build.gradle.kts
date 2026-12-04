@@ -142,6 +142,15 @@ val qaReleaseVariant = providers.gradleProperty("qaReleaseVariant").orNull == "t
 if (qaReleaseVariant && (chatQaHooks || qaWriteGuard || qaCleartextNsc)) {
     throw GradleException("-PqaReleaseVariant must not be combined with any QA switch (chatQaHooks, qaWriteGuard, qaCleartextNsc).")
 }
+// QA-acc isolated debugqa (task D-1, 2026-12-04, isolated worktree only): -PdebugqaApplicationId=com.beamio.app.t168.acc builds the
+// same debugqa package under a separate applicationId so it installs beside the original t168 without touching it. Only that value
+// is accepted and only for a debugqa run; without the property the id stays exactly com.beamio.app.t168 (HD.1).
+val debugqaApplicationId: String = providers.gradleProperty("debugqaApplicationId").orNull?.also {
+    if (it != "com.beamio.app.t168.acc") throw GradleException("-PdebugqaApplicationId only accepts com.beamio.app.t168.acc")
+    if (!gradle.startParameter.taskNames.any { t -> t.contains("debugqa", ignoreCase = true) }) {
+        throw GradleException("-PdebugqaApplicationId is only for a debugqa run.")
+    }
+} ?: "com.beamio.app.t168"
 // Expected embedded zip SHA-256 for BuildConfig.PWA_ZIP_SHA256 comes from pwa-embed.lock (written with
 // the freeze manifest), never from the zip itself (same-sha-gate.md section 3 item 1). verifyPwaEmbedLock
 // checks the zip against the lock on every build; a missing lock leaves the value blank, which the gate
@@ -231,6 +240,8 @@ android {
     namespace = "com.beamio.app"
     // AH.6 item 3: instrumentation runs against the release type only for the t168r variant.
     if (qaReleaseVariant) testBuildType = "release"
+    // S25 r6 (QA worktree only): the .acc probe runs its androidTest against the debugqa variant, so the test APK is for .acc.
+    if (debugqaApplicationId == "com.beamio.app.t168.acc") testBuildType = "debugqa"
     compileSdk {
         version = release(36) {
             minorApiLevel = 1
@@ -280,6 +291,17 @@ android {
         // Manifest v2 golden-vector runner shared by the JVM unit tests and the instrumented test (API 24–32).
         getByName("test").let { it.java.directories.add("src/sharedTest/java"); it.kotlin.directories.add("src/sharedTest/java") }
         getByName("androidTest").let { it.java.directories.add("src/sharedTest/java"); it.kotlin.directories.add("src/sharedTest/java") }
+        // S25 r6 (QA worktree only): the .acc test APK compiles only the synthetic probe package. PageSyncRealBridgeTest,
+        // Ah6BridgeInstrumentation, the other androidTest classes and sharedTest are left out of this build.
+        if (debugqaApplicationId == "com.beamio.app.t168.acc") {
+            getByName("androidTest").let {
+                it.java.setSrcDirs(listOf("src/androidTest/java/com/beamio/app/s25preread"))
+                it.kotlin.setSrcDirs(listOf("src/androidTest/java/com/beamio/app/s25preread"))
+            }
+            // With testBuildType=debugqa the unit-test variant is debugqa; keep the same debug-only unit tests in it
+            // (src/testDebug is unchanged), so the guard battery runs the same classes as the debug variant did.
+            getByName("test").let { it.java.directories.add("src/testDebug/java"); it.kotlin.directories.add("src/testDebug/java") }
+        }
         // Remote PWA update code (manifest, download, staging) only in non-store build types.
         getByName("debug").let { it.java.directories.add("src/ota/java"); it.kotlin.directories.add("src/ota/java") }
         getByName("release").let { it.java.directories.add("src/ota/java"); it.kotlin.directories.add("src/ota/java") }
@@ -899,9 +921,9 @@ androidComponents {
     }
     onVariants(selector().withBuildType("release")) { formalFields(it) }
     onVariants(selector().withBuildType("store")) { formalFields(it) }
-    // HD.1: the debugqa application id is exactly com.beamio.app.t168.
+    // HD.1: the debugqa application id is exactly com.beamio.app.t168 (QA-acc isolated build: -PdebugqaApplicationId only, see above).
     onVariants(selector().withBuildType("debugqa")) { variant ->
-        variant.applicationId.set("com.beamio.app.t168")
+        variant.applicationId.set(debugqaApplicationId)
         // QA exception: the read-fault package must be the t168 identity, never the personal main package.
         if (chatQaHooks && t168ReadFaultAllowed && variant.applicationId.get() != "com.beamio.app.t168") {
             throw GradleException("t168 read-fault package must use applicationId com.beamio.app.t168 (got ${variant.applicationId.get()})")
