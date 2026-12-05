@@ -17,4 +17,12 @@ internal object UnlockAckEnvelope {
         val resultEoa = result.optString("eoa").trim().lowercase()
         return result.optBoolean("unlocked", false) && resultEoa.isNotEmpty() && resultEoa == unlockEoa
     }
+
+    /**
+     * The one release decision for both channels: passcodeUnlock, a non-blank callId, and [isUnlockBareOk]. The window channel
+     * and the chat channel both ask this before the flow is told; the flow then authorizes once, since it clears the call's
+     * entry on the first release.
+     */
+    fun releases(command: String, ack: JSONObject, expectedReqId: String?, unlockCallId: String, unlockEoa: String): Boolean =
+        command == "passcodeUnlock" && unlockCallId.isNotBlank() && isUnlockBareOk(ack, expectedReqId, unlockEoa)
 }

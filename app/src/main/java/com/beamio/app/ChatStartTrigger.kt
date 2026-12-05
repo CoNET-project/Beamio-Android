@@ -79,7 +79,7 @@ internal object ChatStartTrigger {
      *   retry of the cold start.
      */
     fun onPageAck(app: Context, command: String, ack: JSONObject, expectedReqId: String?, unlockCallId: String = "", unlockEoa: String = "") {
-        if (command == PASSCODE_UNLOCK && unlockCallId.isNotBlank() && UnlockAckEnvelope.isUnlockBareOk(ack, expectedReqId, unlockEoa)) {
+        if (UnlockAckEnvelope.releases(command, ack, expectedReqId, unlockCallId, unlockEoa)) {
             mainHandler.post { IncomingUnlockFlow.unlockOk(unlockCallId, unlockEoa) }
         }
         val key = ChatStartKeys.startKey(command, ack, expectedReqId) ?: return

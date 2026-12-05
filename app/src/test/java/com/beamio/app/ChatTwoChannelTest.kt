@@ -2,6 +2,7 @@ package com.beamio.app
 
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -91,21 +92,49 @@ class ChatTwoChannelTest {
         assertTrue(native != windowKey("pwaWalletSync", ack(), "r1"))
     }
 
-    // Unlock: the call's single authorize across both channels. UnlockMachine is the flow's state machine.
+    // Unlock: the call's single authorize across both channels. The release decision is UnlockAckEnvelope.releases, the one
+    // ChatStartTrigger.onPageAck uses; UnlockMachine is the flow's state machine that the release calls.
 
     /** A callId the timer accepts (8 to 128 characters of [A-Za-z0-9_-]). */
     private val callId = "call-0001-abcd"
 
-    @Test fun unlockIsAuthorizedOnceAcrossBothChannels() {
+    /** One channel's delivery: the same decision and the same flow call as ChatStartTrigger.onPageAck. */
+    private fun deliver(machine: UnlockMachine, released: MutableList<UnlockMachine.Effect>, command: String, ack: JSONObject) {
+        if (UnlockAckEnvelope.releases(command, ack, "r1", callId, eoa)) released += machine.unlockOk(callId, eoa)
+    }
+
+    @Test fun unlockReleasesOnceWhenBothChannelsArriveInSequence() {
         val machine = UnlockMachine { 0L }
         assertTrue("the flow must open a request for this call", machine.start(callId, eoa).any { it.kind == UnlockMachine.Kind.REQUEST })
-        val windowOk = UnlockAckEnvelope.isUnlockBareOk(ack(unlocked = true), "r1", eoa)
-        val chatOk = ChatStartKeys.unwrapAck(envelope(ack(unlocked = true)))
-            ?.let { UnlockAckEnvelope.isUnlockBareOk(it, "r1", eoa) } ?: false
-        assertTrue(windowOk && chatOk)
-        val effects = (if (windowOk) machine.unlockOk(callId, eoa) else emptyList()) +
-            (if (chatOk) machine.unlockOk(callId, eoa) else emptyList())
-        assertEquals(1, effects.count { it.kind == UnlockMachine.Kind.AUTHORIZE })
+        val released = mutableListOf<UnlockMachine.Effect>()
+        deliver(machine, released, "passcodeUnlock", ack(unlocked = true)) // window channel, first
+        deliver(machine, released, "passcodeUnlock", ChatStartKeys.unwrapAck(envelope(ack(unlocked = true)))!!) // chat channel, second
+        assertEquals(1, released.count { it.kind == UnlockMachine.Kind.AUTHORIZE })
+    }
+
+    @Test fun unlockReleasesOnceWhenTheChatChannelArrivesFirst() {
+        val machine = UnlockMachine { 0L }
+        assertTrue(machine.start(callId, eoa).any { it.kind == UnlockMachine.Kind.REQUEST })
+        val released = mutableListOf<UnlockMachine.Effect>()
+        deliver(machine, released, "passcodeUnlock", ChatStartKeys.unwrapAck(envelope(ack(unlocked = true)))!!) // chat channel, first
+        deliver(machine, released, "passcodeUnlock", ack(unlocked = true)) // window channel, second
+        assertEquals(1, released.count { it.kind == UnlockMachine.Kind.AUTHORIZE })
+    }
+
+    @Test fun aRejectedAckOnOneChannelDoesNotUseUpTheRelease() {
+        val machine = UnlockMachine { 0L }
+        assertTrue(machine.start(callId, eoa).any { it.kind == UnlockMachine.Kind.REQUEST })
+        val released = mutableListOf<UnlockMachine.Effect>()
+        deliver(machine, released, "passcodeUnlock", ack(unlocked = false)) // not unlocked: no release
+        deliver(machine, released, "passcodeUnlock", ChatStartKeys.unwrapAck(envelope(ack(unlocked = true)))!!)
+        assertEquals(1, released.count { it.kind == UnlockMachine.Kind.AUTHORIZE })
+    }
+
+    @Test fun releaseNeedsThePasscodeUnlockCommandAndACallId() {
+        val okAck = ack(unlocked = true)
+        assertFalse(UnlockAckEnvelope.releases("pwaWalletSync", okAck, "r1", callId, eoa))
+        assertFalse(UnlockAckEnvelope.releases("passcodeUnlock", okAck, "r1", "", eoa))
+        assertTrue(UnlockAckEnvelope.releases("passcodeUnlock", okAck, "r1", callId, eoa))
     }
 
     @Test fun unlockForAnotherCallOrEoaNeverAuthorizes() {
