@@ -40,16 +40,16 @@ class ChatSdkLockTest {
     }
 
     /**
-     * Pins the internal QA AAR A of the startFromStore(B) F1/F2 fix (SDK 23576356, 2026-12-05), as committed in app/chat-sdk.lock.
+     * Pins the internal QA AAR of SDK main ee6f929 (startFromStore history wait items 4 to 13; version 0.2.35-qa-ee6f929), as committed in app/chat-sdk.lock.
      * The method name is kept from the earlier pin so the history stays searchable; the values follow the lock, and the
      * previous pins remain in the lock's history for rollback.
      */
     @Test
     fun lockPinsLocalVoiceV4Candidate() {
-        assertEquals("0.2.35-startfromstore-b-fixF1F2-20261205", lock["chat_sdk_version"])
-        assertEquals("552611b661b65ef37e2fb3543ac120462837fdc560c29b1a7d4ada2c16ca9422", lock["chat_sdk_aar_sha256"])
-        assertEquals("23576356fd1fd822b0235ab24fadf6883be5d8e4", lock["chat_sdk_source_commit"])
-        assertEquals("23576356fd1fd822b0235ab24fadf6883be5d8e4", lock["chat_sdk_code_commit"])
+        assertEquals("0.2.35-qa-ee6f929", lock["chat_sdk_version"])
+        assertEquals("1aa1df4719b5569af85be1ec301807e3a40df67b583125c690e3327001c4ae8f", lock["chat_sdk_aar_sha256"])
+        assertEquals("ee6f929365fbf3e4bd8219858643430bc10ccfff", lock["chat_sdk_source_commit"])
+        assertEquals("ee6f929365fbf3e4bd8219858643430bc10ccfff", lock["chat_sdk_code_commit"])
         assertEquals("true", lock["chat_sdk_qa"])
     }
 }
