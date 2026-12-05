@@ -548,8 +548,7 @@ class MainActivity : ComponentActivity() {
         })
 
     private fun voiceV4BridgeReady(epoch: Long) {
-        if (epoch != voiceV4PageEpoch || !::embeddedPwaHost.isInitialized ||
-            !VoiceV4PwaCompatibility.supports(embeddedPwaHost.bundleStore.verifiedActiveZipSha256()) || !shellTrusted()) return
+        if (epoch != voiceV4PageEpoch || !::embeddedPwaHost.isInitialized || !shellTrusted()) return
         runOnUiThread {
             if (epoch != voiceV4PageEpoch || activeInstance !== this || embeddedTopOrigin != ChatOriginGate.TRUSTED)
                 return@runOnUiThread

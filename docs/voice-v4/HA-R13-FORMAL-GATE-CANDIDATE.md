@@ -31,7 +31,7 @@ approval or lock should be rewritten for this candidate.
 
 Proposed new interface: explicit `schema: "beamio-pwa-freeze-v2"` and required
 `capabilities` array, in addition to the 10 legacy fields. The old exact set
-continues to mean no V4 capability. The new exact set validates types, duplicates,
+no longer means V4 off (J21: V4 is always on; the bit is not a V4 switch). The new exact set validates types, duplicates,
 size and the exact `voice.v4.native-answer-generation` name. Unknown schema and
 malformed v2 must be refused without legacy retry. The existing approval and
 binding digest chain must cover the entire new manifest bytes; update the

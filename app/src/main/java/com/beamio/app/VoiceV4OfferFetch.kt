@@ -34,7 +34,7 @@ internal object VoiceV4OfferFetch {
 
     /** FCM payloads carry only wake handles. Only the sealed user offer can authorize ringing. */
     fun onPush(context: Context, wake: Wake?, legacy: () -> Unit) {
-        if (wake == null || !VoiceV4PwaCompatibility.supports(BuildConfig.PWA_ZIP_SHA256)) {
+        if (wake == null) {
             legacy()
             return
         }

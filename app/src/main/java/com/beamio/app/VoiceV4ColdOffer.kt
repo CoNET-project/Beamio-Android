@@ -8,19 +8,13 @@ import network.conet.chat.BeamioChatPgpStore
 import network.conet.chat.BeamioConetChatCallSignal
 import org.json.JSONObject
 
-/** Require the manifest bit bound to the verified ZIP. r6 and r7 share a source version. */
+/**
+ * Cold-wake gate (J21: no V4 switch). The only check is the embedded proof: the active bundle must be the one this APK
+ * bootstrapped from its bundled zip, with its markers present. A missing proof returns null, and the caller falls back to legacy.
+ */
 internal object VoiceV4PwaCompatibility {
-    const val CAPABILITY = "voice.v4.native-answer-generation"
-
-    fun supports(activeSha: String?, manifestSha: String = BuildConfig.PWA_CAPABILITIES_ZIP_SHA256,
-                 capabilities: String = BuildConfig.PWA_CAPABILITIES): Boolean =
-        activeSha != null && manifestSha.matches(Regex("^[0-9a-f]{64}$")) && activeSha == manifestSha &&
-            CAPABILITY in capabilities.split(',')
-
-    fun canWake(context: Context): Boolean {
-        if (!supports(BuildConfig.PWA_ZIP_SHA256)) return false
-        return supports(EmbeddedPwaHost(context).bundleStore.verifyActiveEmbeddedForColdWake())
-    }
+    fun canWake(context: Context): Boolean =
+        EmbeddedPwaHost(context).bundleStore.verifyActiveEmbeddedForColdWake() != null
 }
 
 /** The call and its original system Answer are held in process memory until the PWA can adopt them. */

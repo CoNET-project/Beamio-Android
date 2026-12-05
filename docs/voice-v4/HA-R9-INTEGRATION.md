@@ -33,7 +33,7 @@ Tested host commit `94323a83454f9a30795ee8ea42cf141e7dd1bf46` passed 120 suites 
 
 ## PWA handoff still needed
 
-- Bind `voice.v4.native-answer-generation` to the release-approved PWA ZIP in the existing verified manifest. It authorizes the Activity readiness path without reusing an r6 version number as evidence. The old ZIP and release ordering are kept under the existing PWA freeze process.
+- [Superseded by J21: the V4 switch is removed; this bit no longer gates the readiness path.] Bind `voice.v4.native-answer-generation` to the release-approved PWA ZIP in the existing verified manifest. It authorizes the Activity readiness path without reusing an r6 version number as evidence. The old ZIP and release ordering are kept under the existing PWA freeze process.
 - The r7 `nativeCallHangup` listener currently calls UI cleanup directly. It must route the active V4 call through the same `takeHangup` / `voiceV4Hangup` path as the page's End button. Without that command, an Android native End can only invoke the local fallback.
 - The r7 caller uses ordinary chat send. The local API source requires the SI node signature for `/voiceCallPush`, so the old PWA helper that signs as the user is incompatible with that source. The existing SI `voice_offer_store` invokes an opaque voice wake from the receiving mailbox on `push:1`. Confirm the ordinary send wake or decide with the interface owner how to use the existing mailbox route once without duplicating offer delivery. Android opens the SDK mailbox on the existing voice notification and derives the call from the verified inbound offer.
 
