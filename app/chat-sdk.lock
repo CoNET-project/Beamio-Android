@@ -21,8 +21,12 @@
 # The full build log for fe2b82 was not found; this AAR is registered, not rebuilt here. Replaces the 0.2.35-v4-ha-origin pin ae69b53c (41741b5).
 # Internal Android S25 QA only; fixed R4 baseline plus R6 wallet-owner generation patch.
 # Rollback: restore the lock from 41741b5 (chat_sdk_version=0.2.35-v4-ha-origin, chat_sdk_aar_sha256=ae69b53c1ce8f8c1632612a8a5a64658ac366014a453e46ddd76dd576f98fbc3).
-chat_sdk_version=0.2.35-wallet-first-read-r3-pgp-neutral-r6-owner-generation-20261203
-chat_sdk_aar_sha256=fe2b82079ceada33fce6619e321dff072589cab531418bf32860d9b6b1eaaf10
-chat_sdk_source_commit=93ffbfe8c500ffb8174f8e80d098fd7766b7d2fa
-chat_sdk_code_commit=93ffbfe8c500ffb8174f8e80d098fd7766b7d2fa
+# Pinned 2026-12-05 (internal QA only; chat_sdk_qa=true): AAR A (-PchatQaHooks, the installed-form build) of SDK 23576356fd1fd822b0235ab24fadf6883be5d8e4
+# (startFromStore(reason) B fix F1/F2, parent 6be7743). Version 0.2.35-startfromstore-b-fixF1F2-20261205, sha 552611b661b65ef37e2fb3543ac120462837fdc560c29b1a7d4ada2c16ca9422.
+# The no-hooks AAR ea5ff40deece71504d9dae89304def3e6c91b50dad196286a96633c454a987d1 is reserved for the formal build; it is not pinned here.
+# Replaces the 0.2.35-wallet-first-read-r3 pin fe2b8207 (93ffbfe8 plus 19 uncommitted files). Rollback: restore the r3 pin from the previous commit of this file.
+chat_sdk_version=0.2.35-startfromstore-b-fixF1F2-20261205
+chat_sdk_aar_sha256=552611b661b65ef37e2fb3543ac120462837fdc560c29b1a7d4ada2c16ca9422
+chat_sdk_source_commit=23576356fd1fd822b0235ab24fadf6883be5d8e4
+chat_sdk_code_commit=23576356fd1fd822b0235ab24fadf6883be5d8e4
 chat_sdk_qa=true
