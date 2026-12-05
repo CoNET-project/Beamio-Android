@@ -42,15 +42,14 @@ object BeamioNativeChatHooks {
             VoiceV4ColdOffer.observe(app, payload)
             // v3: the callee's accept / decline reaches the dialer as a chat message.
             BeamioNativeVoiceSignaling.observeChatEvent(app, payload)
+            // Protocol 2/3 (shell A): a native account create that succeeded starts the SDK account init once per reqId.
+            ChatStartTrigger.onNativeEvent(app, payload)
         }
         trackAppForeground(app)
     }
 
     /** Activities of this app that are started (visible). Main thread. */
     private var startedActivities = 0
-
-    /** Cold-start wake claim for this process (protocol 2/3). */
-    private val coldStartClaim = AtomicBoolean(false)
 
     /**
      * The app does not run in the background: tell the chat module when the
@@ -65,8 +64,8 @@ object BeamioNativeChatHooks {
                 startedActivities += 1
                 if (startedActivities == 1) {
                     BeamioConetChatModule.appForeground(app, activity.javaClass.simpleName)
-                    // Once per process, off this thread, and only while the current wallet is readable and valid.
-                    ChatStartTrigger.coldStartWake(app, coldStartClaim)
+                    // Protocol 2/3: the cold start once per process, then one foreground retry; off this thread.
+                    ChatStartTrigger.onForeground(app)
                 }
             }
 

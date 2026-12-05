@@ -2337,9 +2337,8 @@ class MainActivity : ComponentActivity() {
                         IncomingUnlockFlow.unlockOk(unlockCallId, unlockEoa)
                     }
                     sdkOut(payload)
-                    // Cold-start protocol 2/3: an ok ack starts the account's SDK initialisation, off this thread.
-                    if (ChatStartTrigger.shouldStartFromEmitted(command, payload, rid?.toString()))
-                        ChatStartTrigger.startFromStoreAfterAck(applicationContext)
+                    // Cold-start protocol 2/3: an ok ack starts the account's SDK initialisation once per (command, reqId), off this thread.
+                    ChatStartTrigger.onChatAck(applicationContext, command, payload, rid?.toString())
                 }
                 BeamioConetChatModule.handleCommand(applicationContext, body, watched)
             } catch (e: Exception) {
@@ -2525,6 +2524,8 @@ class MainActivity : ComponentActivity() {
             answer.get()
         }
         Log.i(CREDENTIAL_TAG, "${call.action} reqId=${call.reqId} ok=${ack.optBoolean("ok")} error=${ack.optString("error").ifEmpty { "none" }}")
+        // Protocol 2/3 (shell A): a successful native register starts the account's SDK initialisation once per reqId.
+        ChatStartTrigger.onAccountRegisterAck(applicationContext, call.reqId, ack)
         return ack
     }
 

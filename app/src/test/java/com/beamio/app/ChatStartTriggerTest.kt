@@ -4,7 +4,6 @@ import org.json.JSONObject
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * A (cold start, shell side): which page acks start the SDK, and the once-per-process cold-start claim.
@@ -61,12 +60,5 @@ class ChatStartTriggerTest {
     @Test fun otherCommandsNeverStartTheSdk() {
         assertFalse(ChatStartTrigger.shouldStartFromEmitted("walletCredential", emitted(ack()), "r1"))
         assertFalse(ChatStartTrigger.shouldStartFromEmitted("nativeMnemonicPreread", emitted(ack()), "r1"))
-    }
-
-    @Test fun coldStartIsClaimedOncePerProcess() {
-        val flag = AtomicBoolean(false)
-        assertTrue(ChatStartTrigger.claimOnce(flag))
-        assertFalse(ChatStartTrigger.claimOnce(flag))
-        assertFalse(ChatStartTrigger.claimOnce(flag))
     }
 }

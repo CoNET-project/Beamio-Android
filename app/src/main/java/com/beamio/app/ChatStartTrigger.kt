@@ -7,19 +7,28 @@ import network.conet.chat.BeamioConetChatModule
 import org.json.JSONObject
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Shell side of the cold-start initialisation (protocol items 2, 3 and 7). After a successful page credential ack the SDK
- * continues the account start (startFromStore), and a cold process with a readable current wallet is woken once. Every
- * SDK call runs on [executor], never on the page, credential or main thread.
+ * Shell side of the cold-start initialisation (protocol items 2, 3 and 7). The shell calls the SDK's public
+ * `startFromStore` with a whitelisted reason, and only on events that already exist: the cold start, the next foreground
+ * or unlock (bounded retries), and an ok ack of pwaWalletSync, passcodeUnlock or the native create / register. Every SDK
+ * call runs on [executor], never on the page, credential or main thread. Nothing here adds a timer or a bridge field.
  */
 internal object ChatStartTrigger {
     private const val TAG = "BeamioChatStart"
 
+    /** Reason for every ack-driven start and for native create / register. SDK maps it to PWA_SYNC (allows a pending session). */
+    private const val REASON_ACK = "pwaWalletSync"
+
+    /** Reason for the cold start and its retries. SDK maps it to COLD_START and still refuses an unreadable wallet. */
+    private const val REASON_COLD = "coldStart"
+
     private val executor: ExecutorService = Executors.newSingleThreadExecutor { task ->
         Thread(task, "chat-start-from-store").apply { isDaemon = true }
     }
+
+    private val gate = StartOnceGate()
+    private val retry = ColdStartRetry()
 
     /**
      * True only for an ok ack of pwaWalletSync or passcodeUnlock that answers the request with [expectedReqId]. A failed
@@ -43,28 +52,65 @@ internal object ChatStartTrigger {
         return shouldStart(command, event, expectedReqId)
     }
 
-    /** Called after the ack has been handed to the page. The reason label is fixed by the coding order. */
-    fun startFromStoreAfterAck(app: Context) {
-        executor.execute {
-            runCatching { BeamioConetChatModule.startFromStore(app, "pwaWalletSync") }
-                .onFailure { Log.w(TAG, "startFromStore after ack failed ${it.javaClass.simpleName}") }
-        }
+    /**
+     * Called on every foreground (the first started activity of the app). The first call of the process is the cold start;
+     * later calls are the one-time foreground retry while the cold start has not started the SDK. Main thread: no SDK call here.
+     */
+    fun onForeground(app: Context) {
+        if (retry.takeAttempt() || retry.takeRetry(ColdStartRetry.Event.FOREGROUND)) submitColdStart(app)
     }
 
-    /** Claims a one-shot flag. Only the first caller gets true. */
-    fun claimOnce(flag: AtomicBoolean): Boolean = flag.compareAndSet(false, true)
+    /**
+     * An ack from the chat channel (the SDK's envelope). Starts the SDK once per (command, reqId), and an unlock also gives
+     * the one-time unlock retry of the cold start.
+     */
+    fun onChatAck(app: Context, command: String, emitted: JSONObject, expectedReqId: String?) {
+        if (!shouldStartFromEmitted(command, emitted, expectedReqId)) return
+        val reqId = expectedReqId ?: return
+        if (!startOnce(app, ChatStartKeys.ackKey(command, reqId))) return
+        if (command == "passcodeUnlock" && retry.takeRetry(ColdStartRetry.Event.UNLOCK)) submitColdStart(app)
+    }
+
+    /** The SDK's `nativeAccountCreateResult` ok, as the module's nativeObserver receives it (envelope). Once per reqId. */
+    fun onNativeEvent(app: Context, emitted: JSONObject) {
+        val key = ChatStartKeys.nativeCreateKey(emitted) ?: return
+        startOnce(app, key)
+    }
+
+    /** The shell's `accountCreateRegister` answer. Once per reqId, and only when the answer is ok. */
+    fun onAccountRegisterAck(app: Context, reqId: Any?, ack: JSONObject) {
+        val key = ChatStartKeys.accountRegisterKey(reqId, ack) ?: return
+        startOnce(app, key)
+    }
+
+    /** Submits the start for [key] unless it was already acted on in this process. Returns true when it was submitted. */
+    private fun startOnce(app: Context, key: String): Boolean {
+        if (!gate.claim(key)) return false
+        executor.execute {
+            runCatching { BeamioConetChatModule.startFromStore(app, REASON_ACK) }
+                .onFailure { Log.w(TAG, "startFromStore after ack failed ${it.javaClass.simpleName}") }
+        }
+        return true
+    }
 
     /**
-     * One cold-start wake per process, and only while the current wallet is readable and valid. A read failure counts as
-     * not readable: it does not start the SDK here (protocol 7 sends it to onboarding).
+     * The cold start, off the caller's thread. It runs only while the stored account is a valid address (a read failure
+     * counts as not readable, protocol 7); the SDK then refuses an unreadable or locked wallet itself. The attempt's result
+     * is recorded in every case, so a retry is possible when it did not start the SDK.
      */
-    fun coldStartWake(app: Context, claim: AtomicBoolean) {
-        if (!claimOnce(claim)) return
+    private fun submitColdStart(app: Context) {
         executor.execute {
-            val eoa = runCatching { BeamioChatPgpStore.load(app) }.getOrNull()?.eoa?.trim()?.lowercase().orEmpty()
-            if (!VoiceV4Wire.address.matches(eoa)) return@execute
-            runCatching { BeamioConetChatModule.wake(app, "coldStart") }
-                .onFailure { Log.w(TAG, "coldStart wake failed ${it.javaClass.simpleName}") }
+            var started = false
+            try {
+                val eoa = runCatching { BeamioChatPgpStore.load(app) }.getOrNull()?.eoa?.trim()?.lowercase().orEmpty()
+                if (VoiceV4Wire.address.matches(eoa)) {
+                    started = runCatching { BeamioConetChatModule.startFromStore(app, REASON_COLD) }
+                        .onFailure { Log.w(TAG, "coldStart startFromStore failed ${it.javaClass.simpleName}") }
+                        .getOrDefault(false)
+                }
+            } finally {
+                retry.recordResult(started)
+            }
         }
     }
 }
