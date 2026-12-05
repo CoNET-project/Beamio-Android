@@ -65,6 +65,18 @@ internal class ColdStartRetry {
 internal object ChatStartKeys {
     fun ackKey(command: String, reqId: String): String = "start|$command|$reqId"
 
+    /** The bare ack of the SDK's chat envelope `{action:"chatModuleEvent", event:{...}}`, or null when there is no `event`. */
+    fun unwrapAck(emitted: JSONObject): JSONObject? = emitted.optJSONObject("event")
+
+    /**
+     * The start key of a bare ack from either channel, or null when the ack must not start the SDK ([ChatStartTrigger.shouldStart]).
+     * The same ack on the window channel and on the chat channel gives the same key, so it starts the SDK once.
+     */
+    fun startKey(command: String, ack: JSONObject, expectedReqId: String?): String? {
+        if (!ChatStartTrigger.shouldStart(command, ack, expectedReqId)) return null
+        return ackKey(command, expectedReqId ?: return null)
+    }
+
     /**
      * The SDK's `nativeAccountCreateResult` with ok true, read from its envelope `{action:"chatModuleEvent", event:{...}}`
      * (the shape the module's nativeObserver receives). A failed result, another type, or a missing reqId gives null.

@@ -20,45 +20,51 @@ class ChatStartTriggerTest {
     private fun emitted(event: JSONObject): JSONObject =
         JSONObject().put("action", "chatModuleEvent").put("event", event)
 
+    /** The chat channel's path: the envelope's `event` is the bare ack, and an envelope without it never starts the SDK. */
+    private fun startsFromEmitted(command: String, emitted: JSONObject, expectedReqId: String?): Boolean {
+        val ack = ChatStartKeys.unwrapAck(emitted) ?: return false
+        return ChatStartTrigger.shouldStart(command, ack, expectedReqId)
+    }
+
     @Test fun okPwaWalletSyncAckInEnvelopeStartsTheSdk() {
-        assertTrue(ChatStartTrigger.shouldStartFromEmitted("pwaWalletSync", emitted(ack()), "r1"))
+        assertTrue(startsFromEmitted("pwaWalletSync", emitted(ack()), "r1"))
     }
 
     @Test fun topLevelAckWithoutEnvelopeNeverStartsTheSdk() {
-        assertFalse(ChatStartTrigger.shouldStartFromEmitted("pwaWalletSync", ack(), "r1"))
+        assertFalse(startsFromEmitted("pwaWalletSync", ack(), "r1"))
         val result = JSONObject().put("unlocked", true).put("eoa", "0x" + "1".repeat(40))
-        assertFalse(ChatStartTrigger.shouldStartFromEmitted("passcodeUnlock", ack(result = result), "r1"))
+        assertFalse(startsFromEmitted("passcodeUnlock", ack(result = result), "r1"))
     }
 
     @Test fun envelopeWithoutEventNeverStartsTheSdk() {
-        assertFalse(ChatStartTrigger.shouldStartFromEmitted("pwaWalletSync", JSONObject().put("action", "chatModuleEvent"), "r1"))
+        assertFalse(startsFromEmitted("pwaWalletSync", JSONObject().put("action", "chatModuleEvent"), "r1"))
     }
 
     @Test fun failedAcksInEnvelopeNeverStartTheSdk() {
         for (code in listOf("write_failed", "untrusted_source", "bad_request")) {
-            assertFalse(code, ChatStartTrigger.shouldStartFromEmitted("pwaWalletSync", emitted(ack(ok = false, error = code)), "r1"))
+            assertFalse(code, startsFromEmitted("pwaWalletSync", emitted(ack(ok = false, error = code)), "r1"))
         }
     }
 
     @Test fun okPasscodeUnlockAckWithUnlockedStartsTheSdk() {
         val result = JSONObject().put("unlocked", true).put("eoa", "0x" + "1".repeat(40))
-        assertTrue(ChatStartTrigger.shouldStartFromEmitted("passcodeUnlock", emitted(ack(result = result)), "r1"))
+        assertTrue(startsFromEmitted("passcodeUnlock", emitted(ack(result = result)), "r1"))
     }
 
     @Test fun passcodeUnlockWithoutUnlockedDoesNotStart() {
-        assertFalse(ChatStartTrigger.shouldStartFromEmitted(
+        assertFalse(startsFromEmitted(
             "passcodeUnlock", emitted(ack(result = JSONObject().put("unlocked", false))), "r1"))
-        assertFalse(ChatStartTrigger.shouldStartFromEmitted("passcodeUnlock", emitted(ack()), "r1"))
+        assertFalse(startsFromEmitted("passcodeUnlock", emitted(ack()), "r1"))
     }
 
     @Test fun reqIdMismatchDoesNotStart() {
-        assertFalse(ChatStartTrigger.shouldStartFromEmitted("pwaWalletSync", emitted(ack(reqId = "r2")), "r1"))
-        assertFalse(ChatStartTrigger.shouldStartFromEmitted("pwaWalletSync", emitted(ack()), null))
-        assertFalse(ChatStartTrigger.shouldStartFromEmitted("pwaWalletSync", emitted(ack()), ""))
+        assertFalse(startsFromEmitted("pwaWalletSync", emitted(ack(reqId = "r2")), "r1"))
+        assertFalse(startsFromEmitted("pwaWalletSync", emitted(ack()), null))
+        assertFalse(startsFromEmitted("pwaWalletSync", emitted(ack()), ""))
     }
 
     @Test fun otherCommandsNeverStartTheSdk() {
-        assertFalse(ChatStartTrigger.shouldStartFromEmitted("walletCredential", emitted(ack()), "r1"))
-        assertFalse(ChatStartTrigger.shouldStartFromEmitted("nativeMnemonicPreread", emitted(ack()), "r1"))
+        assertFalse(startsFromEmitted("walletCredential", emitted(ack()), "r1"))
+        assertFalse(startsFromEmitted("nativeMnemonicPreread", emitted(ack()), "r1"))
     }
 }

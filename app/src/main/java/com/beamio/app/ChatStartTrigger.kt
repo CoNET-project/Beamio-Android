@@ -1,6 +1,8 @@
 package com.beamio.app
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import network.conet.chat.BeamioChatPgpStore
 import network.conet.chat.BeamioConetChatModule
@@ -9,10 +11,11 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
 /**
- * Shell side of the cold-start initialisation (protocol items 2, 3 and 7). The shell calls the SDK's public
- * `startFromStore` with a whitelisted reason, and only on events that already exist: the cold start, the next foreground
- * or unlock (bounded retries), and an ok ack of pwaWalletSync, passcodeUnlock or the native create / register. Every SDK
- * call runs on [executor], never on the page, credential or main thread. Nothing here adds a timer or a bridge field.
+ * Shell side of the cold-start initialisation (protocol items 2, 3 and 7) and of the two channels that carry the page's
+ * acks. The shell calls the SDK's public `startFromStore` with a whitelisted reason, and only on events that already exist:
+ * the cold start, the next foreground or unlock (bounded retries), an ok ack of pwaWalletSync or passcodeUnlock on either
+ * channel, and the native create / register. Every SDK call runs on [executor], never on the page, credential or main
+ * thread. Nothing here adds a timer, a bridge command, a field, a reply or an event.
  */
 internal object ChatStartTrigger {
     private const val TAG = "BeamioChatStart"
@@ -23,9 +26,14 @@ internal object ChatStartTrigger {
     /** Reason for the cold start and its retries. SDK maps it to COLD_START and still refuses an unreadable wallet. */
     private const val REASON_COLD = "coldStart"
 
+    private const val PASSCODE_UNLOCK = "passcodeUnlock"
+
     private val executor: ExecutorService = Executors.newSingleThreadExecutor { task ->
         Thread(task, "chat-start-from-store").apply { isDaemon = true }
     }
+
+    /** Created on first use only: the unit tests load this object without an Android main looper. */
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
 
     private val gate = StartOnceGate()
     private val retry = ColdStartRetry()
@@ -33,23 +41,15 @@ internal object ChatStartTrigger {
     /**
      * True only for an ok ack of pwaWalletSync or passcodeUnlock that answers the request with [expectedReqId]. A failed
      * ack (write_failed, untrusted_source, bad_request, ...), another reqId or another command never starts the SDK.
+     * [payload] is a bare ack: the window channel's answer, or the chat channel's `event` (see [ChatStartKeys.unwrapAck]).
      */
     fun shouldStart(command: String, payload: JSONObject, expectedReqId: String?): Boolean {
-        if (command != "pwaWalletSync" && command != "passcodeUnlock") return false
+        if (command != "pwaWalletSync" && command != PASSCODE_UNLOCK) return false
         if (expectedReqId.isNullOrBlank()) return false
         if (payload.optString("type") != "ack" || payload.optString("reqId") != expectedReqId) return false
         if (!payload.optBoolean("ok", false)) return false
-        if (command == "passcodeUnlock") return payload.optJSONObject("result")?.optBoolean("unlocked", false) == true
+        if (command == PASSCODE_UNLOCK) return payload.optJSONObject("result")?.optBoolean("unlocked", false) == true
         return true
-    }
-
-    /**
-     * Entry point for the call site. [emitted] is the SDK's envelope `{action:"chatModuleEvent", event:{...}}`, which is
-     * what the shell's callback receives. The ack is its `event` field; an envelope without `event` never starts the SDK.
-     */
-    fun shouldStartFromEmitted(command: String, emitted: JSONObject, expectedReqId: String?): Boolean {
-        val event = emitted.optJSONObject("event") ?: return false
-        return shouldStart(command, event, expectedReqId)
     }
 
     /**
@@ -61,17 +61,33 @@ internal object ChatStartTrigger {
     }
 
     /**
-     * An ack from the chat channel (the SDK's envelope). Starts the SDK once per (command, reqId), and an unlock also gives
-     * the one-time unlock retry of the cold start.
+     * An ack from the chat channel: the SDK's envelope. The `event` field is the bare ack, handed to [onPageAck]. An envelope
+     * without `event` does nothing.
      */
-    fun onChatAck(app: Context, command: String, emitted: JSONObject, expectedReqId: String?) {
-        if (!shouldStartFromEmitted(command, emitted, expectedReqId)) return
-        val reqId = expectedReqId ?: return
-        if (!startOnce(app, ChatStartKeys.ackKey(command, reqId))) return
-        if (command == "passcodeUnlock" && retry.takeRetry(ColdStartRetry.Event.UNLOCK)) submitColdStart(app)
+    fun onChatAck(app: Context, command: String, emitted: JSONObject, expectedReqId: String?, unlockCallId: String = "", unlockEoa: String = "") {
+        val ack = ChatStartKeys.unwrapAck(emitted) ?: return
+        onPageAck(app, command, ack, expectedReqId, unlockCallId, unlockEoa)
     }
 
-    /** The SDK's `nativeAccountCreateResult` ok, as the module's nativeObserver receives it (envelope). Once per reqId. */
+    /**
+     * A bare ack from either channel: the window channel's answer (trusted, as returned by the SDK) or the chat channel's
+     * unwrapped event. Two effects, each acting once per event:
+     * - an unlock release (passcodeUnlock ok, unlocked, same eoa): [IncomingUnlockFlow] clears the call's entry on the first
+     *   release, so the second channel's ack finds nothing to authorize. No key is claimed here: a key claimed before the
+     *   entry exists would block the first real release.
+     * - the SDK start, once per (command, reqId) through [StartOnceGate]. A passcodeUnlock ok also gives the one-time unlock
+     *   retry of the cold start.
+     */
+    fun onPageAck(app: Context, command: String, ack: JSONObject, expectedReqId: String?, unlockCallId: String = "", unlockEoa: String = "") {
+        if (command == PASSCODE_UNLOCK && unlockCallId.isNotBlank() && UnlockAckEnvelope.isUnlockBareOk(ack, expectedReqId, unlockEoa)) {
+            mainHandler.post { IncomingUnlockFlow.unlockOk(unlockCallId, unlockEoa) }
+        }
+        val key = ChatStartKeys.startKey(command, ack, expectedReqId) ?: return
+        if (!startOnce(app, key)) return
+        if (command == PASSCODE_UNLOCK && retry.takeRetry(ColdStartRetry.Event.UNLOCK)) submitColdStart(app)
+    }
+
+    /** The SDK's `nativeAccountCreateResult` with ok, as the module's nativeObserver receives it (envelope). Once per reqId. */
     fun onNativeEvent(app: Context, emitted: JSONObject) {
         val key = ChatStartKeys.nativeCreateKey(emitted) ?: return
         startOnce(app, key)

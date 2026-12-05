@@ -13,6 +13,7 @@ import androidx.webkit.WebViewFeature
 import com.beamio.app.BuildConfig
 import android.os.SystemClock
 import com.beamio.app.BridgeReqId
+import com.beamio.app.ChatStartTrigger
 import com.beamio.app.ReqCorrelation
 import com.beamio.app.credential.PageSyncRoute
 import com.beamio.app.credential.ShellCredentialTrust
@@ -147,6 +148,15 @@ object ShellRecordChannel {
                         ReqCorrelation.head(pageSync.toString())?.let { (t, r) ->
                             ReqCorrelation.replyText("bridge", t, r, SystemClock.elapsedRealtime() - tStart, answer?.toString())
                                 ?.let { Log.i(ReqCorrelation.TAG, it) }
+                        }
+                        // Protocol 2/3 and J51 on this channel too: a trusted bare ack starts the SDK once per (command, reqId) and
+                        // releases the call's unlock, the same as the chat channel. Only the window's own bare answer is read here.
+                        if (trusted) answer?.let { a ->
+                            ChatStartTrigger.onPageAck(
+                                appContext, commandType, a, BridgeReqId.valid(pageSync.opt("reqId"))?.toString(),
+                                unlockCallId = if (commandType == PageSyncRoute.PASSCODE_UNLOCK) pageSync.optString("callId").trim() else "",
+                                unlockEoa = pageSync.optString("eoa").trim().lowercase(),
+                            )
                         }
                         answer?.let { a -> main.post { runCatching { reply.postMessage(a.toString()) } } }
                     }

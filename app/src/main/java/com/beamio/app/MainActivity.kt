@@ -2330,15 +2330,11 @@ class MainActivity : ComponentActivity() {
                 val unlockCallId = if (command == PageSyncRoute.PASSCODE_UNLOCK) body.optString("callId").trim() else ""
                 val unlockEoa = body.optString("eoa").trim().lowercase()
                 val watched: (JSONObject) -> Unit = { payload ->
-                    // v114 §133.5 / v100 §104.2(b): passcodeUnlock ok with the same callId triggers the single authorize.
-                    // The SDK wraps the ack as {action:"chatModuleEvent", event:{type:"ack", reqId, ok:true, result:{unlocked:true, eoa}}}.
-                    // J51: the envelope is unwrapped inside UnlockAckEnvelope; reading the top level never matched.
-                    if (unlockCallId.isNotBlank() && UnlockAckEnvelope.isUnlockOk(payload, rid?.toString(), unlockEoa)) {
-                        IncomingUnlockFlow.unlockOk(unlockCallId, unlockEoa)
-                    }
                     sdkOut(payload)
-                    // Cold-start protocol 2/3: an ok ack starts the account's SDK initialisation once per (command, reqId), off this thread.
-                    ChatStartTrigger.onChatAck(applicationContext, command, payload, rid?.toString())
+                    // v114 §133.5 / J51: passcodeUnlock ok with the same callId releases the single authorize. Protocol 2/3: an ok
+                    // ack starts the SDK once per (command, reqId). Both are in ChatStartTrigger.onChatAck, which unwraps the
+                    // SDK envelope {action:"chatModuleEvent", event:{...}}; the window channel calls the same entry point.
+                    ChatStartTrigger.onChatAck(applicationContext, command, payload, rid?.toString(), unlockCallId, unlockEoa)
                 }
                 BeamioConetChatModule.handleCommand(applicationContext, body, watched)
             } catch (e: Exception) {
