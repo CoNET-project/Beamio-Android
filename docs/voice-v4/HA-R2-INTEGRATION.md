@@ -3,8 +3,8 @@
 ## 绑定输入
 
 - 权威契约：`beamio-chat-sdk` `feat/voice-v4-contract` 提交 `f7bbfedd020e968efba7cbdb3d0bbbf3bf68e399`。`CONTRACT-V4.md` SHA256 `236e0ab913c98806b0b5e7fb1f4e7fc176ad0639e47970a4247de735b7fa71fe`，`SHA256SUMS` SHA256 `e881275d4bbdeb0ed330e91d698bdd0f29ffbeca9ea85af1440e2124974c5621`。宿主 `app/src/test/resources/voice-v4/` 已整体替换并验证 17/17 清单和 11 生成向量。
-- Android SDK 包 A：`src/.worktrees/chat-sdk-android/call-v4-sdk` 提交 `df28e88c9a5da5a381f3f92c11a9009c414c9d29`，交接 `{CLAUDE_TEMP}/v4-samples/A/READY`。候选 `chat-debug.aar` SHA256 `b62b67d84650f907201253d4663dc5ed837efeaa3d37a65083f478dd3ffb4d1f`，样本 `SHA256SUMS` 全项通过。仅本地候选，未发布。
-- PWA 包 P：`{CLAUDE_TEMP}/v4-samples/P/READY` 于 2026-12-03 00:34 UTC 出现，样本清单 8/8 通过；但它绑定 r3 契约清单 `760c1bb46d6206d0796bdd606365705cbf87e842c269b8803d2ba147f03b623c`，使用非本单获准的 `https://<entry>.conet.network/post`，且 `startSystemCall` 未传完整 offer。故该 READY 不适用于本单固定 r2/仅 `beamio.ca` 的 HA 主链。宿主 proto 4 入口只执行 SDK offer 验证并失败关闭，绝不建立 Telecom RINGING。旧 PWA ZIP 仍为 `0.53.75`，不用于 V4 QA。
+- Android SDK 包 A：`src/.worktrees/chat-sdk-android/call-v4-sdk` 提交 `df28e88c9a5da5a381f3f92c11a9009c414c9d29`，交接 `<claudeTemp>/v4-samples/A/READY`。候选 `chat-debug.aar` SHA256 `b62b67d84650f907201253d4663dc5ed837efeaa3d37a65083f478dd3ffb4d1f`，样本 `SHA256SUMS` 全项通过。仅本地候选，未发布。
+- PWA 包 P：`<claudeTemp>/v4-samples/P/READY` 于 2026-12-03 00:34 UTC 出现，样本清单 8/8 通过；但它绑定 r3 契约清单 `760c1bb46d6206d0796bdd606365705cbf87e842c269b8803d2ba147f03b623c`，使用非本单获准的 `https://<entry>.conet.network/post`，且 `startSystemCall` 未传完整 offer。故该 READY 不适用于本单固定 r2/仅 `beamio.ca` 的 HA 主链。宿主 proto 4 入口只执行 SDK offer 验证并失败关闭，绝不建立 Telecom RINGING。旧 PWA ZIP 仍为 `0.53.75`，不用于 V4 QA。
 
 ## 本地 AAR 锁与复现
 
@@ -12,11 +12,11 @@
 
 ```sh
 python3 scripts/prepare-voice-v4-local-sdk.py \
-  --sample {CLAUDE_TEMP}/v4-samples/A \
-  --output {CLAUDE_TEMP}/voice-v4-ha-r2-20261202/maven
+  --sample <claudeTemp>/v4-samples/A \
+  --output <claudeTemp>/voice-v4-ha-r2-20261202/maven
 ./gradlew :app:testReleaseUnitTest :app:compileReleaseKotlin \
   -PchatSdkNativeKey=true \
-  -PchatSdkLocalRepo={CLAUDE_TEMP}/voice-v4-ha-r2-20261202/maven \
+  -PchatSdkLocalRepo=<claudeTemp>/voice-v4-ha-r2-20261202/maven \
   --offline
 ```
 

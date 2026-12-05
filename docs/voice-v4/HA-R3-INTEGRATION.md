@@ -3,15 +3,15 @@
 ## 同件输入
 
 - 契约：`beamio-chat-sdk` `81afdb1b6f117f9e876129ad08151f1604f6821c`。按 §7 整体替换 `app/src/test/resources/voice-v4/`，`SHA256SUMS` SHA256 `760c1bb46d6206d0796bdd606365705cbf87e842c269b8803d2ba147f03b623c`。生成器 11 份向量、清单 17/17 通过。
-- Android SDK A：`feat/call-v4-android-sdk` `9613e2cb4c814ee524dfeca2f3038263f5e28e7f`；`{CLAUDE_TEMP}/v4-samples/A/READY-r3` 已出现。样本清单 SHA256 `342a5b4fca48e192a6e6e8c111deb2e0e7693d77941ea5e49040e2453d142762`，9/9 项通过；`chat-debug.aar` SHA256 `13dfb0e631b36615dfaba308217e75a1739738f6bf7fa5ebc7f4388085cfb6d2`。宿主 QA 锁 `network.conet:chat:0.2.34-v4-ha-r3`，`chat_sdk_qa=true`，只作本地编译。
+- Android SDK A：`feat/call-v4-android-sdk` `9613e2cb4c814ee524dfeca2f3038263f5e28e7f`；`<claudeTemp>/v4-samples/A/READY-r3` 已出现。样本清单 SHA256 `342a5b4fca48e192a6e6e8c111deb2e0e7693d77941ea5e49040e2453d142762`，9/9 项通过；`chat-debug.aar` SHA256 `13dfb0e631b36615dfaba308217e75a1739738f6bf7fa5ebc7f4388085cfb6d2`。宿主 QA 锁 `network.conet:chat:0.2.34-v4-ha-r3`，`chat_sdk_qa=true`，只作本地编译。
 - PWA P：样本 `READY` 绑定同一 r3 契约，源码提交 `6babf53e51faa095415f3e50d24dc07cf7e6340d`；样本记录的是隔离 PWA controller／Worker 互通，未声明原生宿主交接通过。
 
 本地复建 AAR 输入：
 
 ```sh
 python3 scripts/prepare-voice-v4-local-sdk.py \
-  --sample {CLAUDE_TEMP}/v4-samples/A \
-  --output {CLAUDE_TEMP}/voice-v4-ha-r3-20261202/maven
+  --sample <claudeTemp>/v4-samples/A \
+  --output <claudeTemp>/voice-v4-ha-r3-20261202/maven
 ```
 
 脚本要求空的 `READY-r3` 标记、样本清单固定哈希、SDK 源提交、契约提交／清单、测试零失败，以及 AAR 固定哈希。回退至正式 `0.2.33` 时，从 `0242a55d8ef145c60f9d36e9d1edfd81b4467e82` 恢复 `app/chat-sdk.lock`，移除 `-PchatSdkLocalRepo`，重跑锁校验与单测；正式 AAR SHA256 `281d28e453930cbd2badba4d61aa8b52515edc78f4f71a26131828cfdc5a19d8`。
@@ -21,7 +21,7 @@ python3 scripts/prepare-voice-v4-local-sdk.py \
 - r3 对外解锁 phase 保持 `load|input`，宿主内部不对外发送 `awaiting_unlock`。Shown 或成功解锁 ACK 在当前阶段预算到期后不得重新放行；仍须按 §5 的等待项、同通恢复意图和 authorize 顺序接入 V4 主链。
 - 移除主源码里的宿主自有 CVC2 解码与旧大窗口；AAR 的 `VoiceV4Cvc2Codec` 和 `VoiceV4Cvc2Header.SeenSequences` 直接经 4 方向、13 个变异 literal 和 64 位边界测试。运行主链接入时必须调用 SDK 解码，完成控制签名认证后才推进头接收窗。
 - `startSystemCall` 的 V4 请求缺完整 offer、绑定不符或运行主链未就绪时，立即结束准备页并向 PWA 发送本通结束，不创建 Telecom 连接。入站仅标 `proto:3`、却缺 V3 公钥材料的报告在振铃前拒绝。
-- 全量强制重跑 `:app:testReleaseUnitTest` **104 套／718 项、0 失败、0 错误、9 跳过**；`:app:compileReleaseKotlin` 通过。参数为 `-PchatSdkNativeKey=true`、本地 QA AAR、`--offline --rerun-tasks`。[原始日志](<{CLAUDE_TEMP}/voice-v4-ha-r3-20261202/gradle-full.log>) SHA256 `f39ce35da84be14bbd37ad35359613614aecf5e9e1bceb59b425cbc1c9909fa9`。没有构建安装包、装机或声明壳 QA 通过。
+- 全量强制重跑 `:app:testReleaseUnitTest` **104 套／718 项、0 失败、0 错误、9 跳过**；`:app:compileReleaseKotlin` 通过。参数为 `-PchatSdkNativeKey=true`、本地 QA AAR、`--offline --rerun-tasks`。[原始日志](<claudeTemp/voice-v4-ha-r3-20261202/gradle-full.log>) SHA256 `f39ce35da84be14bbd37ad35359613614aecf5e9e1bceb59b425cbc1c9909fa9`。没有构建安装包、装机或声明壳 QA 通过。
 
 ## 主链阻断与下一同件交接
 
