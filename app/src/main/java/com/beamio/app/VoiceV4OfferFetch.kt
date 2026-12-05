@@ -32,26 +32,37 @@ internal object VoiceV4OfferFetch {
     }
     private val pending = ConcurrentHashMap.newKeySet<Pair<String, String>>()
 
-    /** FCM payloads carry only wake handles. Only the sealed user offer can authorize ringing. */
+    /**
+     * FCM payloads carry only wake handles. The legacy ring runs first, at the same call site and thread as before the
+     * V4 switch was removed, and never waits for the V4 mailbox fetch. The fetch runs on its own executor and can ring
+     * only through the sealed user offer. Same-call duplicate pushes are not fetched twice.
+     */
     fun onPush(context: Context, wake: Wake?, legacy: () -> Unit) {
-        if (wake == null) {
-            legacy()
-            return
-        }
         val app = context.applicationContext
+        dispatch(
+            wake, legacy,
+            fetch = { fetchFromMailbox(app, it) },
+            execute = { io.execute(it) },
+            owns = { callId, sessionId -> MainActivity.ownsVoiceV4(callId, sessionId) },
+            now = System::currentTimeMillis,
+        )
+    }
+
+    /** JVM seam for [onPush]: the legacy ring is never gated by the fetch result. */
+    internal fun dispatch(wake: Wake?, legacy: () -> Unit, fetch: (Wake) -> Boolean,
+                          execute: (Runnable) -> Unit, owns: (String, String) -> Boolean, now: () -> Long) {
+        legacy()
+        if (wake == null) return
         val key = wake.callId to wake.sessionId
         if (!pending.add(key)) return
-        io.execute {
+        execute(Runnable {
             try {
-                if (!wake.live(System.currentTimeMillis()) || MainActivity.ownsVoiceV4(wake.callId, wake.sessionId))
-                    return@execute
-                val found = runCatching { fetchFromMailbox(app, wake) }.getOrDefault(false)
-                if (!found && wake.live(System.currentTimeMillis()) &&
-                    !MainActivity.ownsVoiceV4(wake.callId, wake.sessionId)) legacy()
+                if (!wake.live(now()) || owns(wake.callId, wake.sessionId)) return@Runnable
+                runCatching { fetch(wake) }
             } finally {
                 pending.remove(key)
             }
-        }
+        })
     }
 
     private fun fetchFromMailbox(app: Context, wake: Wake): Boolean {
