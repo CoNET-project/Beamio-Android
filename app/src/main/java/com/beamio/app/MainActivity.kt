@@ -2344,7 +2344,7 @@ class MainActivity : ComponentActivity() {
                     }
                     sdkOut(payload)
                     // Cold-start protocol 2/3: an ok ack starts the account's SDK initialisation, off this thread.
-                    if (ChatStartTrigger.shouldStart(command, payload, rid?.toString()))
+                    if (ChatStartTrigger.shouldStartFromEmitted(command, payload, rid?.toString()))
                         ChatStartTrigger.startFromStoreAfterAck(applicationContext)
                 }
                 BeamioConetChatModule.handleCommand(applicationContext, body, watched)

@@ -34,6 +34,15 @@ internal object ChatStartTrigger {
         return true
     }
 
+    /**
+     * Entry point for the call site. [emitted] is the SDK's envelope `{action:"chatModuleEvent", event:{...}}`, which is
+     * what the shell's callback receives. The ack is its `event` field; an envelope without `event` never starts the SDK.
+     */
+    fun shouldStartFromEmitted(command: String, emitted: JSONObject, expectedReqId: String?): Boolean {
+        val event = emitted.optJSONObject("event") ?: return false
+        return shouldStart(command, event, expectedReqId)
+    }
+
     /** Called after the ack has been handed to the page. The reason label is fixed by the coding order. */
     fun startFromStoreAfterAck(app: Context) {
         executor.execute {

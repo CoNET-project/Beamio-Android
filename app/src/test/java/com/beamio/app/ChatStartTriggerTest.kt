@@ -6,7 +6,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** A (cold start, shell side): which page acks start the SDK, and the once-per-process cold-start claim. */
+/**
+ * A (cold start, shell side): which page acks start the SDK, and the once-per-process cold-start claim.
+ * Fixtures use the SDK's emitted envelope `{action:"chatModuleEvent", event:{...}}`, which is the shape the shell's
+ * callback really receives. A bare top-level ack must not start the SDK.
+ */
 class ChatStartTriggerTest {
     private fun ack(reqId: String = "r1", ok: Boolean = true, error: String? = null, result: JSONObject? = null): JSONObject =
         JSONObject().put("type", "ack").put("reqId", reqId).put("ok", ok).apply {
@@ -14,35 +18,49 @@ class ChatStartTriggerTest {
             if (result != null) put("result", result)
         }
 
-    @Test fun okPwaWalletSyncAckStartsTheSdk() {
-        assertTrue(ChatStartTrigger.shouldStart("pwaWalletSync", ack(), "r1"))
+    private fun emitted(event: JSONObject): JSONObject =
+        JSONObject().put("action", "chatModuleEvent").put("event", event)
+
+    @Test fun okPwaWalletSyncAckInEnvelopeStartsTheSdk() {
+        assertTrue(ChatStartTrigger.shouldStartFromEmitted("pwaWalletSync", emitted(ack()), "r1"))
     }
 
-    @Test fun failedAcksNeverStartTheSdk() {
+    @Test fun topLevelAckWithoutEnvelopeNeverStartsTheSdk() {
+        assertFalse(ChatStartTrigger.shouldStartFromEmitted("pwaWalletSync", ack(), "r1"))
+        val result = JSONObject().put("unlocked", true).put("eoa", "0x" + "1".repeat(40))
+        assertFalse(ChatStartTrigger.shouldStartFromEmitted("passcodeUnlock", ack(result = result), "r1"))
+    }
+
+    @Test fun envelopeWithoutEventNeverStartsTheSdk() {
+        assertFalse(ChatStartTrigger.shouldStartFromEmitted("pwaWalletSync", JSONObject().put("action", "chatModuleEvent"), "r1"))
+    }
+
+    @Test fun failedAcksInEnvelopeNeverStartTheSdk() {
         for (code in listOf("write_failed", "untrusted_source", "bad_request")) {
-            assertFalse(code, ChatStartTrigger.shouldStart("pwaWalletSync", ack(ok = false, error = code), "r1"))
+            assertFalse(code, ChatStartTrigger.shouldStartFromEmitted("pwaWalletSync", emitted(ack(ok = false, error = code)), "r1"))
         }
     }
 
     @Test fun okPasscodeUnlockAckWithUnlockedStartsTheSdk() {
         val result = JSONObject().put("unlocked", true).put("eoa", "0x" + "1".repeat(40))
-        assertTrue(ChatStartTrigger.shouldStart("passcodeUnlock", ack(result = result), "r1"))
+        assertTrue(ChatStartTrigger.shouldStartFromEmitted("passcodeUnlock", emitted(ack(result = result)), "r1"))
     }
 
     @Test fun passcodeUnlockWithoutUnlockedDoesNotStart() {
-        assertFalse(ChatStartTrigger.shouldStart("passcodeUnlock", ack(result = JSONObject().put("unlocked", false)), "r1"))
-        assertFalse(ChatStartTrigger.shouldStart("passcodeUnlock", ack(), "r1"))
+        assertFalse(ChatStartTrigger.shouldStartFromEmitted(
+            "passcodeUnlock", emitted(ack(result = JSONObject().put("unlocked", false))), "r1"))
+        assertFalse(ChatStartTrigger.shouldStartFromEmitted("passcodeUnlock", emitted(ack()), "r1"))
     }
 
     @Test fun reqIdMismatchDoesNotStart() {
-        assertFalse(ChatStartTrigger.shouldStart("pwaWalletSync", ack(reqId = "r2"), "r1"))
-        assertFalse(ChatStartTrigger.shouldStart("pwaWalletSync", ack(), null))
-        assertFalse(ChatStartTrigger.shouldStart("pwaWalletSync", ack(), ""))
+        assertFalse(ChatStartTrigger.shouldStartFromEmitted("pwaWalletSync", emitted(ack(reqId = "r2")), "r1"))
+        assertFalse(ChatStartTrigger.shouldStartFromEmitted("pwaWalletSync", emitted(ack()), null))
+        assertFalse(ChatStartTrigger.shouldStartFromEmitted("pwaWalletSync", emitted(ack()), ""))
     }
 
     @Test fun otherCommandsNeverStartTheSdk() {
-        assertFalse(ChatStartTrigger.shouldStart("walletCredential", ack(), "r1"))
-        assertFalse(ChatStartTrigger.shouldStart("nativeMnemonicPreread", ack(), "r1"))
+        assertFalse(ChatStartTrigger.shouldStartFromEmitted("walletCredential", emitted(ack()), "r1"))
+        assertFalse(ChatStartTrigger.shouldStartFromEmitted("nativeMnemonicPreread", emitted(ack()), "r1"))
     }
 
     @Test fun coldStartIsClaimedOncePerProcess() {
