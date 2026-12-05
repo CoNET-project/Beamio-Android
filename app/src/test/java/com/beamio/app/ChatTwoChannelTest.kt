@@ -93,12 +93,12 @@ class ChatTwoChannelTest {
     }
 
     // Unlock: the call's single authorize across both channels. The release decision is UnlockAckEnvelope.releases, the one
-    // ChatStartTrigger.onPageAck uses; UnlockMachine is the flow's state machine that the release calls.
+    // ChatStartCore.onPageAck uses; UnlockMachine is the flow's state machine that the release calls.
 
     /** A callId the timer accepts (8 to 128 characters of [A-Za-z0-9_-]). */
     private val callId = "call-0001-abcd"
 
-    /** One channel's delivery: the same decision and the same flow call as ChatStartTrigger.onPageAck. */
+    /** One channel's delivery: the same decision and the same flow call as ChatStartCore.onPageAck. */
     private fun deliver(machine: UnlockMachine, released: MutableList<UnlockMachine.Effect>, command: String, ack: JSONObject) {
         if (UnlockAckEnvelope.releases(command, ack, "r1", callId, eoa)) released += machine.unlockOk(callId, eoa)
     }

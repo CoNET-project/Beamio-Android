@@ -65,6 +65,9 @@ internal class ColdStartRetry {
 internal object ChatStartKeys {
     fun ackKey(command: String, reqId: String): String = "start|$command|$reqId"
 
+    /** [key] within one page generation: the same event in another generation is a different key (see [ChatStartCore]). */
+    fun scoped(generation: Long, key: String): String = "g$generation|$key"
+
     /** The bare ack of the SDK's chat envelope `{action:"chatModuleEvent", event:{...}}`, or null when there is no `event`. */
     fun unwrapAck(emitted: JSONObject): JSONObject? = emitted.optJSONObject("event")
 

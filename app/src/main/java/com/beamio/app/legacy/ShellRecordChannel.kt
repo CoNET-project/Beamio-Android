@@ -151,9 +151,10 @@ object ShellRecordChannel {
                         }
                         // Protocol 2/3 and J51 on this channel too: a trusted bare ack starts the SDK once per (command, reqId) and
                         // releases the call's unlock, the same as the chat channel. Only the window's own bare answer is read here.
-                        if (trusted) answer?.let { a ->
-                            ChatStartTrigger.onPageAck(
-                                appContext, commandType, a, BridgeReqId.valid(pageSync.opt("reqId"))?.toString(),
+                        // The trust verdict is checked inside ChatStartTrigger: an untrusted request starts and releases nothing.
+                        answer?.let { a ->
+                            ChatStartTrigger.onWindowAnswer(
+                                appContext, trusted, commandType, a, BridgeReqId.valid(pageSync.opt("reqId"))?.toString(),
                                 unlockCallId = if (commandType == PageSyncRoute.PASSCODE_UNLOCK) pageSync.optString("callId").trim() else "",
                                 unlockEoa = pageSync.optString("eoa").trim().lowercase(),
                             )

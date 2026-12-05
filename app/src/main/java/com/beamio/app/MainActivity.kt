@@ -4218,6 +4218,7 @@ class MainActivity : ComponentActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     private fun createEmbeddedWebView(jsBridge: CashTreesJsBridge, host: EmbeddedPwaHost): WebView {
         voiceV4PageEpoch++
+        ChatStartTrigger.newPageGeneration() // same page-generation sites as voiceV4PageEpoch: start keys are per generation
         voiceV4.invalidate()
         val loader = host.assetLoader
             ?: throw IllegalStateException("Embedded PWA asset loader not ready")
@@ -4308,6 +4309,7 @@ class MainActivity : ComponentActivity() {
 
                 override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
                     voiceV4PageEpoch++
+                    ChatStartTrigger.newPageGeneration()
                     voiceV4.invalidate()
                     embeddedTopOrigin = ChatOriginGate.originOf(url) // chat channel origin gate
                     // a reload or navigation ends an open headless recovery session (the SDK sends cancelled to the old page once)
