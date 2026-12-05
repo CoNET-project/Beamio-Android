@@ -2331,16 +2331,10 @@ class MainActivity : ComponentActivity() {
                 val unlockEoa = body.optString("eoa").trim().lowercase()
                 val watched: (JSONObject) -> Unit = { payload ->
                     // v114 §133.5 / v100 §104.2(b): passcodeUnlock ok with the same callId triggers the single authorize.
-                    // Success reply (SDK): {type:"ack", reqId, ok:true, result:{unlocked:true, eoa}}.
-                    if (unlockCallId.isNotBlank() && payload.optString("type") == "ack" &&
-                        payload.optString("reqId") == rid?.toString() && payload.optBoolean("ok", false)
-                    ) {
-                        val result = payload.optJSONObject("result")
-                        if (result?.optBoolean("unlocked", false) == true &&
-                            result.optString("eoa").trim().lowercase() == unlockEoa
-                        ) {
-                            IncomingUnlockFlow.unlockOk(unlockCallId, unlockEoa)
-                        }
+                    // The SDK wraps the ack as {action:"chatModuleEvent", event:{type:"ack", reqId, ok:true, result:{unlocked:true, eoa}}}.
+                    // J51: the envelope is unwrapped inside UnlockAckEnvelope; reading the top level never matched.
+                    if (unlockCallId.isNotBlank() && UnlockAckEnvelope.isUnlockOk(payload, rid?.toString(), unlockEoa)) {
+                        IncomingUnlockFlow.unlockOk(unlockCallId, unlockEoa)
                     }
                     sdkOut(payload)
                     // Cold-start protocol 2/3: an ok ack starts the account's SDK initialisation, off this thread.
