@@ -49,6 +49,9 @@ object BeamioNativeChatHooks {
     /** Activities of this app that are started (visible). Main thread. */
     private var startedActivities = 0
 
+    /** Cold-start wake claim for this process (protocol 2/3). */
+    private val coldStartClaim = AtomicBoolean(false)
+
     /**
      * The app does not run in the background: tell the chat module when the
      * app goes to the background (no activity visible) and comes back. The
@@ -60,7 +63,11 @@ object BeamioNativeChatHooks {
         application.registerActivityLifecycleCallbacks(object : android.app.Application.ActivityLifecycleCallbacks {
             override fun onActivityStarted(activity: android.app.Activity) {
                 startedActivities += 1
-                if (startedActivities == 1) BeamioConetChatModule.appForeground(app, activity.javaClass.simpleName)
+                if (startedActivities == 1) {
+                    BeamioConetChatModule.appForeground(app, activity.javaClass.simpleName)
+                    // Once per process, off this thread, and only while the current wallet is readable and valid.
+                    ChatStartTrigger.coldStartWake(app, coldStartClaim)
+                }
             }
 
             override fun onActivityStopped(activity: android.app.Activity) {
