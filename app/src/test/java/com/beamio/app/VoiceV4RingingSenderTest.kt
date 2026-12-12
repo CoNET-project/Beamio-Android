@@ -6,6 +6,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -18,17 +19,18 @@ class VoiceV4RingingSenderTest {
     private val callerRoute = "route-for-caller"
     private val callerUserPgp = "caller-user-public-key"
 
+    private enum class RingState { RINGING, CANCELLED, ENDED, ANSWERED, BUSY }
+
     private data class Captured(
         val plain: JSONObject,
         val armor: String,
         val material: VoiceV4RingingMaterial,
-        val noPush: Boolean,
     )
 
     private class Rig(
         private val route: String = "route-for-caller",
     ) {
-        var stillRinging = true
+        var ringState = RingState.RINGING
         var offerError: String? = null
         var material: VoiceV4RingingMaterial? = VoiceV4RingingMaterial(
             "0x" + "ab".repeat(20), "caller-user-public-key", route,
@@ -41,7 +43,7 @@ class VoiceV4RingingSenderTest {
         var time = 1_765_000_000_000L
         val sender = VoiceV4RingingSender(
             verifyOffer = { _, _, _ -> offerError },
-            isStillRinging = { _, _ -> stillRinging },
+            isStillRinging = { _, _ -> ringState == RingState.RINGING },
             resolveMaterial = { material },
             fingerprintMatches = { fingerprintOk },
             encryptInner = { plain, _ ->
@@ -49,7 +51,7 @@ class VoiceV4RingingSenderTest {
             },
             deliver = { armor, sentMaterial ->
                 val plain = armor.substringAfter("\n", "")
-                sends += Captured(JSONObject(plain), armor, sentMaterial, true)
+                sends += Captured(JSONObject(plain), armor, sentMaterial)
                 deliveryResults.removeFirstOrNull() ?: true
             },
             clock = { time },
@@ -77,15 +79,28 @@ class VoiceV4RingingSenderTest {
         assertTrue(VoiceV4PreconnectGuard.valid(sent.plain, local, caller, now))
         assertEquals(callerUserPgp, sent.material.callerUserPgp)
         assertEquals(callerRoute, sent.material.callerRoute)
-        assertTrue(sent.noPush)
         val hostSource = File("src/main/java/com/beamio/app/VoiceV4Ringing.kt").readText()
         assertTrue(hostSource.contains("material.localEoa, material.callerUserPgp, material.callerRoute, noPush = true"))
         assertTrue(hostSource.contains("encryptInner(text, channelArmor)"))
     }
 
     @Test
+    fun hostRingingCallbacksAreWiredForBothV4EntryPoints() {
+        val coldSource = File("src/main/java/com/beamio/app/VoiceV4ColdOffer.kt").readText()
+        assertTrue(coldSource.contains(
+            "onRingingEntered = { VoiceV4Ringing.sendIfNeeded(app, offer, admission) }",
+        ))
+
+        val mainSource = File("src/main/java/com/beamio/app/MainActivity.kt").readText()
+        val ringBlock = mainSource.substringAfter("override fun ring(").substringBefore("override fun dial(")
+        assertTrue(ringBlock.contains("val heldOffer = voiceV4.heldOffer(call.callId, call.sessionId)"))
+        assertTrue(ringBlock.contains("onRingingEntered = {"))
+        assertTrue(ringBlock.contains("if (heldOffer != null) VoiceV4Ringing.sendIfNeeded("))
+    }
+
+    @Test
     fun busyActiveCall_doesNotSendRinging() {
-        val rig = Rig().apply { stillRinging = false }
+        val rig = Rig().apply { ringState = RingState.BUSY }
         assertFalse(rig.send())
         assertEquals(0, rig.sends.size)
     }
@@ -106,32 +121,99 @@ class VoiceV4RingingSenderTest {
 
     @Test
     fun peerCancelledOrEndedOrAnswered_doesNotSendRinging() {
-        for (active in listOf(false)) {
-            val rig = Rig().apply { stillRinging = active }
+        for (state in listOf(RingState.CANCELLED, RingState.ENDED, RingState.ANSWERED)) {
+            val rig = Rig().apply { ringState = state }
             assertFalse(rig.send())
             assertEquals(0, rig.sends.size)
         }
+        val coldSource = File("src/main/java/com/beamio/app/VoiceV4ColdOffer.kt").readText()
+        val liveGuard = coldSource.substringAfter("fun isRingingUnanswered(").substringBefore("\n    }")
+        assertTrue(liveGuard.contains("BeamioIncomingPushGate.endPushSeen"))
+        assertTrue(liveGuard.contains("BeamioTelecomService.wasVoiceV4Ended"))
+        assertTrue(liveGuard.contains("BeamioTelecomService.isIncomingClosed"))
+        assertTrue(liveGuard.contains("BeamioTelecomService.isIncomingAnsweredAny"))
+        assertTrue(liveGuard.contains("BeamioTelecomService.isIncomingRinging"))
+        assertTrue(liveGuard.contains("BeamioNativeBusy.isBusyExcluding"))
     }
 
     @Test
     fun callOrSessionMismatchOrExpiredOrUnverified_doesNotSendRinging() {
-        val cases = listOf(
-            offer().put("callId", "ABC"),
-            offer().put("sessionId", "3".repeat(32)).put("callId", "3".repeat(32)),
-            offer().put("to", caller),
-            offer().put("expiresAt", now),
-        )
-        cases.forEach { invalid ->
-            val rig = Rig()
-            assertFalse(rig.send(invalid))
-            assertEquals(0, rig.sends.size)
+        val senderSource = File("src/main/java/com/beamio/app/VoiceV4Ringing.kt").readText()
+        assertTrue(senderSource.contains("!ID.matches(sessionId)"))
+        assertTrue(senderSource.contains("offer.optString(\"from\") == localEoa"))
+        assertTrue(senderSource.contains("material.localEoa != localEoa"))
+        val malformedSession = offer().put("sessionId", "A".repeat(32))
+        val malformedSessionRig = Rig()
+        assertFalse(malformedSessionRig.send(malformedSession))
+        assertEquals(0, malformedSessionRig.sends.size)
+
+        val malformedCall = offer().put("callId", "ABC")
+        val malformedCallRig = Rig()
+        assertFalse(malformedCallRig.send(malformedCall))
+        assertEquals(0, malformedCallRig.sends.size)
+
+        val sameIds = offer().put("sessionId", "3".repeat(32)).put("callId", "3".repeat(32))
+        val sameIdsRig = Rig()
+        assertFalse(sameIdsRig.send(sameIds))
+        assertEquals(0, sameIdsRig.sends.size)
+
+        val wrongRecipient = offer().put("to", caller)
+        val wrongRecipientRig = Rig()
+        assertFalse(wrongRecipientRig.send(wrongRecipient))
+        assertEquals(0, wrongRecipientRig.sends.size)
+
+        val selfCaller = offer().put("from", local)
+        val selfCallerRig = Rig()
+        assertFalse(selfCallerRig.send(selfCaller))
+        assertEquals(0, selfCallerRig.sends.size)
+
+        val expired = offer().put("expiresAt", now)
+        val expiredRig = Rig()
+        assertFalse(expiredRig.send(expired))
+        assertEquals(0, expiredRig.sends.size)
+
+        val ringWindowExpired = offer().put("expiresAt", now + 120_000L)
+        val ringWindowExpiredRig = Rig().apply { time = now + 60_000L }
+        assertFalse(ringWindowExpiredRig.send(ringWindowExpired))
+        assertEquals(0, ringWindowExpiredRig.sends.size)
+
+        val wrongLocalMaterialRig = Rig().apply {
+            material = VoiceV4RingingMaterial(caller, callerUserPgp, callerRoute)
         }
+        assertFalse(wrongLocalMaterialRig.send())
+        assertEquals(0, wrongLocalMaterialRig.sends.size)
+
         val unverified = Rig().apply { offerError = "signature_invalid" }
         assertFalse(unverified.send())
         assertEquals(0, unverified.sends.size)
         val badFingerprint = Rig().apply { fingerprintOk = false }
         assertFalse(badFingerprint.send())
         assertEquals(0, badFingerprint.sends.size)
+    }
+
+    @Test
+    fun actualFingerprintMismatch_doesNotSendRinging() {
+        val invalidPublicArmor = "-----BEGIN PGP PUBLIC KEY BLOCK-----\ngarbage\n-----END PGP PUBLIC KEY BLOCK-----"
+        var sends = 0
+        val sender = VoiceV4RingingSender(
+            verifyOffer = { _, _, _ -> null },
+            isStillRinging = { _, _ -> true },
+            resolveMaterial = { VoiceV4RingingMaterial(local, callerUserPgp, callerRoute) },
+            fingerprintMatches = { incoming ->
+                val cv = incoming.optJSONObject("cv") ?: return@VoiceV4RingingSender false
+                VoicePgpArmorFingerprint.of(cv.optString("tempPgpArmor")) == cv.optString("tempPgpFpr")
+            },
+            encryptInner = { plain, _ -> "-----BEGIN PGP MESSAGE-----\n$plain" },
+            deliver = { _, _ -> sends++; true },
+            clock = { now },
+            pause = {},
+        )
+        val badOffer = offer().put("cv", JSONObject()
+            .put("tempPgpArmor", invalidPublicArmor)
+            .put("tempPgpFpr", "a".repeat(40)))
+        assertNull(VoicePgpArmorFingerprint.of(invalidPublicArmor))
+        assertFalse(sender.sendIfNeeded(badOffer, local))
+        assertEquals(0, sends)
     }
 
     @Test
@@ -203,8 +285,11 @@ class VoiceV4RingingSenderTest {
         assertTrue(body.contains("onRingingEntered: (() -> Unit)? = null"))
         assertTrue(body.contains("runCatching { onRingingEntered?.invoke() }"))
         assertTrue(body.contains("if (submitTelecom) runCatching { onRingingEntered?.invoke() }"))
-        val earlyReturnArea = body.substringBefore("val callKeys = callerLookupKeys")
+        val earlyReturnArea = body.substringBefore("if (submitTelecom && activeConnections.isEmpty())")
         assertFalse(earlyReturnArea.contains("onRingingEntered?.invoke()"))
+        assertTrue(earlyReturnArea.contains("wasBusyRejected(callId, sessionId)"))
+        assertTrue(earlyReturnArea.contains("BeamioNativeBusy.isBusyExcluding(listOf(callId, sessionId, nativeCallId))"))
+        assertTrue(earlyReturnArea.contains("incomingAnswered(callId, sessionId) || incomingAnswered(nativeCallId, sessionId)"))
         val repeatArea = body.substringAfter("if (!refresh) {").substringBefore("// Fallback path")
         assertFalse(repeatArea.contains("onRingingEntered?.invoke()"))
     }
