@@ -1,0 +1,521 @@
+{
+  "source": "CONTRACT-V4 r7 §1, §2.2, §2.6, §3; B6 page §1 R3-P1, §2 P1' structure, §3 R3-P2, A1-1, A1-2; D536 r3 sections 2 and 7; relay and mailbox keys are test-only public fixtures (fixtures/test-only-relay-pgp.json)",
+  "rules": {
+    "calleeOrder": "callee order (B6 §3 A1-1): verify closed set and signature; busy judgment (busy: reply busy, not declined); key judgment (mismatch: silent as before, not declined); relay public key check (failure: declined once per callId, no ring, no push)",
+    "channelClosedSet": "offer.cv/cV and accept.ev/eV all use {sid,key,wk,temp,tempPgpFpr,tempPgpArmor?,auth,relayArmor}; no relay label key; no pay key anywhere in offer or accept",
+    "channelLineSuffix": " relayArmorSha256:<sha256 of the relayArmor UTF-8 text, lowercase hex>",
+    "relayArmorFormat": "one OpenPGP public key, a single primary key, no PRIVATE KEY block, has an encryption subkey, at most 8192 UTF-8 bytes, not the mailbox route key of either call party",
+    "readyRelayValue": "ready.voiceRelay / videoRelay = uppercase hex keyID of the encryption subkey of the announced relayArmor (equals the infrastructure node table domain); the receiver derives the keyID from the announced armor and requires equality",
+    "infrastructureCheck": "after the format check the announced public key must be a chain-registered infrastructure node PGP key (wire/infra-node-table.json); a miss triggers one on-demand refresh of at most 8000 ms, then re-judged",
+    "onFailure": "callee (offer, before ringing): no ring, send voice_call_reject_v1 reason \"declined\" (A1-1), once per callId, no push; caller (after accept): F7 = local connection_lost plus one plaintext 9-key voice_end_v1 (proto 4) to the peer main mailbox, no ready is sent; the SDK verify result returns the new failure value written here as the placeholder <relay_key_check_failed> (A1-2; the name is proposed by the SDK implementation order and registered after the PM review)",
+    "failureClasses": "relay public key check failure (A1-1 declined on callee / F7 on caller / SDK returns <relay_key_check_failed>) applies only after closed-set and signature pass, and covers a relayArmor that fails the format/mailbox check or is not a chain-registered infrastructure node key; silent drop (B6 §3; no ring, no declined, no F7, no <relay_key_check_failed>) covers missing fields, closed-set violations (extra or unknown keys, legacy relay label, *_pay), and signature failures"
+  },
+  "sdkFailureValue": {
+    "placeholder": "<relay_key_check_failed>",
+    "note": "name is proposed by the SDK implementation order and registered by the PM after review (A1-2, B6 §3); not named by this vector set"
+  },
+  "mailboxKeys": {
+    "caller": {
+      "keyID": "47C7AB79A4DF51CA",
+      "fingerprint": "21bbbd0514c607712c9d1dad1bfd32c1b3433339"
+    },
+    "callee": {
+      "keyID": "E450437DC69A282C",
+      "fingerprint": "8a035fc50615d9579626f367c2073552dd5b5b74"
+    }
+  },
+  "relayFixtures": {
+    "cv": {
+      "keyID": "EEE5F14679F8B461",
+      "fingerprint": "4d69df511e3ca4d1679dbc20ac12121d156e0f7c",
+      "armorBytes": 811,
+      "relayArmorSha256": "3e985d73eeb8cb94e5ad35efc5b27f9f46bee58aa98adc2f1462b6b68936d604"
+    },
+    "cV": {
+      "keyID": "B9E7CF24948FDA17",
+      "fingerprint": "f5b129a50d19db6dd8f12eb990095cc3a033aed2",
+      "armorBytes": 811,
+      "relayArmorSha256": "e6077e927bd9962602c118694d64bba6f34d27dcb7281337d60943fcbfbbb5d7"
+    },
+    "ev": {
+      "keyID": "1C6E08F30B2C01CE",
+      "fingerprint": "64fe1e1c0ac20c1aaa0f7866a3e424ab3dce2200",
+      "armorBytes": 811,
+      "relayArmorSha256": "0cfa8ae7dba4c1f0a01be1896588d4d24b053ed0a413c960eb620e3961a1d896"
+    },
+    "eV": {
+      "keyID": "B95965BFE5EB3AE9",
+      "fingerprint": "00f1f7f87bc7b30ae436f8907662cc8133008ee7",
+      "armorBytes": 811,
+      "relayArmorSha256": "f291f29cbfa952338218fe825d5e97d746380dda981ca030929f699484d5dacd"
+    }
+  },
+  "positive": {
+    "offerChannels": {
+      "cv": {
+        "relayArmorSha256": "3e985d73eeb8cb94e5ad35efc5b27f9f46bee58aa98adc2f1462b6b68936d604",
+        "keyID": "EEE5F14679F8B461"
+      },
+      "cV": {
+        "relayArmorSha256": "e6077e927bd9962602c118694d64bba6f34d27dcb7281337d60943fcbfbbb5d7",
+        "keyID": "B9E7CF24948FDA17"
+      }
+    },
+    "acceptChannels": {
+      "ev": {
+        "relayArmorSha256": "0cfa8ae7dba4c1f0a01be1896588d4d24b053ed0a413c960eb620e3961a1d896",
+        "keyID": "1C6E08F30B2C01CE"
+      },
+      "eV": {
+        "relayArmorSha256": "f291f29cbfa952338218fe825d5e97d746380dda981ca030929f699484d5dacd",
+        "keyID": "B95965BFE5EB3AE9"
+      }
+    },
+    "formatCheckAllRoles": "pass",
+    "infrastructureCheckAllRoles": "pass (wire/infra-node-table.json)"
+  },
+  "ready": {
+    "caller": {
+      "canonical": "CoNET voice_frame_v2\ntype:voice_channel_ready_v3\ncallId:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1\nsessionId:b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2\nfrom:0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a\nat:1796256002000\nseq:1\nvoiceRelay:EEE5F14679F8B461\nvideoRelay:B9E7CF24948FDA17",
+      "canonicalUtf8Hex": "436f4e455420766f6963655f6672616d655f76320a747970653a766f6963655f6368616e6e656c5f72656164795f76330a63616c6c49643a61316131613161316131613161316131613161316131613161316131613161310a73657373696f6e49643a62326232623262326232623262326232623262326232623262326232623262320a66726f6d3a3078313965376533373665376332313362376537653765343663633730613564643038366461666632610a61743a313739363235363030323030300a7365713a310a766f69636552656c61793a454545354631343637394638423436310a766964656f52656c61793a42394537434632343934384644413137",
+      "canonicalSha256": "cb30fd09010f4a45d328858229d075fca48a256fc4f0ed116ee7489d64f38b6a",
+      "sig": "0xc4440c0e72725246e340c22d83b146afd95f0db1e4de461e95c9a7b05b40473a463d54bd81a03b894dc770f6c3c800f9341f5bb487b21ba32eb0ce8a637e96c71b",
+      "recovered": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a",
+      "body": {
+        "type": "voice_channel_ready_v3",
+        "callId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "sessionId": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "from": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a",
+        "at": 1796256002000,
+        "seq": 1,
+        "voiceRelay": "EEE5F14679F8B461",
+        "videoRelay": "B9E7CF24948FDA17",
+        "sig": "0xc4440c0e72725246e340c22d83b146afd95f0db1e4de461e95c9a7b05b40473a463d54bd81a03b894dc770f6c3c800f9341f5bb487b21ba32eb0ce8a637e96c71b"
+      }
+    },
+    "callee": {
+      "canonical": "CoNET voice_frame_v2\ntype:voice_channel_ready_v3\ncallId:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1\nsessionId:b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2\nfrom:0x1563915e194d8cfba1943570603f7606a3115508\nat:1796256002000\nseq:1\nvoiceRelay:1C6E08F30B2C01CE\nvideoRelay:B95965BFE5EB3AE9",
+      "canonicalUtf8Hex": "436f4e455420766f6963655f6672616d655f76320a747970653a766f6963655f6368616e6e656c5f72656164795f76330a63616c6c49643a61316131613161316131613161316131613161316131613161316131613161310a73657373696f6e49643a62326232623262326232623262326232623262326232623262326232623262320a66726f6d3a3078313536333931356531393464386366626131393433353730363033663736303661333131353530380a61743a313739363235363030323030300a7365713a310a766f69636552656c61793a314336453038463330423243303143450a766964656f52656c61793a42393539363542464535454233414539",
+      "canonicalSha256": "c52c449792360f061de44db6e8d000bacca7c2702849312f7d4e912661ac653d",
+      "sig": "0xf1a1704a46ec92d30aa3ae42a128f0e19bcbd0961d9f7b94ed7166ccf93052f02aca6e00251ef3a83fbaa3dfec94d3f47218d5dcff967276fbb692463b3a67091b",
+      "recovered": "0x1563915e194d8cfba1943570603f7606a3115508",
+      "body": {
+        "type": "voice_channel_ready_v3",
+        "callId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "sessionId": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "from": "0x1563915e194d8cfba1943570603f7606a3115508",
+        "at": 1796256002000,
+        "seq": 1,
+        "voiceRelay": "1C6E08F30B2C01CE",
+        "videoRelay": "B95965BFE5EB3AE9",
+        "sig": "0xf1a1704a46ec92d30aa3ae42a128f0e19bcbd0961d9f7b94ed7166ccf93052f02aca6e00251ef3a83fbaa3dfec94d3f47218d5dcff967276fbb692463b3a67091b"
+      }
+    },
+    "expectCaller": "accept when from=caller; voiceRelay/videoRelay equal the keyIDs derived from offer.cv/cV relayArmor and match the regex",
+    "expectCallee": "accept when from=callee; values equal the keyIDs derived from accept.ev/eV relayArmor"
+  },
+  "relayRegex": [
+    {
+      "value": "EEE5F14679F8B461",
+      "expect": "accept"
+    },
+    {
+      "value": "A",
+      "expect": "accept"
+    },
+    {
+      "value": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "expect": "accept"
+    },
+    {
+      "value": "eee5f14679f8b461",
+      "expect": "reject"
+    },
+    {
+      "value": "-TESTNODE",
+      "expect": "reject"
+    },
+    {
+      "value": "TESTNODE-",
+      "expect": "reject"
+    },
+    {
+      "value": "203.0.113.7",
+      "expect": "reject"
+    },
+    {
+      "value": "TEST_NODE",
+      "expect": "reject"
+    },
+    {
+      "value": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "expect": "reject"
+    },
+    {
+      "value": "",
+      "expect": "reject"
+    }
+  ],
+  "negative": [
+    {
+      "id": "offer-cv-missing-relayArmor",
+      "mutation": "delete offer.cv.relayArmor",
+      "expect": "silent drop (B6 §3): closed set, checked before the signature; not a relay public key check failure: no declined, no F7, no <relay_key_check_failed>"
+    },
+    {
+      "id": "offer-cV-missing-relayArmor",
+      "mutation": "delete offer.cV.relayArmor",
+      "expect": "silent drop (B6 §3): closed set, checked before the signature; not a relay public key check failure: no declined, no F7, no <relay_key_check_failed>"
+    },
+    {
+      "id": "accept-ev-missing-relayArmor",
+      "mutation": "delete accept.ev.relayArmor",
+      "expect": "silent drop (B6 §3): closed set, rejected before the callback is verified; no declined, no F7, no <relay_key_check_failed>"
+    },
+    {
+      "id": "accept-eV-missing-relayArmor",
+      "mutation": "delete accept.eV.relayArmor",
+      "expect": "silent drop (B6 §3): closed set, rejected before the callback is verified; no declined, no F7, no <relay_key_check_failed>"
+    },
+    {
+      "id": "offer-legacy-relay-label-field",
+      "mutation": "offer.cv.relay=\"TESTNODE1\" added next to relayArmor (extra/legacy key)",
+      "expect": "silent drop (B6 §3): closed set, extra key rejected before signature; no declined, no F7, no <relay_key_check_failed>"
+    },
+    {
+      "id": "legacy-relay-label-field",
+      "mutation": "accept.ev.relay=\"TESTNODE1\" added next to relayArmor (pre-r7 label key)",
+      "expect": "silent drop (B6 §3): closed set; the old relay label key is no longer allowed on any channel; no declined, no F7, no <relay_key_check_failed>"
+    },
+    {
+      "id": "relayArmor-not-pgp",
+      "side": "callee",
+      "mutation": "offer.cv.relayArmor = \"not-a-pgp-key\"",
+      "mutatedRelayArmor": "not-a-pgp-key",
+      "target": "offer.cv.relayArmor",
+      "resignedChansDigest": "af63c81fba566d21430ae332fa9846dc17b30f5251e8905b5bda191af20d1eae",
+      "resignedSig": "0xa37c29301f66ff6f8c24f5bde956aa45b9b97e30663b2a3d12a87bcd003d5c8953b1747e5b133c34346b456c7b47c0ef523bbde5fe046ca65ab88259fdd2e0ed1c",
+      "checkReason": "not_pgp",
+      "sdkResult": "<relay_key_check_failed>",
+      "expectCallee": "relay public key check failed: do not ring; auto-reply voice_call_reject_v1 reason \"declined\" once per callId, no push (A1-1); SDK verify returns <relay_key_check_failed>",
+      "expectCaller": "same defect in accept.ev/eV: F7 = local connection_lost plus one plaintext 9-key voice_end_v1 (proto 4) to the peer main mailbox; no ready; SDK verify returns <relay_key_check_failed>",
+      "expect": "relay public key check failed on verified offer (malformed, private-block, multi-key, subkey-missing, or oversize relayArmor cannot be a registered infrastructure node key; a party mailbox key is forbidden as a call relay): callee no ring + declined (A1-1), SDK <relay_key_check_failed> (single-point change; re-signed so the signature is valid)"
+    },
+    {
+      "id": "relayArmor-private-key-block",
+      "side": "callee",
+      "mutation": "offer.cv.relayArmor = PRIVATE KEY block of a test-only key (fixtures/test-only-pgp.json); a private block is never accepted even if it parses",
+      "mutatedRelayArmor": "-----BEGIN PGP PRIVATE KEY BLOCK-----\n\nxVgEaxCSKhYJKwYBBAHaRw8BAQdASTXvR5duaf/8+Etiws7Uc2MwfoDQDPcE\nCcZ87jvl+GQAAPwJvAZoymQXAZLwukWoyC9UtHb4EzBuD+f9EnuzQFbbkA/w\nzQ9WNCBjdiBURVNUIE9OTFnCwBMEExYKAIUFgmsQkioDCwkHCRA+vIYjtf97\n50UUAAAAAAAcACBzYWx0QG5vdGF0aW9ucy5vcGVucGdwanMub3Jnkhlh5AvY\nLTSxzqsXkk1Q8eCK2VaEvLAw3hhUDEgzgB8FFQoIDgwEFgACAQIZAQKbAwIe\nARYhBK2P25brF8jqu78hyD68hiO1/3vnAABDbQEAo40ZbxSskE40rOjFT+kN\nBbOOvMs3WC0cHYHYbOxlyKUA+QHYpdnxvsDkfzhRqx54r6EzC/AQ62CfVw1o\nstiVsW0Mx10EaxCSKhIKKwYBBAGXVQEFAQEHQDUnTOkWca0ojAP9koMy0QV9\n9iqp5r3ThRdJDXmd2ihrAwEIBwAA/0NS8wzbancL1L4OpbdEe2eFdYqLrPkE\nWwX/Qfg4ClwAD2rCvgQYFgoAcAWCaxCSKgkQPryGI7X/e+dFFAAAAAAAHAAg\nc2FsdEBub3RhdGlvbnMub3BlbnBncGpzLm9yZ3AZvIqmqMmGfgZanaCR3stn\n5FnaGj9QlYC2mICCZqCmApsMFiEErY/blusXyOq7vyHIPryGI7X/e+cAAFLe\nAP9xGCoXbzD4OCtQ0AOKPWU3bkL2NMxGjhhJNtgcO1OiHgEAwWLepcxN3Dcs\n8X/6zOXRTmGDJZyxGgMFZd2mBRx8dw4=\n=Swvx\n-----END PGP PRIVATE KEY BLOCK-----\n",
+      "target": "offer.cv.relayArmor",
+      "resignedChansDigest": "8ebcbd8dca1d2779687d7b1be2f23c308b7b70d9adc6cb2782d625f73aa224a0",
+      "resignedSig": "0x2275306a36946379932162b3ae02078daaaacdfa1dfcda2782816520427cb345763d508ced1cc62d90744848e7cf75b300d3c23698b993f7f518fba8d9bb7da51c",
+      "checkReason": "private_key_block",
+      "sdkResult": "<relay_key_check_failed>",
+      "expectCallee": "relay public key check failed: do not ring; auto-reply voice_call_reject_v1 reason \"declined\" once per callId, no push (A1-1); SDK verify returns <relay_key_check_failed>",
+      "expectCaller": "same defect in accept.ev/eV: F7 = local connection_lost plus one plaintext 9-key voice_end_v1 (proto 4) to the peer main mailbox; no ready; SDK verify returns <relay_key_check_failed>",
+      "expect": "relay public key check failed on verified offer (malformed, private-block, multi-key, subkey-missing, or oversize relayArmor cannot be a registered infrastructure node key; a party mailbox key is forbidden as a call relay): callee no ring + declined (A1-1), SDK <relay_key_check_failed> (single-point change; re-signed so the signature is valid)"
+    },
+    {
+      "id": "relayArmor-two-keys",
+      "side": "callee",
+      "mutation": "offer.cv.relayArmor = one armor block holding two primary public keys (relay cv + relay cV)",
+      "mutatedRelayArmor": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nxjMEaxn7XBYJKwYBBAHaRw8BAQdAVXMT7dSlrKr8/BEsmQx9qQNwC/CnA89p\nLlQiNO8HNUHNFVI3IHJlbGF5IGN2IFRFU1QgT05MWcLAEwQTFgoAhQWCaxn7\nXAMLCQcJEKwSEh0Vbg98RRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5w\nZ3Bqcy5vcmc8Uu3z0aCkW3Vqm9W6JOm+JKKYEASRXvsrpWcP7xN1/QUVCggO\nDAQWAAIBAhkBApsDAh4BFiEETWnfUR48pNFnnbwgrBISHRVuD3wAAPquAP49\n8J5IdMPuw7Ls3bfVe4ZxCdnHiczYmzxCBSQ4zubD4AD/Xb8TDjsapKBxukyU\n0iiHeLwfZZHSXwdDOK4xOrvWLQzOOARrGftcEgorBgEEAZdVAQUBAQdAl4JW\nz0gep2JskbAO4T4zgeZnNNQMoZscGd8xg9XYUAYDAQgHwr4EGBYKAHAFgmsZ\n+1wJEKwSEh0Vbg98RRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bq\ncy5vcmdI+xdhlEwGvPMn13Obb3VAU59hpFe9MOE7/NDJ4QrqCwKbDBYhBE1p\n31EePKTRZ528IKwSEh0Vbg98AAAqYAEAlGcaA37MX0jynr+yO2BjnRSlgHiw\ntAe21kLoU37ZInkBANoVm7zLnNLBZ1h8HOh4NEreA8E0uVMdjFDg6d3Cz0gL\nxjMEaxn7XBYJKwYBBAHaRw8BAQdAojiHa6ZjbHFA5oICaUASD+8c4SWUu79b\nVXyhPRIP/07NFVI3IHJlbGF5IGNWIFRFU1QgT05MWcLAEwQTFgoAhQWCaxn7\nXAMLCQcJEJAJXMOgM67SRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5w\nZ3Bqcy5vcmccT61FXqDZ5qyqDEQdx4B1g8NpMm5R0fwYE8SJEOKcNQUVCggO\nDAQWAAIBAhkBApsDAh4BFiEE9bEppQ0Z223Y8S65kAlcw6AzrtIAAK9kAQDW\nuAXSEgET/Q7KNvaV6aEAyBr0G7+RZ2Wz8vRFWIVzDgEAvRh1xVECsmyy+Ull\nx0Xpl/M8C4vi2UZ9GbfVuFndYA3OOARrGftcEgorBgEEAZdVAQUBAQdAETdr\nEzPjvUAa4Knb1+SopPH19+PcES3AN40v8t+tWkQDAQgHwr4EGBYKAHAFgmsZ\n+1wJEJAJXMOgM67SRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bq\ncy5vcmeG8egYJvtV+6rNylf4ONB7yvFSnALdaCNqOjduWDZVMQKbDBYhBPWx\nKaUNGdtt2PEuuZAJXMOgM67SAACODAEA4c3md2viIlBTC3i9OtO0JKGXhYVG\nlRG9KANz8O5cQuwBAOVWtOIqXDTS5I1yd1Oq8jbnCXIUD22Hx0jvztMUxzUF\n-----END PGP PUBLIC KEY BLOCK-----\n",
+      "target": "offer.cv.relayArmor",
+      "resignedChansDigest": "75e761ee9ea2e7583df064b30657212d15988b9bd88457009315e88a8ec263ac",
+      "resignedSig": "0x3e01ecf565d6edbe8502b82345905243f5e85fa5c1f5e4aac681a47c47db52b37c8ec87344988da416fa8b1299292f1e29bbb3b49fd5e6834007176876ad61341b",
+      "checkReason": "multiple_keys",
+      "sdkResult": "<relay_key_check_failed>",
+      "expectCallee": "relay public key check failed: do not ring; auto-reply voice_call_reject_v1 reason \"declined\" once per callId, no push (A1-1); SDK verify returns <relay_key_check_failed>",
+      "expectCaller": "same defect in accept.ev/eV: F7 = local connection_lost plus one plaintext 9-key voice_end_v1 (proto 4) to the peer main mailbox; no ready; SDK verify returns <relay_key_check_failed>",
+      "expect": "relay public key check failed on verified offer (malformed, private-block, multi-key, subkey-missing, or oversize relayArmor cannot be a registered infrastructure node key; a party mailbox key is forbidden as a call relay): callee no ring + declined (A1-1), SDK <relay_key_check_failed> (single-point change; re-signed so the signature is valid)"
+    },
+    {
+      "id": "relayArmor-no-encryption-subkey",
+      "side": "callee",
+      "mutation": "offer.cv.relayArmor = relay cv public key with its subkeys removed (primary key only)",
+      "mutatedRelayArmor": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nxjMEaxn7XBYJKwYBBAHaRw8BAQdAVXMT7dSlrKr8/BEsmQx9qQNwC/CnA89p\nLlQiNO8HNUHNFVI3IHJlbGF5IGN2IFRFU1QgT05MWcLAEwQTFgoAhQWCaxn7\nXAMLCQcJEKwSEh0Vbg98RRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5w\nZ3Bqcy5vcmc8Uu3z0aCkW3Vqm9W6JOm+JKKYEASRXvsrpWcP7xN1/QUVCggO\nDAQWAAIBAhkBApsDAh4BFiEETWnfUR48pNFnnbwgrBISHRVuD3wAAPquAP49\n8J5IdMPuw7Ls3bfVe4ZxCdnHiczYmzxCBSQ4zubD4AD/Xb8TDjsapKBxukyU\n0iiHeLwfZZHSXwdDOK4xOrvWLQw=\n=nZdF\n-----END PGP PUBLIC KEY BLOCK-----\n",
+      "target": "offer.cv.relayArmor",
+      "resignedChansDigest": "5cbde54fa86dc94c7cc4ceeb7db80fb5edd5ee3bfb2813da457c3d6fb5b4ccd2",
+      "resignedSig": "0x6cb152860aa6520ba08288700508463201e174d7c8ff0e09f4377ce45eb8756f6dac1224cc72371a806888cdabae5ddf7b3e89edc5cc80592f59e35efb2a5ea71c",
+      "checkReason": "no_encryption_subkey",
+      "sdkResult": "<relay_key_check_failed>",
+      "expectCallee": "relay public key check failed: do not ring; auto-reply voice_call_reject_v1 reason \"declined\" once per callId, no push (A1-1); SDK verify returns <relay_key_check_failed>",
+      "expectCaller": "same defect in accept.ev/eV: F7 = local connection_lost plus one plaintext 9-key voice_end_v1 (proto 4) to the peer main mailbox; no ready; SDK verify returns <relay_key_check_failed>",
+      "expect": "relay public key check failed on verified offer (malformed, private-block, multi-key, subkey-missing, or oversize relayArmor cannot be a registered infrastructure node key; a party mailbox key is forbidden as a call relay): callee no ring + declined (A1-1), SDK <relay_key_check_failed> (single-point change; re-signed so the signature is valid)"
+    },
+    {
+      "id": "relayArmor-oversize",
+      "side": "callee",
+      "mutation": "offer.cv.relayArmor = relay cv armor plus an armor \"Comment:\" header, exactly 8193 UTF-8 bytes (limit is 8192); still parses as the same key",
+      "mutatedRelayArmor": "-----BEGIN PGP PUBLIC KEY BLOCK-----\nComment: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n\nxjMEaxn7XBYJKwYBBAHaRw8BAQdAVXMT7dSlrKr8/BEsmQx9qQNwC/CnA89p\nLlQiNO8HNUHNFVI3IHJlbGF5IGN2IFRFU1QgT05MWcLAEwQTFgoAhQWCaxn7\nXAMLCQcJEKwSEh0Vbg98RRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5w\nZ3Bqcy5vcmc8Uu3z0aCkW3Vqm9W6JOm+JKKYEASRXvsrpWcP7xN1/QUVCggO\nDAQWAAIBAhkBApsDAh4BFiEETWnfUR48pNFnnbwgrBISHRVuD3wAAPquAP49\n8J5IdMPuw7Ls3bfVe4ZxCdnHiczYmzxCBSQ4zubD4AD/Xb8TDjsapKBxukyU\n0iiHeLwfZZHSXwdDOK4xOrvWLQzOOARrGftcEgorBgEEAZdVAQUBAQdAl4JW\nz0gep2JskbAO4T4zgeZnNNQMoZscGd8xg9XYUAYDAQgHwr4EGBYKAHAFgmsZ\n+1wJEKwSEh0Vbg98RRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bq\ncy5vcmdI+xdhlEwGvPMn13Obb3VAU59hpFe9MOE7/NDJ4QrqCwKbDBYhBE1p\n31EePKTRZ528IKwSEh0Vbg98AAAqYAEAlGcaA37MX0jynr+yO2BjnRSlgHiw\ntAe21kLoU37ZInkBANoVm7zLnNLBZ1h8HOh4NEreA8E0uVMdjFDg6d3Cz0gL\n=Mlio\n-----END PGP PUBLIC KEY BLOCK-----\n",
+      "target": "offer.cv.relayArmor",
+      "resignedChansDigest": "bd39b7d937bf1aca6f5bc511c17a522adee4c30f48dfa8e5a8bb5af8b9dcdb8d",
+      "resignedSig": "0xe00f80579c7497c7ce1068ed3e7fbb37a061e9b22d46c008e7d3bea216d978470cb263c26ac03b3a0b9139ece770edd2d35d0901099c595a74ddc3092082c6bf1c",
+      "checkReason": "oversize",
+      "sdkResult": "<relay_key_check_failed>",
+      "expectCallee": "relay public key check failed: do not ring; auto-reply voice_call_reject_v1 reason \"declined\" once per callId, no push (A1-1); SDK verify returns <relay_key_check_failed>",
+      "expectCaller": "same defect in accept.ev/eV: F7 = local connection_lost plus one plaintext 9-key voice_end_v1 (proto 4) to the peer main mailbox; no ready; SDK verify returns <relay_key_check_failed>",
+      "expect": "relay public key check failed on verified offer (malformed, private-block, multi-key, subkey-missing, or oversize relayArmor cannot be a registered infrastructure node key; a party mailbox key is forbidden as a call relay): callee no ring + declined (A1-1), SDK <relay_key_check_failed> (single-point change; re-signed so the signature is valid)"
+    },
+    {
+      "id": "relayArmor-equals-own-mailbox",
+      "side": "callee",
+      "mutation": "offer.cv.relayArmor = the announcing sender's own (caller) mailbox route public key",
+      "mutatedRelayArmor": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nxjMEaxn7XBYJKwYBBAHaRw8BAQdAkLAS3EFsBDPzUaoKUGEgwufuPqDrh4tw\nFCJxuv1+N1rNG1I3IG1haWxib3ggY2FsbGVyIFRFU1QgT05MWcLAEwQTFgoA\nhQWCaxn7XAMLCQcJEBv9MsGzQzM5RRQAAAAAABwAIHNhbHRAbm90YXRpb25z\nLm9wZW5wZ3Bqcy5vcmfdooMmIEryYjYMUch+ABzkgiZ1SMQsIPwfPyxFqSfJ\nowUVCggODAQWAAIBAhkBApsDAh4BFiEEIbu9BRTGB3EsnR2tG/0ywbNDMzkA\nAPR/AQDFAUExdJBDBknErLsl5YyxQuFBm3THcOvulnWrXzKq6QEAoFQEv+sA\nUTOSyzq+tOijMeB56mkff6NPgpagqgds+gzOOARrGftcEgorBgEEAZdVAQUB\nAQdAcxUltHNdbmNRhFpucu38PxgRvKAL83QiSdGfC2wZvEMDAQgHwr4EGBYK\nAHAFgmsZ+1wJEBv9MsGzQzM5RRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9w\nZW5wZ3Bqcy5vcmdsCU6v8XMNsJs5OAH8vR++6KuN8wSX1p+7OlDgpKQaIgKb\nDBYhBCG7vQUUxgdxLJ0drRv9MsGzQzM5AADFqgEA9vUFQ7kxzT+xWNHInbzW\nkhXVFTmQohC0PyBll7PRJFwA/3z9LRm/MzML9ws2toWnsH5X2D5ZZq/GIwAf\ncnIstpAD\n=TwTg\n-----END PGP PUBLIC KEY BLOCK-----\n",
+      "target": "offer.cv.relayArmor",
+      "resignedChansDigest": "7b38acca6dc2f96c7e962be240d9401824c272442f7da82b36964a13fd03eb12",
+      "resignedSig": "0x8b7669a77187195753d2b9f57988cc535b9473328a1fe782110643c2ae98302628e6c843eceb337d9a6862094c1cbe6e0917667367e925f1db41bed04c278cae1c",
+      "checkReason": "equals_mailbox",
+      "sdkResult": "<relay_key_check_failed>",
+      "expectCallee": "relay public key check failed: do not ring; auto-reply voice_call_reject_v1 reason \"declined\" once per callId, no push (A1-1); SDK verify returns <relay_key_check_failed>",
+      "expectCaller": "same defect in accept.ev/eV: F7 = local connection_lost plus one plaintext 9-key voice_end_v1 (proto 4) to the peer main mailbox; no ready; SDK verify returns <relay_key_check_failed>",
+      "expect": "relay public key check failed on verified offer (malformed, private-block, multi-key, subkey-missing, or oversize relayArmor cannot be a registered infrastructure node key; a party mailbox key is forbidden as a call relay): callee no ring + declined (A1-1), SDK <relay_key_check_failed> (single-point change; re-signed so the signature is valid)"
+    },
+    {
+      "id": "relayArmor-equals-peer-mailbox",
+      "side": "callee",
+      "mutation": "offer.cv.relayArmor = the peer (callee) mailbox route public key",
+      "mutatedRelayArmor": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nxjMEaxn7XBYJKwYBBAHaRw8BAQdAJSgqKk+jMNUPdZz21mXj7Bbb8vbCXaHM\nHtcKx0czWr7NG1I3IG1haWxib3ggY2FsbGVlIFRFU1QgT05MWcLAEwQTFgoA\nhQWCaxn7XAMLCQcJEMIHNVLdW1t0RRQAAAAAABwAIHNhbHRAbm90YXRpb25z\nLm9wZW5wZ3Bqcy5vcmchmooEB90MfdC6AHATGRwpCO0JNHEmMdhTiIQfX/9T\nSAUVCggODAQWAAIBAhkBApsDAh4BFiEEigNfxQYV2VeWJvNnwgc1Ut1bW3QA\nAF7bAPsH5ZE/6ytP8Id/kc1JF+GyHIMP79wh8I855tkcIlttOAD+LMnIZdhD\nrok/dhNlTiQn9yO7sC7QkEl5UlEqVKl4bQXOOARrGftcEgorBgEEAZdVAQUB\nAQdADZJf8WxOYbNBHO+YoRjnHFj4TfF91Vfr7JkGc6110moDAQgHwr4EGBYK\nAHAFgmsZ+1wJEMIHNVLdW1t0RRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9w\nZW5wZ3Bqcy5vcmdSoh48XV2F9zxrFSdwcZxvOopKibZlREEN+Ad7Miqv8AKb\nDBYhBIoDX8UGFdlXlibzZ8IHNVLdW1t0AAC8mwEApB2v3anYw+em4y/bZcsZ\ncZnngNASGD41nr3Jwse8wNQBAL10r7kpxwKNskYt9WowE0p/YHvl+tiZviNn\nc1ORtZoG\n=3esS\n-----END PGP PUBLIC KEY BLOCK-----\n",
+      "target": "offer.cv.relayArmor",
+      "resignedChansDigest": "814a426190a59b1895d9f03f19300855125fce35ac98da84a6db18c2374eed67",
+      "resignedSig": "0x11d794a696ac4053a3ea10450250a0b00fd2cee139c90926707732472188545355ddc673a8aa8bef63d7e35f4faa8fb9679c2cfa4021031f60fdf3d72112ae1a1b",
+      "checkReason": "equals_mailbox",
+      "sdkResult": "<relay_key_check_failed>",
+      "expectCallee": "relay public key check failed: do not ring; auto-reply voice_call_reject_v1 reason \"declined\" once per callId, no push (A1-1); SDK verify returns <relay_key_check_failed>",
+      "expectCaller": "same defect in accept.ev/eV: F7 = local connection_lost plus one plaintext 9-key voice_end_v1 (proto 4) to the peer main mailbox; no ready; SDK verify returns <relay_key_check_failed>",
+      "expect": "relay public key check failed on verified offer (malformed, private-block, multi-key, subkey-missing, or oversize relayArmor cannot be a registered infrastructure node key; a party mailbox key is forbidden as a call relay): callee no ring + declined (A1-1), SDK <relay_key_check_failed> (single-point change; re-signed so the signature is valid)"
+    },
+    {
+      "id": "offer-cV-relayArmor-not-pgp",
+      "side": "callee",
+      "mutation": "offer.cV.relayArmor = \"not-a-pgp-key\" (video channel symmetry with accept.eV)",
+      "mutatedRelayArmor": "not-a-pgp-key",
+      "target": "offer.cV.relayArmor",
+      "resignedChansDigest": "0521b5cd86e2c639f2e89656d5f06326973a5a489f3b86f784be3d665f25aacb",
+      "resignedSig": "0x99771cd6b1b7b0cbcaef31cc64459778d31dba293e2252111b4e76a7e75033b025baf16c142e6e42e5831226ee0a18c0de20f8a636c143440bab27ccdae680641b",
+      "checkReason": "not_pgp",
+      "sdkResult": "<relay_key_check_failed>",
+      "expectCallee": "relay public key check failed: do not ring; auto-reply voice_call_reject_v1 reason \"declined\" once per callId, no push (A1-1); SDK verify returns <relay_key_check_failed>",
+      "expectCaller": "same defect in accept.ev/eV: F7 = local connection_lost plus one plaintext 9-key voice_end_v1 (proto 4) to the peer main mailbox; no ready; SDK verify returns <relay_key_check_failed>",
+      "expect": "relay public key check failed on verified offer (malformed, private-block, multi-key, subkey-missing, or oversize relayArmor cannot be a registered infrastructure node key; a party mailbox key is forbidden as a call relay): callee no ring + declined (A1-1), SDK <relay_key_check_failed> (single-point change; re-signed so the signature is valid)"
+    },
+    {
+      "id": "accept-relayArmor-not-pgp",
+      "side": "caller",
+      "mutation": "accept.ev.relayArmor = \"not-a-pgp-key\"",
+      "mutatedRelayArmor": "not-a-pgp-key",
+      "target": "accept.ev.relayArmor",
+      "resignedChansDigest": "fc29150b4cf43b1ba4208e7a754c3eb8896771855c771d3c9a3bb4dcd36e53f6",
+      "resignedSig": "0xb58828cc696d386c8fcbf73bd3f0059835bf3a18b089375f1de3e299754e9a425f6be25aec610e6eaeb6bf9274f0757dece6f221f21a9838a010a3dd5e2604731b",
+      "checkReason": "not_pgp",
+      "sdkResult": "<relay_key_check_failed>",
+      "expectCaller": "relay public key check failed: F7 = local connection_lost, 如已建立则 unlisten cv/cV, plus one plaintext 9-key voice_end_v1 (proto 4, NoPush) to the callee main mailbox; no ready is sent; SDK verify returns <relay_key_check_failed>",
+      "expect": "relay public key check failed on verified accept (malformed, private-block, multi-key, subkey-missing, or oversize relayArmor cannot be a registered infrastructure node key; a party mailbox key is forbidden as a call relay): caller F7 (connection_lost + plaintext 9-key voice_end_v1), no ready, SDK <relay_key_check_failed> (single-point change; re-signed so the signature is valid)"
+    },
+    {
+      "id": "accept-relayArmor-private-key-block",
+      "side": "caller",
+      "mutation": "accept.ev.relayArmor = PRIVATE KEY block of a test-only key (fixtures/test-only-pgp.json); a private block is never accepted even if it parses",
+      "mutatedRelayArmor": "-----BEGIN PGP PRIVATE KEY BLOCK-----\n\nxVgEaxCSKhYJKwYBBAHaRw8BAQdAtGHS6o99to0wZ51p9sBfL4lSIpsSRa8d\ngH0ujmwyNiUAAP9orZRzFnWkPDuQqazPXvB4HkRsIpTkfh+wLcIlJmhPyw+s\nzQ9WNCBldiBURVNUIE9OTFnCwBMEExYKAIUFgmsQkioDCwkHCRCmyA9GZjbm\nq0UUAAAAAAAcACBzYWx0QG5vdGF0aW9ucy5vcGVucGdwanMub3Jng9uuie9u\nE7vrtuGFaYJLAPZfZx0eFbS9oWGqLHmacmAFFQoIDgwEFgACAQIZAQKbAwIe\nARYhBB0Rmj4nfiHqTdLGA6bID0ZmNuarAAB4HwEAvBcdaREcooJ61ujwwgZ7\nGWS20z90Bmg+nEeIbDR4NyIBANUrWBMqwAVEO0x3rh8dJqEjPXU2L3pJ8itH\nSbnRVYIKx10EaxCSKhIKKwYBBAGXVQEFAQEHQCyjaNbMlMS+Fpz/kpVmrwHz\nErX3l0I3ujjcff+AKOELAwEIBwAA/3dyIutO3zW+gi8steEenbzp2g4Zr9Dm\n+3bC3DSZdA9QEf3CvgQYFgoAcAWCaxCSKgkQpsgPRmY25qtFFAAAAAAAHAAg\nc2FsdEBub3RhdGlvbnMub3BlbnBncGpzLm9yZ8QZPCWCxFFcdwKs5oG6nOLE\nQ3TBJvqKboCJZAPEsevnApsMFiEEHRGaPid+IepN0sYDpsgPRmY25qsAAFRc\nAQDWBLgWhZ/3pH7URybJmj7wR6ESbA/WXNc/wc99Q+EGxgEAwu2nZUsL3it4\nHI7BggjPtUTSpBl2E7XQapmOSn/psgk=\n=/1j6\n-----END PGP PRIVATE KEY BLOCK-----\n",
+      "target": "accept.ev.relayArmor",
+      "resignedChansDigest": "fd4c642463807db9aeb1439b5377f01b14a5ffd24cb7781f207f35367f557102",
+      "resignedSig": "0xfd275f6fd416282d2fd9e1ab3105fa0cc7cda4e296ab1a6c69bc3bc32468ed3b56f3dc1f8b6a180597ab65d33117fc8f77f33b65c5a34cf68d6b792f9b55a92c1b",
+      "checkReason": "private_key_block",
+      "sdkResult": "<relay_key_check_failed>",
+      "expectCaller": "relay public key check failed: F7 = local connection_lost, 如已建立则 unlisten cv/cV, plus one plaintext 9-key voice_end_v1 (proto 4, NoPush) to the callee main mailbox; no ready is sent; SDK verify returns <relay_key_check_failed>",
+      "expect": "relay public key check failed on verified accept (malformed, private-block, multi-key, subkey-missing, or oversize relayArmor cannot be a registered infrastructure node key; a party mailbox key is forbidden as a call relay): caller F7 (connection_lost + plaintext 9-key voice_end_v1), no ready, SDK <relay_key_check_failed> (single-point change; re-signed so the signature is valid)"
+    },
+    {
+      "id": "accept-relayArmor-two-keys",
+      "side": "caller",
+      "mutation": "accept.ev.relayArmor = one armor block holding two primary public keys (relay ev + relay eV)",
+      "mutatedRelayArmor": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nxjMEaxn7XBYJKwYBBAHaRw8BAQdAv2EqhQyv0sH0Xkk27wy6mjLBa9iz3S3C\nqAQuWGQbW6vNFVI3IHJlbGF5IGV2IFRFU1QgT05MWcLAEwQTFgoAhQWCaxn7\nXAMLCQcJEKPkJKs9ziIARRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5w\nZ3Bqcy5vcmfmoOCVktswP0AbtUVIXJgFIrDyYZmaQRZzIdISNzg+DgUVCggO\nDAQWAAIBAhkBApsDAh4BFiEEZP4eHArCDBqqD3hmo+Qkqz3OIgAAAE6jAQD6\nXU+nPOLjs5BZwc54K3JXxlFkVyfj7zek30apyK9XIwD+JuCb7lJVVqmvbqW0\nmN42xFBcMos2YCHVi4DlXmOrbwrOOARrGftcEgorBgEEAZdVAQUBAQdAprdS\npCyJRT58jDem8E9X7RJCnFOrfw7qmO1iyi8jNDkDAQgHwr4EGBYKAHAFgmsZ\n+1wJEKPkJKs9ziIARRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bq\ncy5vcmeFbX+4n4Ihsf47xOH1L+287KpE7YkXl0kgtmf+gA6rLwKbDBYhBGT+\nHhwKwgwaqg94ZqPkJKs9ziIAAABd0AEArTKZtPQfLCQP6GIoL4xjCHNJ7wtH\n3L7rWvSKvV5RaWIBALAg7MiieCkRW3ST/eQTaRYbSRRbqLFFw9Pkh9Hv7U4H\nxjMEaxn7XBYJKwYBBAHaRw8BAQdAZR758FS+EFVtNyMKlOdeO0CX2IupIG+6\nWg8PyvbsWwzNFVI3IHJlbGF5IGVWIFRFU1QgT05MWcLAEwQTFgoAhQWCaxn7\nXAMLCQcJEHZizIEzAI7nRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5w\nZ3Bqcy5vcmcmOirzWrW57fGVUxlsmL6EDTFksxO4Dk8lFg29uF1eBAUVCggO\nDAQWAAIBAhkBApsDAh4BFiEEAPH3+HvHswrkNviQdmLMgTMAjucAAA4pAQD8\nil0E9qBwZUjhNcPon2HILqBJb2VpqtijK7jb0HP0tQEA1oSRfldDwByk0zpM\nz4EBo3T5MOhvsS7xV5qKJCsLBgDOOARrGftcEgorBgEEAZdVAQUBAQdAvTif\n5upQMlm1Z9S4kGHb+yAT4S4WCrsT7EjXI3yAOTQDAQgHwr4EGBYKAHAFgmsZ\n+1wJEHZizIEzAI7nRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bq\ncy5vcmew6e4AdMpOncdg6Im6xKUp1G6ytlrdr3FtEbrjhW5kggKbDBYhBADx\n9/h7x7MK5Db4kHZizIEzAI7nAADUpwD/TEmTRwO2KueqEonB5lW6EvGTRPf+\n1fZEOv3DPwGMbtcA/11yRXi4rP/WJGPotGY1sAwv0xwDmkvKM9sRQfluOdcF\n-----END PGP PUBLIC KEY BLOCK-----\n",
+      "target": "accept.ev.relayArmor",
+      "resignedChansDigest": "3ddf528f89845033e4c8003d56d85ec02ebb18405dd642906a9cc1e0fb7cd649",
+      "resignedSig": "0xba29a7fae59f0371e36fc6ad6913c17c2790009414aa0fbd09407ecae9e3ef395c8ce0c684bf0adaf92f1fcac18c8de432a691c7f86991830cc97697d6c7d78f1b",
+      "checkReason": "multiple_keys",
+      "sdkResult": "<relay_key_check_failed>",
+      "expectCaller": "relay public key check failed: F7 = local connection_lost, 如已建立则 unlisten cv/cV, plus one plaintext 9-key voice_end_v1 (proto 4, NoPush) to the callee main mailbox; no ready is sent; SDK verify returns <relay_key_check_failed>",
+      "expect": "relay public key check failed on verified accept (malformed, private-block, multi-key, subkey-missing, or oversize relayArmor cannot be a registered infrastructure node key; a party mailbox key is forbidden as a call relay): caller F7 (connection_lost + plaintext 9-key voice_end_v1), no ready, SDK <relay_key_check_failed> (single-point change; re-signed so the signature is valid)"
+    },
+    {
+      "id": "accept-relayArmor-no-encryption-subkey",
+      "side": "caller",
+      "mutation": "accept.ev.relayArmor = relay ev public key with its subkeys removed (primary key only)",
+      "mutatedRelayArmor": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nxjMEaxn7XBYJKwYBBAHaRw8BAQdAv2EqhQyv0sH0Xkk27wy6mjLBa9iz3S3C\nqAQuWGQbW6vNFVI3IHJlbGF5IGV2IFRFU1QgT05MWcLAEwQTFgoAhQWCaxn7\nXAMLCQcJEKPkJKs9ziIARRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5w\nZ3Bqcy5vcmfmoOCVktswP0AbtUVIXJgFIrDyYZmaQRZzIdISNzg+DgUVCggO\nDAQWAAIBAhkBApsDAh4BFiEEZP4eHArCDBqqD3hmo+Qkqz3OIgAAAE6jAQD6\nXU+nPOLjs5BZwc54K3JXxlFkVyfj7zek30apyK9XIwD+JuCb7lJVVqmvbqW0\nmN42xFBcMos2YCHVi4DlXmOrbwo=\n=ZzlB\n-----END PGP PUBLIC KEY BLOCK-----\n",
+      "target": "accept.ev.relayArmor",
+      "resignedChansDigest": "3e023eeef88dd024e15b8cc1d19c73f7b57bb6d706f8d5dc118bd1a066305205",
+      "resignedSig": "0x8777186e8aa83dabc7f8dd0a4c42684eec7f394e5f8ecf683dc3b13c0faa2e990b57cd1657289a493dd6bcdeaf152a3a0625679c2ccc0acab464d95c482e32b61b",
+      "checkReason": "no_encryption_subkey",
+      "sdkResult": "<relay_key_check_failed>",
+      "expectCaller": "relay public key check failed: F7 = local connection_lost, 如已建立则 unlisten cv/cV, plus one plaintext 9-key voice_end_v1 (proto 4, NoPush) to the callee main mailbox; no ready is sent; SDK verify returns <relay_key_check_failed>",
+      "expect": "relay public key check failed on verified accept (malformed, private-block, multi-key, subkey-missing, or oversize relayArmor cannot be a registered infrastructure node key; a party mailbox key is forbidden as a call relay): caller F7 (connection_lost + plaintext 9-key voice_end_v1), no ready, SDK <relay_key_check_failed> (single-point change; re-signed so the signature is valid)"
+    },
+    {
+      "id": "accept-relayArmor-oversize",
+      "side": "caller",
+      "mutation": "accept.ev.relayArmor = relay ev armor plus an armor \"Comment:\" header, exactly 8193 UTF-8 bytes (limit is 8192); still parses as the same key",
+      "mutatedRelayArmor": "-----BEGIN PGP PUBLIC KEY BLOCK-----\nComment: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n\nxjMEaxn7XBYJKwYBBAHaRw8BAQdAv2EqhQyv0sH0Xkk27wy6mjLBa9iz3S3C\nqAQuWGQbW6vNFVI3IHJlbGF5IGV2IFRFU1QgT05MWcLAEwQTFgoAhQWCaxn7\nXAMLCQcJEKPkJKs9ziIARRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5w\nZ3Bqcy5vcmfmoOCVktswP0AbtUVIXJgFIrDyYZmaQRZzIdISNzg+DgUVCggO\nDAQWAAIBAhkBApsDAh4BFiEEZP4eHArCDBqqD3hmo+Qkqz3OIgAAAE6jAQD6\nXU+nPOLjs5BZwc54K3JXxlFkVyfj7zek30apyK9XIwD+JuCb7lJVVqmvbqW0\nmN42xFBcMos2YCHVi4DlXmOrbwrOOARrGftcEgorBgEEAZdVAQUBAQdAprdS\npCyJRT58jDem8E9X7RJCnFOrfw7qmO1iyi8jNDkDAQgHwr4EGBYKAHAFgmsZ\n+1wJEKPkJKs9ziIARRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bq\ncy5vcmeFbX+4n4Ihsf47xOH1L+287KpE7YkXl0kgtmf+gA6rLwKbDBYhBGT+\nHhwKwgwaqg94ZqPkJKs9ziIAAABd0AEArTKZtPQfLCQP6GIoL4xjCHNJ7wtH\n3L7rWvSKvV5RaWIBALAg7MiieCkRW3ST/eQTaRYbSRRbqLFFw9Pkh9Hv7U4H\n=2Ju7\n-----END PGP PUBLIC KEY BLOCK-----\n",
+      "target": "accept.ev.relayArmor",
+      "resignedChansDigest": "bc6019d7d2dfca53a0382bfa419991c561b25e9ff5e809d72cad3c5974a27a3b",
+      "resignedSig": "0xe1bbfdc9fca2216d2fc7842de6368ecaeefb31e391f70ec195c0de701b1a5add12ae8ee12d2653bd1ca87e5e488316529f20e1b8219ce488256b9e7626b678521b",
+      "checkReason": "oversize",
+      "sdkResult": "<relay_key_check_failed>",
+      "expectCaller": "relay public key check failed: F7 = local connection_lost, 如已建立则 unlisten cv/cV, plus one plaintext 9-key voice_end_v1 (proto 4, NoPush) to the callee main mailbox; no ready is sent; SDK verify returns <relay_key_check_failed>",
+      "expect": "relay public key check failed on verified accept (malformed, private-block, multi-key, subkey-missing, or oversize relayArmor cannot be a registered infrastructure node key; a party mailbox key is forbidden as a call relay): caller F7 (connection_lost + plaintext 9-key voice_end_v1), no ready, SDK <relay_key_check_failed> (single-point change; re-signed so the signature is valid)"
+    },
+    {
+      "id": "accept-relayArmor-equals-own-mailbox",
+      "side": "caller",
+      "mutation": "accept.ev.relayArmor = the announcing sender's own (callee) mailbox route public key",
+      "mutatedRelayArmor": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nxjMEaxn7XBYJKwYBBAHaRw8BAQdAJSgqKk+jMNUPdZz21mXj7Bbb8vbCXaHM\nHtcKx0czWr7NG1I3IG1haWxib3ggY2FsbGVlIFRFU1QgT05MWcLAEwQTFgoA\nhQWCaxn7XAMLCQcJEMIHNVLdW1t0RRQAAAAAABwAIHNhbHRAbm90YXRpb25z\nLm9wZW5wZ3Bqcy5vcmchmooEB90MfdC6AHATGRwpCO0JNHEmMdhTiIQfX/9T\nSAUVCggODAQWAAIBAhkBApsDAh4BFiEEigNfxQYV2VeWJvNnwgc1Ut1bW3QA\nAF7bAPsH5ZE/6ytP8Id/kc1JF+GyHIMP79wh8I855tkcIlttOAD+LMnIZdhD\nrok/dhNlTiQn9yO7sC7QkEl5UlEqVKl4bQXOOARrGftcEgorBgEEAZdVAQUB\nAQdADZJf8WxOYbNBHO+YoRjnHFj4TfF91Vfr7JkGc6110moDAQgHwr4EGBYK\nAHAFgmsZ+1wJEMIHNVLdW1t0RRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9w\nZW5wZ3Bqcy5vcmdSoh48XV2F9zxrFSdwcZxvOopKibZlREEN+Ad7Miqv8AKb\nDBYhBIoDX8UGFdlXlibzZ8IHNVLdW1t0AAC8mwEApB2v3anYw+em4y/bZcsZ\ncZnngNASGD41nr3Jwse8wNQBAL10r7kpxwKNskYt9WowE0p/YHvl+tiZviNn\nc1ORtZoG\n=3esS\n-----END PGP PUBLIC KEY BLOCK-----\n",
+      "target": "accept.ev.relayArmor",
+      "resignedChansDigest": "6d4c4f2fe71f2e8971cabc809443904c96b102e8d387bca7d23d28b76d7bcd35",
+      "resignedSig": "0x1f207455b40eb2b0b65915c9e17230112c82003e2e7af89920bc4530e89bf79a5bdbdde78e6e0af33a52ba48fe96f01e1069766cd4d1c5a8579172e0edba750c1c",
+      "checkReason": "equals_mailbox",
+      "sdkResult": "<relay_key_check_failed>",
+      "expectCaller": "relay public key check failed: F7 = local connection_lost, 如已建立则 unlisten cv/cV, plus one plaintext 9-key voice_end_v1 (proto 4, NoPush) to the callee main mailbox; no ready is sent; SDK verify returns <relay_key_check_failed>",
+      "expect": "relay public key check failed on verified accept (malformed, private-block, multi-key, subkey-missing, or oversize relayArmor cannot be a registered infrastructure node key; a party mailbox key is forbidden as a call relay): caller F7 (connection_lost + plaintext 9-key voice_end_v1), no ready, SDK <relay_key_check_failed> (single-point change; re-signed so the signature is valid)"
+    },
+    {
+      "id": "accept-relayArmor-equals-peer-mailbox",
+      "side": "caller",
+      "mutation": "accept.ev.relayArmor = the peer (caller) mailbox route public key",
+      "mutatedRelayArmor": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nxjMEaxn7XBYJKwYBBAHaRw8BAQdAkLAS3EFsBDPzUaoKUGEgwufuPqDrh4tw\nFCJxuv1+N1rNG1I3IG1haWxib3ggY2FsbGVyIFRFU1QgT05MWcLAEwQTFgoA\nhQWCaxn7XAMLCQcJEBv9MsGzQzM5RRQAAAAAABwAIHNhbHRAbm90YXRpb25z\nLm9wZW5wZ3Bqcy5vcmfdooMmIEryYjYMUch+ABzkgiZ1SMQsIPwfPyxFqSfJ\nowUVCggODAQWAAIBAhkBApsDAh4BFiEEIbu9BRTGB3EsnR2tG/0ywbNDMzkA\nAPR/AQDFAUExdJBDBknErLsl5YyxQuFBm3THcOvulnWrXzKq6QEAoFQEv+sA\nUTOSyzq+tOijMeB56mkff6NPgpagqgds+gzOOARrGftcEgorBgEEAZdVAQUB\nAQdAcxUltHNdbmNRhFpucu38PxgRvKAL83QiSdGfC2wZvEMDAQgHwr4EGBYK\nAHAFgmsZ+1wJEBv9MsGzQzM5RRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9w\nZW5wZ3Bqcy5vcmdsCU6v8XMNsJs5OAH8vR++6KuN8wSX1p+7OlDgpKQaIgKb\nDBYhBCG7vQUUxgdxLJ0drRv9MsGzQzM5AADFqgEA9vUFQ7kxzT+xWNHInbzW\nkhXVFTmQohC0PyBll7PRJFwA/3z9LRm/MzML9ws2toWnsH5X2D5ZZq/GIwAf\ncnIstpAD\n=TwTg\n-----END PGP PUBLIC KEY BLOCK-----\n",
+      "target": "accept.ev.relayArmor",
+      "resignedChansDigest": "501159ccdf0d0cc11dd1dbc70ab02977f4c5d386e6ac385cd16d067b4339a3f4",
+      "resignedSig": "0x01737225c5c63e0eeb38933f623bbc27e0c384e72d4ab4639e6014eef5cbeff163f98d755c98123ef9bff1f71027586b57deac36ae467fe5ac6bbfd62663f2e41b",
+      "checkReason": "equals_mailbox",
+      "sdkResult": "<relay_key_check_failed>",
+      "expectCaller": "relay public key check failed: F7 = local connection_lost, 如已建立则 unlisten cv/cV, plus one plaintext 9-key voice_end_v1 (proto 4, NoPush) to the callee main mailbox; no ready is sent; SDK verify returns <relay_key_check_failed>",
+      "expect": "relay public key check failed on verified accept (malformed, private-block, multi-key, subkey-missing, or oversize relayArmor cannot be a registered infrastructure node key; a party mailbox key is forbidden as a call relay): caller F7 (connection_lost + plaintext 9-key voice_end_v1), no ready, SDK <relay_key_check_failed> (single-point change; re-signed so the signature is valid)"
+    },
+    {
+      "id": "accept-eV-relayArmor-not-pgp",
+      "side": "caller",
+      "mutation": "accept.eV.relayArmor = \"not-a-pgp-key\" (video channel symmetry)",
+      "mutatedRelayArmor": "not-a-pgp-key",
+      "target": "accept.eV.relayArmor",
+      "resignedChansDigest": "90c8537d61259803f045c51ce07289f2b96513fb38dee0c4fbabdeebb4c2c037",
+      "resignedSig": "0x0c8a5cd6c3b6147e52517e9e8d77dacf697f6f1c6c770f160d7b51c6b0c1f6bd41a5440a43dcc819e9c49c01e85936d7fae423908594bfb6219ec52d037735661b",
+      "checkReason": "not_pgp",
+      "sdkResult": "<relay_key_check_failed>",
+      "expectCaller": "relay public key check failed: F7 = local connection_lost, 如已建立则 unlisten cv/cV, plus one plaintext 9-key voice_end_v1 (proto 4, NoPush) to the callee main mailbox; no ready is sent; SDK verify returns <relay_key_check_failed>",
+      "expect": "relay public key check failed on verified accept (malformed, private-block, multi-key, subkey-missing, or oversize relayArmor cannot be a registered infrastructure node key; a party mailbox key is forbidden as a call relay): caller F7 (connection_lost + plaintext 9-key voice_end_v1), no ready, SDK <relay_key_check_failed> (single-point change; re-signed so the signature is valid)"
+    },
+    {
+      "id": "callee-busy-relay-bad-busy-not-declined",
+      "state": {
+        "busyJudgment": "busy",
+        "keyVerdict": "match"
+      },
+      "mutation": "offer.cv.relayArmor = \"not-a-pgp-key\" (single relay defect, re-signed); callee already in another call (busy judgment true); key verdict match",
+      "target": "offer.cv.relayArmor",
+      "resignedChansDigest": "af63c81fba566d21430ae332fa9846dc17b30f5251e8905b5bda191af20d1eae",
+      "resignedSig": "0xa37c29301f66ff6f8c24f5bde956aa45b9b97e30663b2a3d12a87bcd003d5c8953b1747e5b133c34346b456c7b47c0ef523bbde5fe046ca65ab88259fdd2e0ed1c",
+      "checkReason": "not_pgp",
+      "expectCallee": "verify signature, busy judgment true: reply voice_call_reject_v1 reason \"busy\" as before; not declined; no ring; no <relay_key_check_failed>",
+      "expect": "busy, not declined: the busy judgment answers before the relay public key check can produce declined (B6 §3 A1-1 order)"
+    },
+    {
+      "id": "callee-key-mismatch-relay-bad-silent",
+      "state": {
+        "busyJudgment": "idle",
+        "keyVerdict": "mismatch"
+      },
+      "mutation": "offer.cv.relayArmor = \"not-a-pgp-key\" (single relay defect, re-signed); callee idle; key verdict mismatch (钥匙判定不符)",
+      "target": "offer.cv.relayArmor",
+      "resignedChansDigest": "af63c81fba566d21430ae332fa9846dc17b30f5251e8905b5bda191af20d1eae",
+      "resignedSig": "0xa37c29301f66ff6f8c24f5bde956aa45b9b97e30663b2a3d12a87bcd003d5c8953b1747e5b133c34346b456c7b47c0ef523bbde5fe046ca65ab88259fdd2e0ed1c",
+      "checkReason": "not_pgp",
+      "expectCallee": "verify signature, busy judgment false, key verdict mismatch: silent as before; not declined; no busy; no ring; no push; no <relay_key_check_failed>",
+      "expect": "silent: a key verdict mismatch keeps its silent handling and never produces declined (B6 §3 A1-1 order)"
+    },
+    {
+      "id": "relayArmor-tamper-signature",
+      "mutation": "offer.cv.relayArmor replaced with relay ev armor, chansDigest recomputed, offer.sig kept",
+      "mutatedChansDigest": "c15cfcfcf5d19a1d7dcdd833d30e7a9bc3afa9a4c2e6b62e9cb3083d47829ab7",
+      "recoveredAfterMutation": "0xd7f213bff49ac330b518d1966f13d4f191185e69",
+      "expect": "signature fails: recovered != caller; silent drop (B6 §3), no declined, no F7, no <relay_key_check_failed>"
+    },
+    {
+      "id": "accept-relayArmor-tamper-signature",
+      "mutation": "accept.ev.relayArmor replaced with relay eV armor, chansDigest recomputed, accept.sig kept",
+      "mutatedChansDigest": "f62d019d84bd32283f2a6c43fc222e5b45b399d6a10cb782b92364262fd0e913",
+      "recoveredAfterMutation": "0xf78a970897a461835ba1ac385f27e891266dc2f5",
+      "expect": "signature fails: recovered != callee; silent drop (B6 §3), no declined, no F7, no <relay_key_check_failed>"
+    },
+    {
+      "id": "relayArmor-not-in-node-table",
+      "mutation": "one valid public key that is not in the synthetic node table (the eV temp PGP key) replaces the relayArmor; re-signed. Applies on offer.cv (callee side) and accept.ev (caller side)",
+      "mutatedRelayArmor": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nxjMEaxCSKhYJKwYBBAHaRw8BAQdADzDqdf6gi7N1IsfLgddZIIVVlnakqS07\nbfoxbo7eFJjND1Y0IGVWIFRFU1QgT05MWcLAEwQTFgoAhQWCaxCSKgMLCQcJ\nEKAePOMpVxUXRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5v\ncmeIikbfmXpZ7fhNI6PsnJIQho5v/SbYTWwKrZ/c6u9j6AUVCggODAQWAAIB\nAhkBApsDAh4BFiEEUHx1cg+Chi0GEXLOoB484ylXFRcAAN8VAP9yUKL8plyN\nJfEkYto26p6D4cE9HTqSnhIRLuJfW3g0VAD+JVUwbykj6JkvGqDs3+VEKw3L\n4MWzC/xdRLIRGSzf0gfOOARrEJIqEgorBgEEAZdVAQUBAQdATSCu+KPrifbF\n7QTt2Y/rWIhM3+713EF6bbM7Q9vPOHgDAQgHwr4EGBYKAHAFgmsQkioJEKAe\nPOMpVxUXRRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5vcmdn\nWeIhCV847JtbiXbaBeZSRnsFOdfGomQb06OYLVHFfQKbDBYhBFB8dXIPgoYt\nBhFyzqAePOMpVxUXAAC4LAD/RPxN92ETmkiVE5Vb+A5rNk8tS93vJHAQ3GKf\nmEAlWVABAMVu7bcCHFv+k2hA1YNWJ3iMJoGOJalTTcRNoGrlxRcL\n=Kf2L\n-----END PGP PUBLIC KEY BLOCK-----\n",
+      "offer": {
+        "target": "offer.cv.relayArmor",
+        "resignedChansDigest": "3f9a43fe4e780e29c6113b54e956c04d104ca080f1cfc63278531c9f5e62e648",
+        "resignedSig": "0x9393f9f646d5526eff95469a201760fb14df04413e199b33864ccf7fdc3be1c91126a74b12dced575618813de77bd9003bb89134f770a8d454f891a38271dfdd1c"
+      },
+      "accept": {
+        "target": "accept.ev.relayArmor",
+        "resignedChansDigest": "981c7de28d13f944e7d0dc8824b8e81fad356411f562006155b0afd0cd17673b",
+        "resignedSig": "0xae80af6a74983b77167a5c65a4a5cea0e9c11f30548f47d73697d1435572e5f8008dc44f1268fb264294cd92be32964eebb00477681b0c0bb3ce5c73c4f49ba71c"
+      },
+      "checkReason": "not_infrastructure",
+      "nodeTable": "wire/infra-node-table.json",
+      "onMissRefresh": {
+        "maxWaitMs": 8000,
+        "stillMissing": true
+      },
+      "expectCallee": "do not ring; send voice_call_reject_v1 reason \"declined\" once, no push (A1-1)",
+      "expectCaller": "F7: connection_lost locally and one plaintext 9-key voice_end_v1 (proto 4) to the callee main mailbox; no ready; SDK verify returns <relay_key_check_failed>"
+    },
+    {
+      "id": "ready-relay-mismatch-announced",
+      "mutation": "ready.voiceRelay = keyID of relay ev instead of the keyID derived from offer.cv.relayArmor; re-signed by the caller",
+      "frame": {
+        "canonical": "CoNET voice_frame_v2\ntype:voice_channel_ready_v3\ncallId:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1\nsessionId:b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2\nfrom:0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a\nat:1796256002000\nseq:1\nvoiceRelay:1C6E08F30B2C01CE\nvideoRelay:B9E7CF24948FDA17",
+        "canonicalUtf8Hex": "436f4e455420766f6963655f6672616d655f76320a747970653a766f6963655f6368616e6e656c5f72656164795f76330a63616c6c49643a61316131613161316131613161316131613161316131613161316131613161310a73657373696f6e49643a62326232623262326232623262326232623262326232623262326232623262320a66726f6d3a3078313965376533373665376332313362376537653765343663633730613564643038366461666632610a61743a313739363235363030323030300a7365713a310a766f69636552656c61793a314336453038463330423243303143450a766964656f52656c61793a42394537434632343934384644413137",
+        "canonicalSha256": "2c5bc5c0be6109f55ea456a81b751590909c8bac1a888d42e0f0ae7e8287db2c",
+        "sig": "0x0193aa7573d6735108f9aab0fa5a017ae54b841ddb972e2c9cd751200a023f6a4bdc1931ec904f0aca48a137a9880347c0b4af0b2f62ce662421a3d83585ab531c",
+        "recovered": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a",
+        "body": {
+          "type": "voice_channel_ready_v3",
+          "callId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "sessionId": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+          "from": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a",
+          "at": 1796256002000,
+          "seq": 1,
+          "voiceRelay": "1C6E08F30B2C01CE",
+          "videoRelay": "B9E7CF24948FDA17",
+          "sig": "0x0193aa7573d6735108f9aab0fa5a017ae54b841ddb972e2c9cd751200a023f6a4bdc1931ec904f0aca48a137a9880347c0b4af0b2f62ce662421a3d83585ab531c"
+        }
+      },
+      "expect": "announcement invalid for the call: ready not adopted, setup fails"
+    },
+    {
+      "id": "ready-relay-tamper-signature",
+      "mutation": "ready.voiceRelay relay cv keyID -> relay ev keyID with sig kept",
+      "recoveredAfterMutation": "0xaad55d6fbeef39b1ef3d55eb87c2b0e645397b6d",
+      "expect": "signature fails: recovered != caller"
+    },
+    {
+      "id": "ready-missing-voiceRelay",
+      "mutation": "delete ready.body.voiceRelay",
+      "expect": "silent drop (B6 §14.3: missing field / closed set): no state change, do not advance seq, do not end call, no declined, no F7"
+    },
+    {
+      "id": "ready-missing-videoRelay",
+      "mutation": "delete ready.body.videoRelay",
+      "expect": "silent drop (B6 §14.3: missing field / closed set): no state change, do not advance seq, do not end call, no declined, no F7"
+    },
+    {
+      "id": "ready-relay-ip-address",
+      "mutation": "ready.voiceRelay=\"203.0.113.7\"",
+      "expect": "silent drop (B6 §14.3: fails the keyID regex, a format error): no state change, no declined, no F7; not a relay public key check failure; no IP or public key allowed in voiceRelay/videoRelay"
+    },
+    {
+      "id": "end-with-relay",
+      "mutation": "voice_end_v1 body with voiceRelay field",
+      "expect": "silent drop (B6 §14.3: end closed set has no relay fields): no state change, do not advance seq, do not end call, no declined, no F7"
+    }
+  ]
+}

@@ -7,7 +7,7 @@ package com.beamio.app
 object ReleaseLogPolicy {
     /**
      * WebChromeClient.onConsoleMessage return value. true consumes the message, so the WebView's default handler does not
-     * write page console text to logcat; release and store always consume. DEBUG builds (debug, debugqa) keep the default.
+     * write page console text to logcat; release and store always consume. DEBUG builds keep the default.
      */
     fun consumeConsoleMessage(debug: Boolean): Boolean = !debug
 

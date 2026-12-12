@@ -1,0 +1,435 @@
+{
+  "source": "CONTRACT-V4 r7 §1, §2.4, §3; B6 page §2 P1' structure and §6 P13; SI voiceForward.ts verifyVoiceListenV3 and Rust si-core voice.rs verify_listen_v3",
+  "principle": [
+    "pay is never part of offer or accept; the only place it appears is the listener's own voice_listen command",
+    "cv and cV are listened by the caller and signed by the caller; ev and eV are listened by the callee and signed by the callee; payer is the listener EOA",
+    "the node only verifies the payer signature over conet.voice.sse.pay.v3 for the command temp and notAfter in (now, now+48h]; it does not compare payer with either call party and does not meter",
+    "P13: when the listener listens again on the same sessionId and temp (F1: voice_unlisten first), it signs a new pay locally; notAfter = floor(reconnectNowMs/1000) + 172500 (48 h minus 300 s clock-skew margin), later than offer.expiresAt and within 48 hours; an established listen is not cut off when its pay expires; session_conflict on a not-yet-cleaned old session is handled by the normal F1 retry and is not a pay problem"
+  ],
+  "testOnlyAccounts": {
+    "caller": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a",
+    "callee": "0x1563915e194d8cfba1943570603f7606a3115508"
+  },
+  "formats": {
+    "payCanonical": "conet.voice.sse.pay.v3\\ntemp=<addr>\\nnotAfter=<unix seconds>\\nmaxBytes=<n>\\nmaxSeconds=<n>",
+    "listenCanonical": "conet.voice.sse.listen.v3|<sid>|<wk>|<RELAY_KEY_ID_UPPER>|<unix seconds>",
+    "payClosedSet": "{role,temp,notAfter,maxBytes,maxSeconds,sig,payer} (the node reads only payer, notAfter, maxBytes, maxSeconds, sig)",
+    "values": "notAfter = floor(offer.expiresAt/1000) at first listen; P13 relisten notAfter = floor(reconnectNowMs/1000) + 172500; maxBytes = maxSeconds = 0"
+  },
+  "listen": {
+    "cv": {
+      "role": "cv",
+      "listener": "caller",
+      "nowMs": 1796256002000,
+      "command": {
+        "v": 3,
+        "sessionId": "11111111111111111111111111111111",
+        "wk": "BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU=",
+        "temp": "0x5cbdd86a2fa8dc4bddd8a8f69dba48572eec07fb",
+        "timestamp": 1796256002,
+        "tempSig": "0x274a177c30411f06456a2a9298b24e089a11e556fc086514c4c2ec97ad62908814aea69cd69323c41bb84223063abdf01771ec65c5b9376597c65392984cc8711c",
+        "pay": {
+          "role": "cv",
+          "temp": "0x5cbdd86a2fa8dc4bddd8a8f69dba48572eec07fb",
+          "notAfter": 1796256900,
+          "maxBytes": 0,
+          "maxSeconds": 0,
+          "sig": "0x0ee4b91cde5a3d6c7b572ddeeca738ef31da88e72b4d11bf9a691fbba70f9ec7292f98a53469f6985bc4e078c6dfb2401d237ce89da2c6a9509a12913973e00d1b",
+          "payer": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a"
+        }
+      },
+      "expect": "accept: payer recovered from the pay signature equals the listener EOA; notAfter in (now, now+48h]",
+      "payer": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a",
+      "relayKeyId": "EEE5F14679F8B461",
+      "payCanonical": "conet.voice.sse.pay.v3\ntemp=0x5cbdd86a2fa8dc4bddd8a8f69dba48572eec07fb\nnotAfter=1796256900\nmaxBytes=0\nmaxSeconds=0",
+      "payCanonicalUtf8Hex": "636f6e65742e766f6963652e7373652e7061792e76330a74656d703d3078356362646438366132666138646334626464643861386636396462613438353732656563303766620a6e6f7441667465723d313739363235363930300a6d617842797465733d300a6d61785365636f6e64733d30",
+      "payCanonicalSha256": "b8b8c8ef6e454731e9bc16d64bbfb803729b5c897e8ed407015cea6c98f9dc75",
+      "payRecovered": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a",
+      "listenCanonical": "conet.voice.sse.listen.v3|11111111111111111111111111111111|BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU=|EEE5F14679F8B461|1796256002",
+      "tempRecovered": "0x5cbdd86a2fa8dc4bddd8a8f69dba48572eec07fb"
+    },
+    "cV": {
+      "role": "cV",
+      "listener": "caller",
+      "nowMs": 1796256002000,
+      "command": {
+        "v": 3,
+        "sessionId": "22222222222222222222222222222222",
+        "wk": "BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY=",
+        "temp": "0x7564105e977516c53be337314c7e53838967bdac",
+        "timestamp": 1796256002,
+        "tempSig": "0x23faa21be7eb6a3aa1dcb2a46b55670267445ba950ae8ea7a108347ae70e8a386bdafe4c54d6638b034ea0e85733d590c57aba640c27dc68e9c1715441918d751c",
+        "pay": {
+          "role": "cV",
+          "temp": "0x7564105e977516c53be337314c7e53838967bdac",
+          "notAfter": 1796256900,
+          "maxBytes": 0,
+          "maxSeconds": 0,
+          "sig": "0xbdaa242ddd8ef79f58415d7896de14a744e5da8a9cda9680fbb765c8dcbd7ab530c0e2fd8436c7c975f3eaa5b18414cb43f042228715a7ef5a25b86e3b711b761c",
+          "payer": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a"
+        }
+      },
+      "expect": "accept: payer recovered from the pay signature equals the listener EOA; notAfter in (now, now+48h]",
+      "payer": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a",
+      "relayKeyId": "B9E7CF24948FDA17",
+      "payCanonical": "conet.voice.sse.pay.v3\ntemp=0x7564105e977516c53be337314c7e53838967bdac\nnotAfter=1796256900\nmaxBytes=0\nmaxSeconds=0",
+      "payCanonicalUtf8Hex": "636f6e65742e766f6963652e7373652e7061792e76330a74656d703d3078373536343130356539373735313663353362653333373331346337653533383338393637626461630a6e6f7441667465723d313739363235363930300a6d617842797465733d300a6d61785365636f6e64733d30",
+      "payCanonicalSha256": "25d74529b696a48d7d67e78300bb59c08029f755c398f8675dc3cb99dbece1d6",
+      "payRecovered": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a",
+      "listenCanonical": "conet.voice.sse.listen.v3|22222222222222222222222222222222|BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY=|B9E7CF24948FDA17|1796256002",
+      "tempRecovered": "0x7564105e977516c53be337314c7e53838967bdac"
+    },
+    "ev": {
+      "role": "ev",
+      "listener": "callee",
+      "nowMs": 1796256002000,
+      "command": {
+        "v": 3,
+        "sessionId": "33333333333333333333333333333333",
+        "wk": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=",
+        "temp": "0xe1fae9b4fab2f5726677ecfa912d96b0b683e6a9",
+        "timestamp": 1796256002,
+        "tempSig": "0x5b554e7c377c4fd000495fa27e164bc12eee9bbcf93a1399e63157fc920bb49d01eac69c8eeb05a992bc2743f5127e0aab7800b30d9a82d7ac90629fe68d5b0d1b",
+        "pay": {
+          "role": "ev",
+          "temp": "0xe1fae9b4fab2f5726677ecfa912d96b0b683e6a9",
+          "notAfter": 1796256900,
+          "maxBytes": 0,
+          "maxSeconds": 0,
+          "sig": "0x89aed4c61c4adbe8f8ffbc101038f66cb6534005fa3123f071b4129b0356fc9f4bd030c8c439f6fb44e7bc4895e0bf5fe6a09881e4cd1f0c7754c3d06e22b7741c",
+          "payer": "0x1563915e194d8cfba1943570603f7606a3115508"
+        }
+      },
+      "expect": "accept: payer recovered from the pay signature equals the listener EOA; notAfter in (now, now+48h]",
+      "payer": "0x1563915e194d8cfba1943570603f7606a3115508",
+      "relayKeyId": "1C6E08F30B2C01CE",
+      "payCanonical": "conet.voice.sse.pay.v3\ntemp=0xe1fae9b4fab2f5726677ecfa912d96b0b683e6a9\nnotAfter=1796256900\nmaxBytes=0\nmaxSeconds=0",
+      "payCanonicalUtf8Hex": "636f6e65742e766f6963652e7373652e7061792e76330a74656d703d3078653166616539623466616232663537323636373765636661393132643936623062363833653661390a6e6f7441667465723d313739363235363930300a6d617842797465733d300a6d61785365636f6e64733d30",
+      "payCanonicalSha256": "f87d53a8215166e69d32f9d88264d7baeb70088c635bd460144229a5a37d3370",
+      "payRecovered": "0x1563915e194d8cfba1943570603f7606a3115508",
+      "listenCanonical": "conet.voice.sse.listen.v3|33333333333333333333333333333333|BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=|1C6E08F30B2C01CE|1796256002",
+      "tempRecovered": "0xe1fae9b4fab2f5726677ecfa912d96b0b683e6a9"
+    },
+    "eV": {
+      "role": "eV",
+      "listener": "callee",
+      "nowMs": 1796256002000,
+      "command": {
+        "v": 3,
+        "sessionId": "44444444444444444444444444444444",
+        "wk": "CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg=",
+        "temp": "0xdb2430b4e9ac14be6554d3942822be74811a1af9",
+        "timestamp": 1796256002,
+        "tempSig": "0xe8511028e5e4b410d7d29f2926d7a32918934ca3e74f3b65db866d58fc4d5b626ca3127db06c97ca442c1a01893eed5a53ad89325220fdb426e1f3cb72b72d931b",
+        "pay": {
+          "role": "eV",
+          "temp": "0xdb2430b4e9ac14be6554d3942822be74811a1af9",
+          "notAfter": 1796256900,
+          "maxBytes": 0,
+          "maxSeconds": 0,
+          "sig": "0x0e499b5763db617a114988093159e22e398748319dea35fd9168b8cc3cb209fb0083fd3fbaaa55832672b8e0f2f0012d2ca8b0186e9c43d9848ad64d3c0a15821c",
+          "payer": "0x1563915e194d8cfba1943570603f7606a3115508"
+        }
+      },
+      "expect": "accept: payer recovered from the pay signature equals the listener EOA; notAfter in (now, now+48h]",
+      "payer": "0x1563915e194d8cfba1943570603f7606a3115508",
+      "relayKeyId": "B95965BFE5EB3AE9",
+      "payCanonical": "conet.voice.sse.pay.v3\ntemp=0xdb2430b4e9ac14be6554d3942822be74811a1af9\nnotAfter=1796256900\nmaxBytes=0\nmaxSeconds=0",
+      "payCanonicalUtf8Hex": "636f6e65742e766f6963652e7373652e7061792e76330a74656d703d3078646232343330623465396163313462653635353464333934323832326265373438313161316166390a6e6f7441667465723d313739363235363930300a6d617842797465733d300a6d61785365636f6e64733d30",
+      "payCanonicalSha256": "c882ba7c367bd09f6a313afcb7132558d905375a296036112bec2949bf5367c3",
+      "payRecovered": "0x1563915e194d8cfba1943570603f7606a3115508",
+      "listenCanonical": "conet.voice.sse.listen.v3|44444444444444444444444444444444|CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg=|B95965BFE5EB3AE9|1796256002",
+      "tempRecovered": "0xdb2430b4e9ac14be6554d3942822be74811a1af9"
+    }
+  },
+  "longCallRelisten": {
+    "reconnectNowMs": 1796257200000,
+    "originalNotAfter": 1796256900,
+    "resignValidSec": 172500,
+    "resignedNotAfter": 1796429700,
+    "positive": {
+      "cv": {
+        "role": "cv",
+        "listener": "caller",
+        "nowMs": 1796257200000,
+        "command": {
+          "v": 3,
+          "sessionId": "11111111111111111111111111111111",
+          "wk": "BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU=",
+          "temp": "0x5cbdd86a2fa8dc4bddd8a8f69dba48572eec07fb",
+          "timestamp": 1796257200,
+          "tempSig": "0xc06122cb7ea62a44f3b0a6ad8b5f1af67f03faba9ff223aca1137c834ee9d4344fc842010e89918821833f5d074aed81167a4dd7b87ccec2af4490bf41972c0c1c",
+          "pay": {
+            "role": "cv",
+            "temp": "0x5cbdd86a2fa8dc4bddd8a8f69dba48572eec07fb",
+            "notAfter": 1796429700,
+            "maxBytes": 0,
+            "maxSeconds": 0,
+            "sig": "0x707966fcde294b2c12afa162cca15149033364c67bcaba9251d9622127a62b581b615b7aa636671686e7d60838807a50e5c23ab16b62e4352834c73a9ffea23f1c",
+            "payer": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a"
+          }
+        },
+        "expect": "accept: P13 re-sign; same temp and same sessionId listen again, notAfter later than offer.expiresAt and within 48 hours of now",
+        "payer": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a",
+        "notAfterLaterThanOfferExpiry": true
+      },
+      "cV": {
+        "role": "cV",
+        "listener": "caller",
+        "nowMs": 1796257200000,
+        "command": {
+          "v": 3,
+          "sessionId": "22222222222222222222222222222222",
+          "wk": "BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY=",
+          "temp": "0x7564105e977516c53be337314c7e53838967bdac",
+          "timestamp": 1796257200,
+          "tempSig": "0x9795eef03628a4537c6b53ec7670f31d475f158726e2c0605499ada52fdab3c4627532433e01b6bcf7e3ad7b252adcf0667783de5a25e0dc7260440832a158201b",
+          "pay": {
+            "role": "cV",
+            "temp": "0x7564105e977516c53be337314c7e53838967bdac",
+            "notAfter": 1796429700,
+            "maxBytes": 0,
+            "maxSeconds": 0,
+            "sig": "0x3510810ba875f22beb9051f2ff09b9c685d294db6d2f77f8a3b4d28f4a3a907e5b36bb678ac694d99d0fc27e294d64b3000f42c8071f8805929ed5c6fb8cfe191b",
+            "payer": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a"
+          }
+        },
+        "expect": "accept: P13 re-sign; same temp and same sessionId listen again, notAfter later than offer.expiresAt and within 48 hours of now",
+        "payer": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a",
+        "notAfterLaterThanOfferExpiry": true
+      },
+      "ev": {
+        "role": "ev",
+        "listener": "callee",
+        "nowMs": 1796257200000,
+        "command": {
+          "v": 3,
+          "sessionId": "33333333333333333333333333333333",
+          "wk": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=",
+          "temp": "0xe1fae9b4fab2f5726677ecfa912d96b0b683e6a9",
+          "timestamp": 1796257200,
+          "tempSig": "0xf611e843cfdc82dd28ac04a0a0cfe6db59dbf4a4e4208d33f8c8b3c7f7f701935e3c929fcdf94d567af0b459c29b79ad0d8cd3fd4697de4295508cd1010b3e3b1b",
+          "pay": {
+            "role": "ev",
+            "temp": "0xe1fae9b4fab2f5726677ecfa912d96b0b683e6a9",
+            "notAfter": 1796429700,
+            "maxBytes": 0,
+            "maxSeconds": 0,
+            "sig": "0xcd35c4cb8080a77f1d44c315fff0eed966bff5202e2f7867ed44ebbe77a689f73d01c235196f54e4a58ff67c406d83e32707e476b10d2c776379473d1cd071891c",
+            "payer": "0x1563915e194d8cfba1943570603f7606a3115508"
+          }
+        },
+        "expect": "accept: P13 re-sign; same temp and same sessionId listen again, notAfter later than offer.expiresAt and within 48 hours of now",
+        "payer": "0x1563915e194d8cfba1943570603f7606a3115508",
+        "notAfterLaterThanOfferExpiry": true
+      },
+      "eV": {
+        "role": "eV",
+        "listener": "callee",
+        "nowMs": 1796257200000,
+        "command": {
+          "v": 3,
+          "sessionId": "44444444444444444444444444444444",
+          "wk": "CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg=",
+          "temp": "0xdb2430b4e9ac14be6554d3942822be74811a1af9",
+          "timestamp": 1796257200,
+          "tempSig": "0x23bb845bfa7f0b97fa3958a705f6cafa84d8d8e46d57094d8415ac6f2e8b547f70058e75624c0fe04a9d0816dfc1889e86481ec3b66c3c4a86027449f667705d1b",
+          "pay": {
+            "role": "eV",
+            "temp": "0xdb2430b4e9ac14be6554d3942822be74811a1af9",
+            "notAfter": 1796429700,
+            "maxBytes": 0,
+            "maxSeconds": 0,
+            "sig": "0xeae88cad8515cd68d5ad607ed4f417d6ac2b0b1169252fede8609513aa5477ea0b6e823222b971abeff7dabbf6844f472d8d165aff791145ab90f99e103f24da1c",
+            "payer": "0x1563915e194d8cfba1943570603f7606a3115508"
+          }
+        },
+        "expect": "accept: P13 re-sign; same temp and same sessionId listen again, notAfter later than offer.expiresAt and within 48 hours of now",
+        "payer": "0x1563915e194d8cfba1943570603f7606a3115508",
+        "notAfterLaterThanOfferExpiry": true
+      }
+    },
+    "boundary48h": {
+      "id": "relisten-notAfter-at-48h-boundary",
+      "role": "cv",
+      "listener": "caller",
+      "nowMs": 1796257200000,
+      "command": {
+        "v": 3,
+        "sessionId": "11111111111111111111111111111111",
+        "wk": "BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU=",
+        "temp": "0x5cbdd86a2fa8dc4bddd8a8f69dba48572eec07fb",
+        "timestamp": 1796257200,
+        "tempSig": "0xc06122cb7ea62a44f3b0a6ad8b5f1af67f03faba9ff223aca1137c834ee9d4344fc842010e89918821833f5d074aed81167a4dd7b87ccec2af4490bf41972c0c1c",
+        "pay": {
+          "role": "cv",
+          "temp": "0x5cbdd86a2fa8dc4bddd8a8f69dba48572eec07fb",
+          "notAfter": 1796430000,
+          "maxBytes": 0,
+          "maxSeconds": 0,
+          "sig": "0xe2ecaa64ad3e26da12a90c551d7f069d129678bbfe8b5e0af7edf51c67deab7852d0ede80ed81bc38134c38d4f22cfbc1da15133c31c4ed03d50842d3790ebf21c",
+          "payer": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a"
+        }
+      },
+      "expect": "accept: P13 boundary at reconnectNowMs: notAfter = floor(reconnectNowMs/1000) + 172800 (exact 48h limit, notAfter*1000 <= reconnectNowMs+48h)"
+    }
+  },
+  "negative": [
+    {
+      "id": "listen-pay-seconds-ms",
+      "role": "cv",
+      "mutation": "pay.notAfter = offer.expiresAt in milliseconds, re-signed by the payer",
+      "listener": "caller",
+      "nowMs": 1796256002000,
+      "command": {
+        "v": 3,
+        "sessionId": "11111111111111111111111111111111",
+        "wk": "BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU=",
+        "temp": "0x5cbdd86a2fa8dc4bddd8a8f69dba48572eec07fb",
+        "timestamp": 1796256002,
+        "tempSig": "0x274a177c30411f06456a2a9298b24e089a11e556fc086514c4c2ec97ad62908814aea69cd69323c41bb84223063abdf01771ec65c5b9376597c65392984cc8711c",
+        "pay": {
+          "role": "cv",
+          "temp": "0x5cbdd86a2fa8dc4bddd8a8f69dba48572eec07fb",
+          "notAfter": 1796256900000,
+          "maxBytes": 0,
+          "maxSeconds": 0,
+          "sig": "0x9c4ae0e9ec0903f9a217bc7ff605e00e787c756455e4dd2c5c45a90d0efce99528eeeb18847173b0c67840954ee3904a7ebcda52f1503ee10a2e053889d199ac1c",
+          "payer": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a"
+        }
+      },
+      "expectError": "voice_pay_expired",
+      "expect": "reject: notAfter is Unix seconds, a millisecond value is beyond now+48h"
+    },
+    {
+      "id": "listen-pay-notAfter-over-48h",
+      "role": "cv",
+      "mutation": "pay.notAfter = now + 48h + 1 s, re-signed by the payer",
+      "listener": "caller",
+      "nowMs": 1796256002000,
+      "command": {
+        "v": 3,
+        "sessionId": "11111111111111111111111111111111",
+        "wk": "BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU=",
+        "temp": "0x5cbdd86a2fa8dc4bddd8a8f69dba48572eec07fb",
+        "timestamp": 1796256002,
+        "tempSig": "0x274a177c30411f06456a2a9298b24e089a11e556fc086514c4c2ec97ad62908814aea69cd69323c41bb84223063abdf01771ec65c5b9376597c65392984cc8711c",
+        "pay": {
+          "role": "cv",
+          "temp": "0x5cbdd86a2fa8dc4bddd8a8f69dba48572eec07fb",
+          "notAfter": 1796428803,
+          "maxBytes": 0,
+          "maxSeconds": 0,
+          "sig": "0xeea3cb201c58c990ce151633fa56ac4032684ed8e1cca9f830eff2cebc93bd7671e75d4ffd63c2597acd0d6be44a91695a3d73cf9ffeaae4c5a8c0ea1088a6e61c",
+          "payer": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a"
+        }
+      },
+      "expectError": "voice_pay_expired",
+      "expect": "reject: notAfter beyond now+48h"
+    },
+    {
+      "id": "listen-pay-sig-wrong",
+      "role": "cv",
+      "mutation": "pay.sig signed by the callee instead of the caller while payer stays the caller",
+      "listener": "caller",
+      "nowMs": 1796256002000,
+      "command": {
+        "v": 3,
+        "sessionId": "11111111111111111111111111111111",
+        "wk": "BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU=",
+        "temp": "0x5cbdd86a2fa8dc4bddd8a8f69dba48572eec07fb",
+        "timestamp": 1796256002,
+        "tempSig": "0x274a177c30411f06456a2a9298b24e089a11e556fc086514c4c2ec97ad62908814aea69cd69323c41bb84223063abdf01771ec65c5b9376597c65392984cc8711c",
+        "pay": {
+          "role": "cv",
+          "temp": "0x5cbdd86a2fa8dc4bddd8a8f69dba48572eec07fb",
+          "notAfter": 1796256900,
+          "maxBytes": 0,
+          "maxSeconds": 0,
+          "sig": "0xaf308ba3d145e1b065892f3611b0b17bcb2e4d3d73d04e0ad9c110ab928c283c55277f9e77ac848b3158da0ec2af1d72f0f2e6990630334ab723ea2adc8f06231b",
+          "payer": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a"
+        }
+      },
+      "expectError": "voice_pay_auth",
+      "expect": "reject: recovered signer != payer"
+    },
+    {
+      "id": "listen-pay-temp-mismatch",
+      "role": "cv",
+      "mutation": "pay.sig taken from the cV channel pay (same payer, other temp), so the signed text names another temp",
+      "listener": "caller",
+      "nowMs": 1796256002000,
+      "command": {
+        "v": 3,
+        "sessionId": "11111111111111111111111111111111",
+        "wk": "BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU=",
+        "temp": "0x5cbdd86a2fa8dc4bddd8a8f69dba48572eec07fb",
+        "timestamp": 1796256002,
+        "tempSig": "0x274a177c30411f06456a2a9298b24e089a11e556fc086514c4c2ec97ad62908814aea69cd69323c41bb84223063abdf01771ec65c5b9376597c65392984cc8711c",
+        "pay": {
+          "role": "cv",
+          "temp": "0x5cbdd86a2fa8dc4bddd8a8f69dba48572eec07fb",
+          "notAfter": 1796256900,
+          "maxBytes": 0,
+          "maxSeconds": 0,
+          "sig": "0xbdaa242ddd8ef79f58415d7896de14a744e5da8a9cda9680fbb765c8dcbd7ab530c0e2fd8436c7c975f3eaa5b18414cb43f042228715a7ef5a25b86e3b711b761c",
+          "payer": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a"
+        }
+      },
+      "expectError": "voice_pay_auth",
+      "expect": "reject: signature does not cover this command temp"
+    },
+    {
+      "id": "relisten-without-resign-after-15min",
+      "role": "cv",
+      "mutation": "reconnect at offer.createdAt+20 min reusing the original pay (notAfter = floor(offer.expiresAt/1000)); this is the pre-P13 failure",
+      "listener": "caller",
+      "nowMs": 1796257200000,
+      "command": {
+        "v": 3,
+        "sessionId": "11111111111111111111111111111111",
+        "wk": "BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU=",
+        "temp": "0x5cbdd86a2fa8dc4bddd8a8f69dba48572eec07fb",
+        "timestamp": 1796257200,
+        "tempSig": "0xc06122cb7ea62a44f3b0a6ad8b5f1af67f03faba9ff223aca1137c834ee9d4344fc842010e89918821833f5d074aed81167a4dd7b87ccec2af4490bf41972c0c1c",
+        "pay": {
+          "role": "cv",
+          "temp": "0x5cbdd86a2fa8dc4bddd8a8f69dba48572eec07fb",
+          "notAfter": 1796256900,
+          "maxBytes": 0,
+          "maxSeconds": 0,
+          "sig": "0x0ee4b91cde5a3d6c7b572ddeeca738ef31da88e72b4d11bf9a691fbba70f9ec7292f98a53469f6985bc4e078c6dfb2401d237ce89da2c6a9509a12913973e00d1b",
+          "payer": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a"
+        }
+      },
+      "expectError": "voice_pay_expired",
+      "expect": "reject: notAfter <= now; the listener must re-sign"
+    },
+    {
+      "id": "relisten-notAfter-over-48h",
+      "role": "cv",
+      "mutation": "P13 boundary at reconnectNowMs: notAfter = floor(reconnectNowMs/1000) + 172801 (48h + 1 s)",
+      "listener": "caller",
+      "nowMs": 1796257200000,
+      "command": {
+        "v": 3,
+        "sessionId": "11111111111111111111111111111111",
+        "wk": "BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU=",
+        "temp": "0x5cbdd86a2fa8dc4bddd8a8f69dba48572eec07fb",
+        "timestamp": 1796257200,
+        "tempSig": "0xc06122cb7ea62a44f3b0a6ad8b5f1af67f03faba9ff223aca1137c834ee9d4344fc842010e89918821833f5d074aed81167a4dd7b87ccec2af4490bf41972c0c1c",
+        "pay": {
+          "role": "cv",
+          "temp": "0x5cbdd86a2fa8dc4bddd8a8f69dba48572eec07fb",
+          "notAfter": 1796430001,
+          "maxBytes": 0,
+          "maxSeconds": 0,
+          "sig": "0x9fb87911a3a5597b719842096cd5e4e857ab7d83992859729f9699edf9ba2ef631eed07cd0e3ab5d3f3ad8163843995644f3436e494e58313a9ac6a3e8801cda1b",
+          "payer": "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a"
+        }
+      },
+      "expectError": "voice_pay_expired",
+      "expect": "reject voice_pay_expired: notAfter = floor(reconnectNowMs/1000) + 172801 (exceeds 48h)"
+    }
+  ]
+}

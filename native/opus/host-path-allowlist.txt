@@ -1,0 +1,6 @@
+# Whole-repo host-path allowlist for preflight-checks.sh.
+# Columns (TAB-separated): path, line, literal, file_sha256, reason
+# Hits outside this list fail. Listed file digests must match.
+# Digests of registered files are verified by preflight-checks.sh (pinned sha constant).
+
+app/src/test/java/com/beamio/app/ChatSdkLockTest.kt	24	/Users/	5282608db1330270399ad7b37c183f16dc75d3c18fafb6d8b43690e693aee021	Unit test asserts formal chat-sdk.lock must not embed a host home-directory path prefix

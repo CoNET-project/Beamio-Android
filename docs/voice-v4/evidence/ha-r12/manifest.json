@@ -1,0 +1,84 @@
+{
+  "status": "passed local SDK and host origin audit and pinned r9 SI loopback",
+  "sdkCode": "93ffbfe8c500ffb8174f8e80d098fd7766b7d2fa",
+  "sdkHead": "ba632d4c81db0c671d222ffd97364f20297cc2a8",
+  "sdkFull": {
+    "suites": 420,
+    "tests": 3103,
+    "skipped": 10,
+    "failures": 0,
+    "errors": 0
+  },
+  "sdkCommand": "./gradlew --offline :chat:testDebugUnitTest :chat:assembleDebug -PchatArtifactSuffix=v4-ha-origin --no-daemon",
+  "aarVersion": "0.2.35-v4-ha-origin",
+  "aarSha256": "ae69b53c1ce8f8c1632612a8a5a64658ac366014a453e46ddd76dd576f98fbc3",
+  "hostCode": "47833f159da6a9d7d1a52a0aedcdf8c81a3d158b",
+  "hostFull": {
+    "suites": 120,
+    "tests": 758,
+    "skipped": 9,
+    "failures": 0,
+    "errors": 0
+  },
+  "hostCommand": "./gradlew --offline :app:testReleaseUnitTest --rerun -PchatSdkNativeKey=true -PchatSdkLocalRepo=<local SDK Maven> --no-daemon",
+  "pwaSnapshot": "9922ee1e0c5516e22647202971322bc52c13fba9",
+  "pwaSnapshotFileSha256": {
+    "src/services/voiceV4OfferDelivery.ts": "4ec87a3bf6e596c137307f323f439bb5a551452a272134e8a29320024629d55b",
+    "src/utils/nativeCallHangup.ts": "7395967eafc4e56dbf443c9f48e16ef500bcb5c3f6240d7cd0df438a3a70d3ba",
+    "vendor/conet-chat-sdk/src/worker/voice-v4-session.ts": "3d64a7acfbe89237cfb0ed6cb5edaee35d308f1eb8540710570046a8e84519f5"
+  },
+  "siCommit": "74c6cfda56675dd5ff8d4ffa1dd48260f707a1b0",
+  "siSourceSha256": {
+    "src/util/voiceForward.ts": "0c3c60235273afdf333457803afe13d6027fef86b0540fdf2db9be60fd2fa404",
+    "src/util/localNodeCommand.ts": "920c82a7245281591d6e51f89de5b71233fd6e7e9c3376ec36eefbfb033a714d",
+    "src/util/voiceOfferIndex.ts": "5edc607765bcbc5e5176716cd82f2ffd842e42dd326e192419362e527fae7b3a"
+  },
+  "coverage": {
+    "validatedOrigin": "https with default port and DNS labels under conet.network",
+    "idnCredentialsPortsAndParserConfusionsRejectedBeforeNetwork": true,
+    "redirectStatusCodesTested": [
+      301,
+      302,
+      303,
+      307,
+      308
+    ],
+    "redirectTargetNetworkRequests": 0,
+    "sameOriginRedirectAlsoRefused": true,
+    "originalSiUpgradeHttpStatus": 400,
+    "originalSiMalformedRouteRejected": "bad_request",
+    "positiveLoopbackLocalMapping": "Only validated HTTPS endpoints are mapped to loopback by the test adapter",
+    "productionDnsTlsOrDeviceTested": false
+  },
+  "loopbackMeasurementsMs": {
+    "voice_v4_pwa_end_media_delay_ms": 1,
+    "voice_v4_pwa_end_camera_delay_ms": 1,
+    "voice_v4_pwa_end_telecom_delay_ms": 1,
+    "voice_v4_dual_loss_delay_ms": 25164,
+    "voice_v4_peer_end_media_delay_ms": 8,
+    "voice_v4_peer_end_camera_delay_ms": 8,
+    "voice_v4_peer_end_telecom_delay_ms": 8,
+    "voice_v4_system_end_media_delay_ms": 0,
+    "voice_v4_system_end_camera_delay_ms": 0,
+    "voice_v4_system_end_telecom_delay_ms": 0,
+    "voice_v4_worker_loss_delay_ms": 25110
+  },
+  "sanitizedJUnit": {
+    "TEST-com.beamio.app.VoiceV4HostPwaLoopbackTest.xml": {
+      "tests": 3,
+      "sha256": "0f4dd7bfae4df7cac9a5d9da13023975d34c06e4a159461367273e575c6f895b"
+    },
+    "TEST-com.beamio.app.VoiceV4SiHttpLoopbackTest.xml": {
+      "tests": 1,
+      "sha256": "4d7b63a5f82dd12200c76a4a9674bd043efdc937e5dd56e00f39b753521ac7bc"
+    },
+    "TEST-com.beamio.app.VoiceV4RelayHttpTest.xml": {
+      "tests": 4,
+      "sha256": "5094d093bfa604b43cc58917b833e36343595e56dc98d096bdc87f5f46f4d5cc"
+    },
+    "TEST-network.conet.chat.BeamioSiEndpointTest.xml": {
+      "tests": 4,
+      "sha256": "abcf1f620aae1de05b2bd63675edf0dd5d1a01b501d4b7ba0bcd5ac918a58f13"
+    }
+  }
+}

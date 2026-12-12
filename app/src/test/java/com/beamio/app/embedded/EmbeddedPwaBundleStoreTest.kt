@@ -9,7 +9,6 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
-import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -40,19 +39,11 @@ class EmbeddedPwaBundleStoreTest {
         root = tmp.newFolder("silentpass_pwa")
     }
 
-    private fun newStore() = EmbeddedPwaBundleStore(
+    private fun newStore(expected: String? = bundledZip?.let { sha256(it) }) = EmbeddedPwaBundleStore(
         rootDir = root,
         openBundledZip = { ByteArrayInputStream(checkNotNull(bundledZip) { "no bundled zip" }) },
         activatedAssetHash = hashStore,
-    )
-
-    /** Release store with the test signing key; [embeddedVer] is the reference when active/ is not verified. */
-    private fun otaStore(embeddedVer: String = "0.52.927") = EmbeddedPwaBundleStore(
-        rootDir = root,
-        openBundledZip = { ByteArrayInputStream(checkNotNull(bundledZip) { "no bundled zip" }) },
-        activatedAssetHash = hashStore,
-        embeddedZipVer = embeddedVer,
-        otaKeys = OtaTestSigner.keys,
+        expectedZipSha256 = expected,
     )
 
     // index.html check
@@ -89,15 +80,15 @@ class EmbeddedPwaBundleStoreTest {
     // bundled zip (bootstrap)
 
     @Test
-    fun bootstrapKeepsActiveWhenBundledZipIsWebBuild() {
+    fun bootstrapRemovesActiveWhenBundledZipIsWebBuild() {
         writeBundle(File(root, "active"), assetPrefix = "", version = "0.52.927")
         bundledZip = zipOf(assetPrefix = "/app", version = "9.9.9") // newer, but a web build
         val store = newStore()
 
-        store.bootstrapIfNeeded()
+        // Store build: the bundled zip is the only source. A web build is a build defect, so the store removes active/ and throws.
+        assertThrows(IllegalStateException::class.java) { store.bootstrapIfNeeded() }
 
-        assertEquals("0.52.927", store.activeVersion())
-        assertActiveIsEmbedded(store)
+        assertFalse(File(store.activeDir, "index.html").exists())
         assertFalse(File(root, "bundled").exists())
         assertNull(hashStore.value)
     }
@@ -151,50 +142,7 @@ class EmbeddedPwaBundleStoreTest {
         assertFalse(store.stagingDir.exists())
     }
 
-    // OTA download / staged update
-
-    @Test
-    fun otaDownloadOfWebBuildIsRejected() {
-        writeBundle(File(root, "active"), assetPrefix = "", version = "0.52.927")
-        val store = otaStore()
-        val zip = tmp.newFile("web.zip").apply { writeBytes(zipOf(assetPrefix = "/app", version = "9.9.9")) }
-
-        assertThrows(IllegalStateException::class.java) { OtaTestSigner.stage(store, zip, "9.9.9") }
-
-        assertFalse(store.stagingDir.exists())
-        assertNull(store.pendingUpdateVersion())
-        assertEquals("0.52.927", store.activeVersion())
-    }
-
-    @Test
-    fun otaDownloadOfEmbeddedBuildIsStagedAndPromoted() {
-        writeBundle(File(root, "active"), assetPrefix = "", version = "0.52.927")
-        val store = otaStore()
-        val zip = tmp.newFile("ok.zip").apply { writeBytes(zipOf(assetPrefix = "", version = "9.9.9")) }
-
-        OtaTestSigner.stage(store, zip, "9.9.9")
-        assertEquals("9.9.9", store.pendingUpdateVersion())
-
-        store.promoteStagingToActive()
-        assertEquals("9.9.9", store.activeVersion())
-        assertActiveIsEmbedded(store)
-    }
-
-    @Test
-    fun stagedWebBuildIsNotPromoted() {
-        writeBundle(File(root, "active"), assetPrefix = "", version = "0.52.927")
-        val store = newStore()
-        writeBundle(store.stagingDir, assetPrefix = "/app", version = "9.9.9")
-
-        assertNull(store.pendingUpdateVersion())
-        assertThrows(IllegalStateException::class.java) { store.promoteStagingToActive() }
-
-        assertEquals("0.52.927", store.activeVersion())
-        assertActiveIsEmbedded(store)
-        assertFalse(store.stagingDir.exists())
-    }
-
-    // Store build (remotePwaUpdate = false): the bundled zip is the only source.
+    // Store build: the bundled zip is the only source.
     // Cases follow the store-build OTA plan A (2026-11-12): P1, N1, N2, N3, N6
     // and same-sha-gate.md (S1, S3, S4, S8). Each case prints one evidence line with hashes.
 
@@ -204,8 +152,8 @@ class EmbeddedPwaBundleStoreTest {
     /**: the corruption hook lives here, in the test source set only (not in the app's classes). */
     private class TestableBundleStore(
         rootDir: File, openBundledZip: () -> java.io.InputStream, activatedAssetHash: ActivatedAssetHashStore,
-        remotePwaUpdate: Boolean, expectedZipSha256: String?,
-    ) : EmbeddedPwaBundleStore(rootDir, openBundledZip, activatedAssetHash, remotePwaUpdate, expectedZipSha256) {
+        expectedZipSha256: String?,
+    ) : EmbeddedPwaBundleStore(rootDir, openBundledZip, activatedAssetHash, expectedZipSha256) {
         @Volatile var afterStoreReplaceForTest: ((File) -> Unit)? = null
         override fun onStoreReplaced(activeDir: File) { afterStoreReplaceForTest?.invoke(activeDir) }
     }
@@ -214,7 +162,6 @@ class EmbeddedPwaBundleStoreTest {
         rootDir = root,
         openBundledZip = { ByteArrayInputStream(checkNotNull(bundledZip) { "no bundled zip" }) },
         activatedAssetHash = hashStore,
-        remotePwaUpdate = false,
         expectedZipSha256 = expected,
     )
 
@@ -278,15 +225,10 @@ class EmbeddedPwaBundleStoreTest {
         val store = storeStore()
         store.bootstrapIfNeeded()
         val before = store.contentDigest(store.activeDir)
-        writeBundle(store.stagingDir, assetPrefix = "", version = higherVersion)
+        writeBundle(store.stagingDir, assetPrefix = "", version = higherVersion) // a leftover staged bundle
 
         assertNull(store.pendingUpdateVersion())
-        assertThrows(IllegalStateException::class.java) { store.promoteStagingToActive() }
-        val zip = tmp.newFile("remote.zip").apply { writeBytes(zipOf(assetPrefix = "", version = higherVersion)) }
-        assertThrows(IllegalStateException::class.java) { store.installDownloadToStaging(OtaManifestCheck(OtaVerdict.OK), zip) }
-        assertEquals(before, store.contentDigest(store.activeDir))
-
-        store.bootstrapIfNeeded() // next cold start
+        store.bootstrapIfNeeded() // next cold start: the staging is discarded, never promoted or loaded
 
         assertFalse(store.stagingDir.exists())
         assertActiveIsBundled(store)
@@ -399,7 +341,6 @@ class EmbeddedPwaBundleStoreTest {
                 }
             },
             activatedAssetHash = hashStore,
-            remotePwaUpdate = false,
             expectedZipSha256 = sha256(full),
         )
 
@@ -468,48 +409,21 @@ class EmbeddedPwaBundleStoreTest {
     }
 
     @Test
-    fun stagedNotNewerThanActiveIsDiscardedAndActiveIsUnchanged() {
+    fun storeStagedNotNewerThanActiveIsDiscardedAndActiveIsUnchanged() {
         for (stagedVer in listOf("0.52.932", "0.52.931")) {
             root.deleteRecursively()
             root.mkdirs()
+            bundledZip = zipOf(assetPrefix = "", version = "0.52.932")
             writeBundle(File(root, "active"), assetPrefix = "", version = "0.52.932")
-            val store = newStore()
+            val store = storeStore()
             writeBundle(store.stagingDir, assetPrefix = "", version = stagedVer)
 
-            assertThrows(IllegalStateException::class.java) { store.promoteStagingToActive() }
+            store.bootstrapIfNeeded()
 
             assertEquals("0.52.932", store.activeVersion())
             assertFalse(stagedVer, store.stagingDir.exists())
             assertNull(store.pendingUpdateVersion())
         }
-    }
-
-    @Test
-    fun stagedStrictlyNewerThanActiveIsPromoted() {
-        // only a staged bundle with a verified-download record (installDownloadToStaging) is promoted.
-        writeBundle(File(root, "active"), assetPrefix = "", version = "0.52.932")
-        val store = otaStore(embeddedVer = "0.52.932")
-        val zip = tmp.newFile("ota-933.zip").apply { writeBytes(zipOf(assetPrefix = "", version = "0.52.933")) }
-        OtaTestSigner.stage(store, zip, "0.52.933")
-
-        store.promoteStagingToActive()
-
-        assertEquals("0.52.933", store.activeVersion())
-        assertActiveIsEmbedded(store)
-    }
-
-    @Test
-    fun stagedStrictlyNewerWithoutVerifiedRecordIsRefusedAndDiscarded() {
-        // a staging written outside installDownloadToStaging (no ota-verified record) is never promoted.
-        writeBundle(File(root, "active"), assetPrefix = "", version = "0.52.932")
-        val store = newStore()
-        writeBundle(store.stagingDir, assetPrefix = "", version = "0.52.933")
-
-        val error = assertThrows(IllegalStateException::class.java) { store.promoteStagingToActive() }
-
-        assertEquals("staged_not_verified", error.message)
-        assertEquals("0.52.932", store.activeVersion())
-        assertFalse(store.stagingDir.exists())
     }
 
     // helpers
@@ -518,34 +432,34 @@ class EmbeddedPwaBundleStoreTest {
 
     private val failingZip: () -> java.io.InputStream = { throw java.io.IOException("injected: asset read failed") }
 
-    private fun remoteStore(open: () -> java.io.InputStream) = EmbeddedPwaBundleStore(root, open, hashStore, remotePwaUpdate = true)
-
     private fun storeStoreWith(open: () -> java.io.InputStream, expected: String?) =
-        TestableBundleStore(root, open, hashStore, remotePwaUpdate = false, expectedZipSha256 = expected)
+        TestableBundleStore(root, open, hashStore, expectedZipSha256 = expected)
 
     private fun snapshot(dir: File) = dir.walkTopDown().filter { it.isFile }.associate { it.relativeTo(dir).path to it.readBytes().contentHashCode() }
 
     @Test
-    fun remoteZipUnreadableKeepsACompleteActiveAndDeletesNothing() {
-        writeBundle(File(root, "active"), "", "0.53.0")
-        val before = snapshot(File(root, "active"))
-        remoteStore(failingZip).bootstrapIfNeeded() // no throw: the local UI is loadable
-        assertEquals(before, snapshot(File(root, "active")))
+    fun storeZipUnreadableRefusesAnUnverifiedCompleteActiveAndKeepsIt() {
+        bundledZip = zipOf("", "0.53.0")
+        val sha = sha256(checkNotNull(bundledZip))
+        val active = File(root, "active")
+        writeBundle(active, "", "0.53.0") // complete, but no loaded markers: not verified as this APK's content
+        val before = snapshot(active)
+        assertThrows(EmbeddedPwaBundleStore.BundleIntegrityException::class.java) { storeStoreWith(failingZip, sha).bootstrapIfNeeded() }
+        assertEquals(before, snapshot(active))
         assertFalse(File(root, "bundled").exists())
-        println("EVIDENCE remote zip unreadable + complete active -> kept, files=${before.size}")
+        println("EVIDENCE store zip unreadable + unverified complete active -> refused, kept, files=${before.size}")
     }
 
     @Test
-    fun remoteZipUnreadableWithoutActiveOrWithIncompleteActiveFails() {
-        assertThrows(IllegalStateException::class.java) { remoteStore(failingZip).bootstrapIfNeeded() }
+    fun storeZipUnreadableWithIncompleteActiveFails() {
         val active = File(root, "active").apply { mkdirs() }
         File(active, "index.html").writeText(indexHtml("")) // names /static/js/main.js, which is missing
-        assertThrows(IllegalStateException::class.java) { remoteStore(failingZip).bootstrapIfNeeded() }
+        assertThrows(IllegalStateException::class.java) { storeStoreWith(failingZip, "0".repeat(64)).bootstrapIfNeeded() }
         assertTrue("incomplete active is not deleted", File(active, "index.html").isFile)
     }
 
     @Test
-    fun remoteActiveMissingJsIsReplacedByTheReadableBundledZip() {
+    fun storeActiveMissingJsIsReplacedByTheReadableBundledZip() {
         val active = File(root, "active").apply { mkdirs() }
         File(active, "index.html").writeText(indexHtml(""))
         File(active, "update.json").writeText(updateJson("0.53.0"))
@@ -560,7 +474,7 @@ class EmbeddedPwaBundleStoreTest {
      * any active/ that had index.html, even one whose JS is missing. It must be replaced by the bundled zip.
      */
     @Test
-    fun remoteActiveMissingJsIsReplacedEvenWhenTheZipIsUnchanged() {
+    fun storeActiveMissingJsIsReplacedEvenWhenTheZipIsUnchanged() {
         bundledZip = zipOf("", "0.53.0")
         hashStore.value = sha256(checkNotNull(bundledZip)) // nothing changed since the last activation
         val active = File(root, "active").apply { mkdirs() }
@@ -640,17 +554,13 @@ class EmbeddedPwaBundleStoreTest {
         assertFalse("bootstrap does no network", store.contains("HttpURLConnection") || store.contains("URL("))
     }
 
-    /**: the bootstrap fault hook exists only in the debug source set; release and store compile a pass-through. */
+    /** The test-only bootstrap fault hook is absent from the product; the bundle store opens the bundled zip directly. */
     @Test
-    fun faultHookIsDebugOnly() {
-        val debug = File("src/debug/java/com/beamio/app/qa/QaBootstrapFaults.kt").readText()
-        val stub = File("src/qaGuardStub/java/com/beamio/app/qa/QaBootstrapFaults.kt").readText()
-        assertTrue(debug.contains("beamio-qa-fault-bundled-zip") && debug.contains("throw IOException"))
-        assertFalse("stub has no flag and never throws", stub.contains("beamio-qa-fault") || stub.contains("throw"))
-        assertTrue(stub.contains("= open"))
-        val gradle = File("build.gradle.kts").readText()
-        assertTrue(gradle.contains("getByName(\"release\").let { it.java.directories.add(\"src/qaGuardStub/java\")"))
-        assertTrue(gradle.contains("maybeCreate(\"store\").let { it.java.directories.add(\"src/qaGuardStub/java\")"))
+    fun bootstrapHasNoTestOnlyFaultWrapper() {
+        val main = File("src/main/java/com/beamio/app/embedded/EmbeddedPwaBundleStore.kt").readText()
+        assertFalse("no test-only fault wrapper in the product bootstrap", main.contains("QaBootstrapFaults"))
+        assertFalse("test-only fault hook source is gone", File("src/debug/java/com/beamio/app/qa/QaBootstrapFaults.kt").exists())
+        assertFalse("release stub is gone", File("src/qaGuardStub/java/com/beamio/app/qa/QaBootstrapFaults.kt").exists())
     }
 
     // Spec r3np §25.52Y.38 item 2 (b)(c)(g): the walletCredential trust record (in memory, set by bootstrap only).
@@ -668,9 +578,9 @@ class EmbeddedPwaBundleStoreTest {
     }
 
     @Test
-    fun trustRecordRemoteBuildHashesEveryByteOfTheZip() {
+    fun trustRecordStoreBuildHashesEveryByteOfTheZip() {
         val zip = zipOf("", "1.0.0", padding = 3)
-        val store = EmbeddedPwaBundleStore(root, { ByteArrayInputStream(zip) }, hashStore, remotePwaUpdate = true, expectedZipSha256 = sha256(zip))
+        val store = EmbeddedPwaBundleStore(root, { ByteArrayInputStream(zip) }, hashStore, expectedZipSha256 = sha256(zip))
         store.bootstrapIfNeeded()
         assertEquals(sha256(zip), store.verifiedActiveZipSha256())
         assertTrue(hashStore.value != null)
@@ -678,22 +588,23 @@ class EmbeddedPwaBundleStoreTest {
 
     @Test
     fun trustRecordAbsentWhenLockDiffersOrIsMissing() {
+        // Store build: a missing or mismatching lock fails closed (BundleIntegrityException); nothing is trusted.
         val zip = zipOf("", "1.0.0")
         for (expected in listOf(null, "0".repeat(64))) {
             root.deleteRecursively(); root.mkdirs()
-            val store = EmbeddedPwaBundleStore(root, { ByteArrayInputStream(zip) }, hashStore, remotePwaUpdate = true, expectedZipSha256 = expected)
-            store.bootstrapIfNeeded()
+            val store = EmbeddedPwaBundleStore(root, { ByteArrayInputStream(zip) }, hashStore, expectedZipSha256 = expected)
+            assertThrows(EmbeddedPwaBundleStore.BundleIntegrityException::class.java) { store.bootstrapIfNeeded() }
             assertNull("expected=$expected", store.verifiedActiveZipSha256())
         }
     }
 
     @Test
-    fun trustRecordAbsentWhenANewerDownloadedBundleIsActive() {
+    fun trustRecordAbsentWhenANewerActiveHasNoRecord() {
         // a higher-version active with no verified-download record cannot be
         // verified by this shell. Markers in active/ are not a record, so it is repaired with the embedded ZIP rather
         // than kept, and trust is only that of the embedded ZIP.
         val zip = zipOf("", "1.0.0")
-        val store = EmbeddedPwaBundleStore(root, { ByteArrayInputStream(zip) }, hashStore, remotePwaUpdate = true, expectedZipSha256 = sha256(zip))
+        val store = EmbeddedPwaBundleStore(root, { ByteArrayInputStream(zip) }, hashStore, expectedZipSha256 = sha256(zip))
         writeBundle(store.activeDir, "", "2.0.0")
         File(store.activeDir, EmbeddedPwaBundleStore.LOADED_SHA_MARKER).writeText(sha256(zip))
         store.bootstrapIfNeeded()
@@ -703,79 +614,10 @@ class EmbeddedPwaBundleStoreTest {
 
     @Test
     fun trustRecordAbsentWhenTheZipCannotBeRead() {
-        val store = EmbeddedPwaBundleStore(root, { throw java.io.IOException("unreadable") }, hashStore, remotePwaUpdate = true, expectedZipSha256 = "a".repeat(64))
+        val store = EmbeddedPwaBundleStore(root, { throw java.io.IOException("unreadable") }, hashStore, expectedZipSha256 = "a".repeat(64))
         writeBundle(store.activeDir, "", "1.0.0")
-        store.bootstrapIfNeeded()
+        assertThrows(EmbeddedPwaBundleStore.BundleIntegrityException::class.java) { store.bootstrapIfNeeded() }
         assertNull(store.verifiedActiveZipSha256())
-    }
-
-    // r3oj §25.52Y.38 item 2 (h): downloaded bundles are trusted per package, against the published zip_sha256.
-
-    @Test
-    fun otaDownloadIsStagedOnlyWithAValidSignature() {
-        writeBundle(File(root, "active"), assetPrefix = "", version = "0.52.927")
-        val store = otaStore()
-        val bytes = zipOf(assetPrefix = "", version = "9.9.9")
-        val zip = tmp.newFile("ota.zip").apply { writeBytes(bytes) }
-        val p = OtaTestSigner.payload(bytes, "9.9.9")
-        val bad = listOf(
-            OtaTestSigner.updateJson(p, null, "9.9.9"),                                       // no signature
-            OtaTestSigner.updateJson(p, OtaTestSigner.sign(p, OtaTestSigner.untrusted), "9.9.9"), // unknown key
-            OtaTestSigner.updateJson(p, OtaTestSigner.sign(p, domain = "beamio-pwa-ota/v1\n"), "9.9.9"), // v1 domain
-            OtaTestSigner.updateJson(p, OtaTestSigner.sign(p), "9.9.8"),                     // outer/payload mismatch
-            OtaTestSigner.payload(bytes, "9.9.9", sha256 = "0".repeat(64)).let { q -> OtaTestSigner.updateJson(q, OtaTestSigner.sign(q), "9.9.9") }, // hash
-            OtaTestSigner.payload(bytes, "9.9.9", contentDigest = "1".repeat(64)).let { q -> OtaTestSigner.updateJson(q, OtaTestSigner.sign(q), "9.9.9") }, // content
-        )
-        for (doc in bad) {
-            assertThrows(IllegalStateException::class.java) {
-                store.installDownloadToStaging(store.otaVerifier.verifyManifest(doc, store.selectedVerifiedVersion()), zip)
-            }
-            assertFalse(store.stagingDir.exists()); assertNull(store.pendingUpdateVersion())
-        }
-        // a top-level zip_sha256 alone is never trust
-        val unsignedWithHash = JSONObject().put("ver", "9.9.9").put("filename", "SilentPassUI-9.9.9.zip").put("zip_sha256", sha256(bytes)).toString()
-        assertEquals(OtaVerdict.MISSING_SIGNATURE, store.otaVerifier.verifyManifest(unsignedWithHash, "0.52.927").verdict)
-        OtaTestSigner.stage(store, zip, "9.9.9")
-        assertEquals("9.9.9", store.pendingUpdateVersion())
-    }
-
-    @Test
-    fun verifiedOtaBundleIsTrustedWhenActiveAndOnlyWhileUnchanged() {
-        val bundled = zipOf("", "1.0.0")
-        val store = EmbeddedPwaBundleStore(root, { ByteArrayInputStream(bundled) }, hashStore, remotePwaUpdate = true, expectedZipSha256 = sha256(bundled), otaKeys = OtaTestSigner.keys)
-        store.bootstrapIfNeeded()
-        assertEquals(sha256(bundled), store.verifiedActiveZipSha256())
-        val ota = tmp.newFile("ota2.zip").apply { writeBytes(zipOf("", "2.0.0", padding = 2)) }
-        OtaTestSigner.stage(store, ota, "2.0.0")
-        store.promoteStagingToActive()
-        assertEquals("2.0.0", store.activeVersion())
-        assertEquals(sha256(ota.readBytes()), store.verifiedActiveZipSha256())
-        // next cold start keeps the newer verified download and its trust
-        store.bootstrapIfNeeded()
-        assertEquals("2.0.0", store.activeVersion())
-        assertEquals(sha256(ota.readBytes()), store.verifiedActiveZipSha256())
-        // a changed file: no trust
-        File(store.activeDir, "static/js/main.js").appendText("// changed")
-        assertNull(store.verifiedActiveZipSha256())
-    }
-
-    @Test
-    fun otaRecordCannotBePlantedByTheDownloadedZip() {
-        val store = otaStore()
-        val evilDigest = "a".repeat(64)
-        val zip = tmp.newFile("evil.zip").apply {
-            val out = ByteArrayOutputStream()
-            ZipOutputStream(out).use { z ->
-                for ((n, b) in listOf("index.html" to indexHtml(""), "update.json" to updateJson("9.9.9"), "static/js/main.js" to "//",
-                        "../${EmbeddedPwaBundleStore.OTA_RECORD_DIR}/$evilDigest.json" to "{\"zip_sha256\":\"${"b".repeat(64)}\"}")) {
-                    z.putNextEntry(ZipEntry(n)); z.write(b.toByteArray()); z.closeEntry()
-                }
-            }
-            writeBytes(out.toByteArray())
-        }
-        runCatching { OtaTestSigner.stage(store, zip, "9.9.9") }
-        assertFalse(File(root, "${EmbeddedPwaBundleStore.OTA_RECORD_DIR}/$evilDigest.json").exists())
-        assertFalse(store.stagingDir.exists()) // not canonical: rejected before unpacking
     }
 
     private fun assertActiveIsEmbedded(store: EmbeddedPwaBundleStore) {

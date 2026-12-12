@@ -4,8 +4,7 @@ import com.beamio.app.BuildConfig
 import java.io.ByteArrayInputStream
 import java.nio.file.Files
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 
@@ -15,10 +14,10 @@ import org.junit.Test
  */
 class EmbeddedPwaStoreBuildTest {
     @Test
-    fun storeBuildConfigDisablesRemoteUpdate() {
-        assertFalse(BuildConfig.REMOTE_PWA_UPDATE)
+    fun storeBuildConfigHasNoRemoteUpdateField() {
+        assertTrue("store BuildConfig has no REMOTE_PWA_UPDATE field", BuildConfig::class.java.fields.none { it.name == "REMOTE_PWA_UPDATE" })
         assertEquals(64, BuildConfig.PWA_ZIP_SHA256.length)
-        println("EVIDENCE store-buildconfig REMOTE_PWA_UPDATE=${BuildConfig.REMOTE_PWA_UPDATE} PWA_ZIP_SHA256=${BuildConfig.PWA_ZIP_SHA256}")
+        println("EVIDENCE store-buildconfig no REMOTE_PWA_UPDATE PWA_ZIP_SHA256=${BuildConfig.PWA_ZIP_SHA256}")
     }
 
     @Test
@@ -46,7 +45,6 @@ class EmbeddedPwaStoreBuildTest {
                 override fun get(): String? = null
                 override fun set(value: String) {}
             },
-            remotePwaUpdate = false,
             expectedZipSha256 = BuildConfig.PWA_ZIP_SHA256,
         )
         store.bootstrapIfNeeded()
@@ -60,7 +58,10 @@ class EmbeddedPwaStoreBuildTest {
     fun storeBuildHasNoUpdateDaemonOrUrls() {
         for (name in listOf(
             "com.beamio.app.embedded.EmbeddedPwaUpdateDaemon",
+            "com.beamio.app.embedded.EmbeddedPwaOtaDaemon",
+            "com.beamio.app.embedded.EmbeddedPwaOtaFactory",
             "com.beamio.app.embedded.EmbeddedPwaOtaConstants",
+            "com.beamio.app.embedded.OtaCheckDecision",
         )) {
             try {
                 Class.forName(name)
@@ -69,23 +70,5 @@ class EmbeddedPwaStoreBuildTest {
                 println("EVIDENCE store-classpath absent=$name")
             }
         }
-    }
-
-    @Test
-    fun storeFactoryNeverCreatesDaemon() {
-        val root = Files.createTempDirectory("store-factory").toFile()
-        val store = EmbeddedPwaBundleStore(
-            rootDir = root,
-            openBundledZip = { ByteArrayInputStream(ByteArray(0)) },
-            activatedAssetHash = object : ActivatedAssetHashStore {
-                override fun get(): String? = null
-                override fun set(value: String) {}
-            },
-            remotePwaUpdate = false,
-        )
-        // Even a caller asking for remote update gets nothing: the store factory has no daemon.
-        assertNull(EmbeddedPwaOtaFactory.create(store, { _, _ -> }, true))
-        println("EVIDENCE store-factory create(remotePwaUpdate=true)=null")
-        root.deleteRecursively()
     }
 }

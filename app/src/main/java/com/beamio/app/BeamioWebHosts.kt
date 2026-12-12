@@ -20,7 +20,7 @@ object BeamioWebHosts {
     const val CHAT_API_BASE = "$CANONICAL_ORIGIN/api"
 
     /**
- * Older chat SDK builds default `apiBaseUrl` to https://beamio.app/api and keeps it when an `init`
+ * Older chat SDK builds default `apiBaseUrl` to the retired legacy host's /api (not beamio.ca) and keep it when an `init`
      * payload has none. The value to put into a page `init` so the SDK never falls back to the old domain: the live base
      * when the field is missing or blank, or the same URL moved to beamio.ca / www.beamio.ca when it names beamio.app /
      * www.beamio.app; null when the given value stays as it is.

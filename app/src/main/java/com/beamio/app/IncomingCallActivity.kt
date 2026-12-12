@@ -412,7 +412,7 @@ class IncomingCallActivity : Activity() {
                 Log.i(TAG, "Incoming present skipped; pending finish for this call")
                 return
             }
-            if (BeamioTelecomService.anotherCallOwnsChrome(callId, sessionId)) {
+            if (BeamioNativeBusy.isBusyExcluding(listOf(callId, sessionId))) {
                 BeamioTelecomService.rejectSecondaryWhileBusy(context, callId, sessionId)
                 return
             }

@@ -17,6 +17,35 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicReference
 
 /**
+ * Wraps the dialer's chat frame to the callee's mailbox. `wrap` is the OpenPgp wrap (tests pass a recorder).
+ * Only `voice_end_v1` is posted with noPush true (F5); the timeout copy keeps the offline push.
+ */
+internal fun wrapDialerFrame(
+    type: String,
+    userArmor: String,
+    routeKey: String,
+    wrap: (String, String, Boolean, (Result<String>) -> Unit) -> Unit,
+    done: (Result<String>) -> Unit,
+) {
+    wrap(userArmor, routeKey, type == "voice_end_v1", done)
+}
+
+/**
+ * Posts the decline frame to the caller. noPush is true only for `voice_call_reject_v1` (F5), decided from
+ * the frame's own `type`. `post` is the chat post; tests pass a recorder in its place.
+ */
+internal fun postDeclineFrame(
+    frame: JSONObject,
+    localEoa: String,
+    callerPgp: String,
+    callerRoute: String,
+    post: (String, String, String, String, Boolean) -> Boolean,
+): Boolean = post(
+    frame.toString(), localEoa, callerPgp, callerRoute,
+    frame.optString("type") == "voice_call_reject_v1",
+)
+
+/**
  * Native voice signaling over entry nodes (`BeamioSiCipherPost`) — no PWA.
  * Decline / Accept: AES-GCM control → `voice_uplink` encrypted to **caller mailbox route PGP**.
  * Dialer: native `voice_listen` on offer.sessionId to receive accept/reject + own media.
@@ -177,7 +206,7 @@ object BeamioNativeVoiceSignaling {
     private val dialerCancelSend = Executors.newSingleThreadExecutor()
 
     /** Same lifetime the page puts on a voice signal (`VOICE_CALL_MAX_DURATION_MS`). */
-    private const val VOICE_SIGNAL_LIFETIME_MS = 15L * 60L * 1000L
+    internal const val VOICE_SIGNAL_LIFETIME_MS = 15L * 60L * 1000L
 
     /** Drop the prebuilt cancel (any call when both ids are null). */
     private fun dropDialerCancel(callId: String?, sessionId: String?) {
@@ -272,11 +301,14 @@ object BeamioNativeVoiceSignaling {
                                 Log.i(TAG, "dialer $type not prepared: encrypt")
                                 return@encryptUtf8JsonBase64 done(null)
                             }
-                            BeamioOpenPgpHost.shared(app).wrapArmorToMailboxWork(userArmor, keys.routePublicKeyArmored, false) { wrapped ->
+                            wrapDialerFrame(
+                                type, userArmor, keys.routePublicKeyArmored,
+                                { a, r, np, cb -> BeamioOpenPgpHost.shared(app).wrapArmorToMailboxWork(a, r, np, cb) },
+                            ) { wrapped ->
                                 val armor = wrapped.getOrNull()
                                 if (armor == null || !armor.contains("BEGIN PGP MESSAGE")) {
                                     Log.i(TAG, "dialer $type not prepared: wrap")
-                                    return@wrapArmorToMailboxWork done(null)
+                                    return@wrapDialerFrame done(null)
                                 }
                                 done(armor)
                             }
@@ -788,27 +820,39 @@ object BeamioNativeVoiceSignaling {
     }
 
     /**
-     * Peer hung up (AES `voice_end_v1` on the media channel). End the call the
-     * same way the local End button does, so the call page, Telecom call and
-     * PWA all close, but without sending a hangup back to the peer.
+     * Peer hung up (AES `voice_end_v1` on the media channel, or a verified end from the chat channel).
+     * Ends only the call whose callId and sessionId both equal the frame's, the same way the local End
+     * button does (call page, Telecom call and PWA close, no hangup sent back). A frame that names no call
+     * here leaves the current call alone and settles the frame's call as ended before its ring.
      */
-    fun peerDidEnd(context: Context, frameCallId: String, frameSessionId: String) {
-        val cur = activeCall.get()
-        val screen = if (InCallScreenModel.isLive()) InCallScreenModel.snapshot() else null
-        val callId = screen?.callId?.ifBlank { null } ?: cur?.offer?.callId?.ifBlank { null } ?: frameCallId
-        val sessionId = screen?.sessionId?.ifBlank { null }
-            ?: cur?.offer?.sessionId?.ifBlank { null }
-            ?: frameSessionId
-        if (callId.isBlank() && sessionId.isBlank()) {
-            Log.i(TAG, "peer ended — no local call to close")
-            return
-        }
-        listOf(callId, sessionId, frameCallId, frameSessionId)
-            .filter { it.isNotBlank() }
-            .forEach { peerEndedKeys.add(it) }
-        Log.i(TAG, "peer ended callId=${callId.take(12)} → local end")
+    /**
+     * A verified peer end names this call. Returns true only when this device holds the named call and the
+     * end is posted; false leaves the current call and its media alone (the link watchdog still applies).
+     */
+    fun peerDidEnd(context: Context, frameCallId: String, frameSessionId: String): Boolean {
         val app = context.applicationContext
-        main.post { BeamioTelecomService.end(app, callId, sessionId) }
+        val frame = VoicePeerEndMatch.pairOf(frameCallId, frameSessionId)
+        val cur = activeCall.get()?.offer?.let { VoicePeerEndMatch.pairOf(it.callId, it.sessionId) }
+        val screen = if (InCallScreenModel.isLive()) {
+            InCallScreenModel.snapshot().let { VoicePeerEndMatch.pairOf(it.callId, it.sessionId) }
+        } else {
+            null
+        }
+        val registered = frame != null && BeamioTelecomService.isRegisteredIncomingPair(frame.first, frame.second)
+        val target = VoicePeerEndMatch.endTarget(frame, screen, cur, registered)
+        if (target == null) {
+            Log.i(TAG, "peer end names no call here — current call kept")
+            if (frame != null) BeamioTelecomService.notePeerEndedBeforeRing(app, frame.first, frame.second)
+            return false
+        }
+        // The screen names the call the page and Telecom close by; it is used when its sessionId is the frame's.
+        val end = VoicePeerEndMatch.endPair(target, screen)
+        listOf(target.first, target.second, end.first, end.second, frameCallId.trim(), frameSessionId.trim())
+            .filter { it.isNotEmpty() }
+            .forEach { peerEndedKeys.add(it) }
+        Log.i(TAG, "peer ended callId=${end.first.take(12)} → local end")
+        main.post { BeamioTelecomService.end(app, end.first, end.second) }
+        return true
     }
 
     /**
@@ -870,7 +914,7 @@ object BeamioNativeVoiceSignaling {
     // MARK: - Callee Decline / Accept
 
     /** iOS UIBackgroundTask parity — keep CPU awake for entry uplink. */
-    private fun acquireUplinkWakeLock(context: Context, tag: String): PowerManager.WakeLock? {
+    internal fun acquireUplinkWakeLock(context: Context, tag: String): PowerManager.WakeLock? {
         return try {
             val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
             @Suppress("DEPRECATION")
@@ -941,53 +985,133 @@ object BeamioNativeVoiceSignaling {
                     offer = BeamioVoiceOfferIdentity.resolveBlocking(app, callId, sessionId, 45_000L)
                 }
                 if (offer == null || !offer.answerable) {
+                    // A V4 offer held only by its mailbox (process restarted): the user's decline is sent, never a ring.
+                    if (reason == VoiceV4RejectReason.DECLINED) {
+                        val held = VoiceV4OfferFetch.fetchHeldForDecline(app, callId, sessionId)
+                        if (held != null) {
+                            VoiceV4PreconnectRejects.declineHeldBlocking(app, held)
+                            return@execute
+                        }
+                    }
                     Log.w(TAG, "decline skip — no v3 offer callId=${callId.take(12)}")
                     return@execute
                 }
-                val secrets = BeamioChatPgpStore.load(app) ?: run {
-                    Log.w(TAG, "decline — no ChatPgp secrets")
-                    return@execute
-                }
-                val localEoa = secrets.eoa.trim().lowercase()
-                if (!localEoa.matches(Regex("^0x[0-9a-f]{40}$"))) {
-                    Log.w(TAG, "decline — missing local eoa")
-                    return@execute
-                }
-                val nowMs = System.currentTimeMillis()
-                val body = JSONObject()
-                    .put("type", "voice_call_reject_v1")
-                    .put("callId", offer.callId)
-                    .put("sessionId", offer.sessionId)
-                    .put("from", localEoa)
-                    .put("to", offer.callerEoa.lowercase())
-                    .put("reason", reason.ifBlank { "declined" })
-                    .put("createdAt", nowMs)
-                    .put("timestamp", nowMs)
-                // A failed post (entry down) is retried briefly.
-                var ok = false
-                var attempt = 0
-                while (attempt < 4 && !ok) {
-                    if (attempt > 0) {
-                        try {
-                            Thread.sleep(700L * attempt)
-                        } catch (_: InterruptedException) {
-                            break
-                        }
-                    }
-                    // To the caller's mailbox: the caller has no channel while ringing.
-                    ok = BeamioVoiceV3.postChatMessage(
-                        app, body.toString(), localEoa,
-                        offer.callerPgpArmored, offer.callerRouteArmored, noPush = false,
-                    )
-                    Log.i(
-                        TAG,
-                        "decline uplink callId=${offer.callId.take(12)} attempt=${attempt + 1} ok=$ok",
-                    )
-                    attempt += 1
-                }
-                forgetOffer(offer.callId, offer.sessionId)
+                if (postDeclineFor(app, offer, reason)) forgetOffer(offer.callId, offer.sessionId)
             } catch (e: Exception) {
                 Log.w(TAG, "decline failed: ${e.message}")
+            } finally {
+                inFlightDecline.remove(key)
+                try {
+                    if (wake?.isHeld == true) wake.release()
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
+    /**
+     * The `voice_call_reject_v1` decline frame. Every decline path builds it here, so the fields and their order never differ.
+     */
+    internal fun declineFrame(
+        localEoa: String,
+        offer: BeamioVoiceOfferIdentity.ResolvedIdentity,
+        reason: String,
+        nowMs: Long,
+    ): JSONObject = JSONObject()
+        .put("type", "voice_call_reject_v1")
+        .put("callId", offer.callId)
+        .put("sessionId", offer.sessionId)
+        .put("from", localEoa)
+        .put("to", offer.callerEoa.lowercase())
+        .put("reason", reason.ifBlank { "declined" })
+        .put("createdAt", nowMs)
+        .put("timestamp", nowMs)
+
+    /** Posts [frame] to the caller's mailbox. A failed post (entry down) is retried briefly. */
+    internal fun postDeclineWithRetry(
+        frame: JSONObject,
+        localEoa: String,
+        offer: BeamioVoiceOfferIdentity.ResolvedIdentity,
+        post: (String, String, String, String, Boolean) -> Boolean,
+    ): Boolean {
+        var ok = false
+        var attempt = 0
+        while (attempt < 4 && !ok) {
+            if (attempt > 0) {
+                try {
+                    Thread.sleep(700L * attempt)
+                } catch (_: InterruptedException) {
+                    break
+                }
+            }
+            // To the caller's mailbox: the caller has no channel while ringing.
+            // The frame type is voice_call_reject_v1 (set in declineFrame): noPush true (F5).
+            ok = postDeclineFrame(frame, localEoa, offer.callerPgpArmored, offer.callerRouteArmored, post)
+            Log.i(TAG, "decline uplink callId=${offer.callId.take(12)} attempt=${attempt + 1} ok=$ok")
+            attempt += 1
+        }
+        return ok
+    }
+
+    /** The production decline with the local account's keys and the real chat post. False when the local account is not ready. */
+    private fun postDeclineFor(
+        app: Context,
+        offer: BeamioVoiceOfferIdentity.ResolvedIdentity,
+        reason: String,
+    ): Boolean {
+        val secrets = BeamioChatPgpStore.load(app) ?: run {
+            Log.w(TAG, "decline — no ChatPgp secrets")
+            return false
+        }
+        val localEoa = secrets.eoa.trim().lowercase()
+        if (!localEoa.matches(Regex("^0x[0-9a-f]{40}$"))) {
+            Log.w(TAG, "decline — missing local eoa")
+            return false
+        }
+        postDeclineWithRetry(declineFrame(localEoa, offer, reason, System.currentTimeMillis()), localEoa, offer) {
+                text, eoa, pgp, route, noPush ->
+            BeamioVoiceV3.postChatMessage(app, text, eoa, pgp, route, noPush = noPush)
+        }
+        return true
+    }
+
+    /**
+     * A protocol 3 offer handed over explicitly is declined directly. Nothing is cached here, so
+     * [cachedOffer] never finds the offer. [post] is the chat post; tests pass a recorder in its place.
+     */
+    internal fun sendDeclineFrameDirectly(
+        localEoa: String,
+        offer: BeamioVoiceOfferIdentity.ResolvedIdentity,
+        reason: String,
+        nowMs: Long,
+        post: (String, String, String, String, Boolean) -> Boolean,
+    ): Boolean = postDeclineWithRetry(declineFrame(localEoa, offer, reason, nowMs), localEoa, offer, post)
+
+    /**
+     * Declines a protocol 3 offer the shell holds with its keys (scheduleResolve or the page report).
+     * Nothing is cached and nothing rings. The in-flight key is its own, so it never blocks a [sendDecline] of the same call.
+     */
+    fun declineOfferDirectly(
+        context: Context,
+        offer: BeamioVoiceOfferIdentity.ResolvedIdentity,
+        reason: String = VoiceV4RejectReason.DECLINED,
+    ) {
+        if (!offer.answerable) {
+            Log.w(TAG, "direct decline skip — offer not answerable callId=${offer.callId.take(12)}")
+            return
+        }
+        val app = context.applicationContext
+        val key = "direct|${offer.callId}|${offer.sessionId}"
+        if (!inFlightDecline.add(key)) {
+            Log.i(TAG, "direct decline already in-flight key=${key.take(24)}")
+            return
+        }
+        io.execute {
+            val wake = acquireUplinkWakeLock(app, "decline")
+            try {
+                postDeclineFor(app, offer, reason)
+            } catch (e: Exception) {
+                Log.w(TAG, "direct decline failed: ${e.message}")
             } finally {
                 inFlightDecline.remove(key)
                 try {
@@ -1099,6 +1223,27 @@ object BeamioNativeVoiceSignaling {
         repeat(2) { attempt ->
             if (attempt > 0) runCatching { Thread.sleep(600L) }
             if (BeamioVoiceV3.postChatMessage(app, text, live.localEoa, keys.first, keys.second, noPush = true)) return true
+        }
+        return false
+    }
+
+    /**
+     * F7: this device's relay handle was lost during a V4 call. Tells the peer's mailbox with the pre-connect cancel
+     * frame shape (`voice_end_v1`, same fields as the hang-up fallback), once. Peer keys come from the chain lookup.
+     * Blocking, two tries; the caller runs it off the call thread and ignores the result.
+     */
+    fun endPeerMailboxAfterRelayLoss(context: Context, localEoa: String, peerEoa: String, callId: String, sessionId: String): Boolean {
+        val app = context.applicationContext
+        val nowMs = System.currentTimeMillis()
+        val expiresAtMs = VoicePeerEndFrame.expiresAtFor(nowMs)
+        val text = VoicePeerEndFrame.build(localEoa, peerEoa, callId, sessionId, expiresAtMs, nowMs).toString()
+        val keys = BeamioAddressPgp.searchKey(peerEoa)
+            ?.let { it.userPublicKeyArmored to it.routePublicKeyArmored }
+            ?.takeIf { it.first.contains("BEGIN PGP PUBLIC KEY") && it.second.contains("BEGIN PGP PUBLIC KEY") }
+            ?: return false
+        repeat(2) { attempt ->
+            if (attempt > 0) runCatching { Thread.sleep(600L) }
+            if (BeamioVoiceV3.postChatMessage(app, text, localEoa, keys.first, keys.second, noPush = true)) return true
         }
         return false
     }
@@ -1276,10 +1421,15 @@ object BeamioNativeVoiceSignaling {
     }
 
     fun rosterOf(secrets: BeamioChatPgpStore.Secrets): List<BeamioChatPgpStore.SiNode> {
-        if (secrets.siNodes.isNotEmpty()) return secrets.siNodes
+        if (secrets.siNodes.isNotEmpty() && secrets.siNodes.all { it.domain.isNotBlank() }) return secrets.siNodes
+        val cached = BeamioVoiceV3.RelayNodes.all().associateBy { it.ip }
+        if (secrets.siNodes.isNotEmpty()) return secrets.siNodes.map { node ->
+            val relay = cached[BeamioSiCipherPost.normalizeIp(node.ip)]
+            if (node.domain.isBlank() && relay != null) node.copy(domain = relay.domain) else node
+        }
         return secrets.entryDomains.mapNotNull { raw ->
-            val ip = BeamioSiCipherPost.normalizeIp(raw) ?: return@mapNotNull null
-            BeamioChatPgpStore.SiNode(ip)
+            val relay = cached[BeamioSiCipherPost.normalizeIp(raw)] ?: return@mapNotNull null
+            BeamioChatPgpStore.SiNode(relay.ip, relay.domain, armoredPublicKey = relay.armor)
         }
     }
 }

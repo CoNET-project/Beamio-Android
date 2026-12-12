@@ -83,14 +83,13 @@ class ShellAccountCreateActionTest {
         assertNull(state)
     }
 
-    /** CP-15: both capabilities when both engines are mounted; each only with its engine. */
+    /** CP-15: the account-create capability only when its engine is mounted. */
     @Test
     fun capabilities() {
-        val rec = object : NativeRecoveryBackend { override val supported = true; override fun recover(recoveryCode: CharArray) = RecoveryOutcome(RecoveryCode.OK) }
         val create = object : NativeAccountCreateBackend { override val supported = true; override fun confirm(done: (CreateCode) -> Unit) = done(CreateCode.OK) }
-        val both = NativeRecoveryShellAction.capabilities(rec, create).getJSONArray("capabilities")
-        assertEquals(listOf("recovery.page-input.v1", "account.page-create.v1"), (0 until both.length()).map { both.getString(it) })
-        assertEquals(0, NativeRecoveryShellAction.capabilities(NativeRecoveryBackend.Unavailable, NativeAccountCreateBackend.Unavailable).getJSONArray("capabilities").length())
+        val only = ShellAccountCreateAction.capabilities(create).getJSONArray("capabilities")
+        assertEquals(listOf("account.page-create.v1"), (0 until only.length()).map { only.getString(it) })
+        assertEquals(0, ShellAccountCreateAction.capabilities(NativeAccountCreateBackend.Unavailable).getJSONArray("capabilities").length())
     }
 
     /** CN-01, CN-02: the JavaScript interface and window.BeamioChat answer origin_refused for both names. */
@@ -101,12 +100,12 @@ class ShellAccountCreateActionTest {
             JSONObject().put("action", "accountCreateRegister").put("reqId", 5).put("args", args()),
             JSONObject().put("action", "secureScreen").put("reqId", 5).put("args", JSONObject().put("on", true)),
         )) {
-            val r = NativeRecoveryShellAction.jsInterfaceRefusal(body.toString())
+            val r = ShellAccountCreateAction.jsInterfaceRefusal(body.toString())
             assertNotNull(r); assertEquals("origin_refused", r!!.getString("error")); assertFalse(r.toString().contains(pw))
         }
         val main = File("src/main/java/com/beamio/app/MainActivity.kt").readText()
         val chat = main.substring(main.indexOf("private fun handleChatCommand(")).take(400)
-        assertTrue(chat.contains("NativeRecoveryShellAction.jsInterfaceRefusal(json)"))
+        assertTrue(chat.contains("ShellAccountCreateAction.jsInterfaceRefusal(json)"))
         // the channel: both actions are off the main thread, the register args are never turned into text
         assertTrue("accountCreateRegister" in BeamioShellChannel.OFF_MAIN && "secureScreen" in BeamioShellChannel.OFF_MAIN)
         assertEquals(BeamioShellChannel.Arg.SECRET, BeamioShellChannel.ACTIONS["accountCreateRegister"])

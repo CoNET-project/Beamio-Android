@@ -4,8 +4,8 @@ package com.beamio.app
  * The caller sends `channel ready` before its own listen is up, so the callee's
  * first frames can reach the relay before the caller's channel exists. The relay
  * keeps nothing and answers `target_voice_session_not_found`. Until the first
- * frame of the call is accepted, such a frame is posted again to the same entry
- * every 150 ms for up to 3 s. After that the old rule holds: a late frame is
+ * frame of the call is accepted, such a frame is posted again through a fresh
+ * eligible entry every 150 ms for up to 3 s. After that the old rule holds: a late frame is
  * dropped. Pure (inputs injected) for the unit test; iOS has the same rule.
  */
 object PeerChannelWait {
@@ -36,4 +36,14 @@ object PeerChannelWait {
         }
         return Result(ok, error, tries)
     }
+}
+
+/** Picks one setup entry and excludes its identities from all subsequent retries. */
+internal class PeerChannelEntryRotation<T>(
+    private val pick: (Set<String>) -> T?,
+    private val identities: (T) -> Set<String>,
+) {
+    private val tried = linkedSetOf<String>()
+
+    fun next(): T? = pick(tried)?.also { tried.addAll(identities(it)) }
 }

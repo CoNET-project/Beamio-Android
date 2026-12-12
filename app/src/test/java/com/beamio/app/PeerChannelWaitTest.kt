@@ -31,6 +31,30 @@ class PeerChannelWaitTest {
     }
 
     @Test
+    fun a1_b6_setupRetryRotatesRandomEntryNotSameEntry() {
+        var t = 0L
+        var calls = 0
+        val candidates = listOf("entry-a", "entry-b", "entry-c", "entry-d")
+        val attempted = mutableListOf<String>()
+        val rotation = PeerChannelEntryRotation(
+            pick = { tried -> candidates.firstOrNull { it !in tried } },
+            identities = { setOf(it) },
+        )
+        val result = PeerChannelWait.post(
+            seenBefore = false,
+            post = {
+                attempted += checkNotNull(rotation.next())
+                calls++
+                if (calls < 4) notFound else accepted
+            },
+            sleep = { t += it },
+            now = { t },
+        )
+        assertTrue(result.ok)
+        assertTrue("setup retries must rotate among eligible entries: $attempted", attempted.distinct().size > 1)
+    }
+
+    @Test
     fun noRetryOnceAFrameWasAccepted() {
         var calls = 0
         val r = PeerChannelWait.post(

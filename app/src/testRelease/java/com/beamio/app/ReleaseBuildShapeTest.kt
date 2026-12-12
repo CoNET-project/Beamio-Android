@@ -1,6 +1,5 @@
 package com.beamio.app
 
-import com.beamio.app.qa.QaWriteGuard
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -24,25 +23,33 @@ class ReleaseBuildShapeTest {
     fun planNChannelIsOnAndThisIsARelease() {
         assertFalse(BuildConfig.DEBUG)
         assertTrue("window.BeamioShellRecord is injected in release (PLAN_N)", BuildConfig.PLAN_N)
-        assertFalse(BuildConfig.QA_WRITE_GUARD)
+        assertEquals(
+            "release BuildConfig fields are exactly the approved set",
+            sortedSetOf(
+                "APPLICATION_ID", "BUILD_TYPE", "DEBUG", "PLAN_N", "PWA_CAPABILITIES", "PWA_CAPABILITIES_ZIP_SHA256",
+                "PWA_CONTENT_SHA256", "PWA_ZIP_SHA256", "PWA_ZIP_VER", "VERSION_CODE", "VERSION_NAME",
+            ),
+            BuildConfig::class.java.fields.map { it.name }.toSortedSet(),
+        )
     }
 
     /** (d), spec §25.52DR.3: release and store build without the legacy sensitive bridge by default. */
     @Test
     fun legacySensitiveBridgeIsOffAndTheBaseBridgeHasOnly13Methods() {
-        assertFalse("release/store must not re-expose sensitive methods on CashTreesAndroid", BuildConfig.LEGACY_SENSITIVE_BRIDGE)
-        // applyEmbeddedPwaUpdate answers ota_disabled unless REMOTE_PWA_UPDATE (internal OTA test builds only).
-        assertFalse("this release build has no remote PWA update", BuildConfig.REMOTE_PWA_UPDATE)
+        assertTrue("release/store carry no LEGACY_SENSITIVE_BRIDGE field", BuildConfig::class.java.fields.none { it.name == "LEGACY_SENSITIVE_BRIDGE" })
+        // The remote PWA update path is not in main: BuildConfig carries no REMOTE_PWA_UPDATE field in any build type.
+        assertTrue("release BuildConfig has no REMOTE_PWA_UPDATE field", BuildConfig::class.java.fields.none { it.name == "REMOTE_PWA_UPDATE" })
         val base = Class.forName("com.beamio.app.MainActivity\$CashTreesJsBridge")
         val exposed = base.methods.filter { it.isAnnotationPresent(android.webkit.JavascriptInterface::class.java) }.map { it.name }.toSortedSet()
         assertEquals(
             sortedSetOf(
                 "applyEmbeddedPwaUpdate", "getNfcStatus", "requestDeliveryHealth", "openDeliverySettings", "dismissDeliveryHealthNotice",
                 "getEmbeddedPwaVersion", "getEmbeddedPwaPendingVersion", "publishAppState", "clearOfflineChatAlerts",
-                "notifyBackgroundChat", "debugLog", "chatModuleAvailable", "chatModuleIsRunning",
+                "notifyBackgroundChat", "chatModuleAvailable", "chatModuleIsRunning",
             ),
             exposed,
         )
+        assertFalse("debugLog JS bridge must be gone (J228 §5 / D87)", "debugLog" in exposed)
     }
 
     /**: the bundle-store test hook is not in the release classes (it lives in the test source set). */
@@ -53,21 +60,15 @@ class ReleaseBuildShapeTest {
         assertFalse(names.toString(), names.any { it.contains("afterStoreReplaceForTest") })
     }
 
+    /** The test-only write guard (and its no-op stub) is not compiled into the release build at all. */
     @Test
-    fun qaGuardIsTheNoOpStub() {
-        assertFalse(QaWriteGuard.isActive)
-        assertTrue(QaWriteGuard.sdkCommandAllowed("anything"))
-        assertTrue(QaWriteGuard.nativeWriteAllowed("voice-post", "203.0.113.1"))
-        // The stub has none of the debug guard's members (host list, page script, JS interface).
-        val names = QaWriteGuard::class.java.declaredMethods.map { it.name }.toSet() + QaWriteGuard::class.java.declaredFields.map { it.name }
-        for (n in listOf("pageScript", "withWorkerPrelude", "registerAllowance", "RPC_HOSTS", "WORKER_PRELUDE", "JS_NAME")) {
-            assertFalse(n, n in names)
-        }
-        assertEquals(0, QaWriteGuard::class.java.declaredClasses.size)
+    fun testOnlyWriteGuardIsNotCompiledIn() {
+        absent("com.beamio.app.qa.QaWriteGuard")
+        absent("com.beamio.app.qa.QaBootstrapFaults")
     }
 
     @Test
-    fun referenceAndQaClassesAreNotCompiledIn() {
+    fun referenceAndTestOnlyClassesAreNotCompiledIn() {
         absent("com.beamio.app.legacy.ShellRecordBridge")
         absent("com.beamio.app.legacy.ShellRecordStore")
         absent("com.beamio.app.legacy.ShellRecordRules")
@@ -87,7 +88,27 @@ class ReleaseBuildShapeTest {
     @Test
     fun removedBridgeEntriesAreGone() {
         val methods = MainActivity::class.java.declaredClasses.flatMap { c -> c.declaredMethods.map { it.name } }.toSet()
-        for (n in listOf("setNativeChatPgpSecrets", "requestPendingSystemCallAction")) assertFalse(n, n in methods)
-        assertTrue("debugLog stays for old pages", "debugLog" in methods)
+        for (n in listOf("setNativeChatPgpSecrets", "requestPendingSystemCallAction", "debugLog")) assertFalse(n, n in methods)
+    }
+
+    @Test
+    fun webConsoleJsBridgeIsNotRegistered() {
+        val src = java.io.File("src/main/java/com/beamio/app/MainActivity.kt").readText()
+        assertFalse("CashTreesWebConsole bridge name must be absent", src.contains("CashTreesWebConsole"))
+        assertFalse("JsRelay must be absent", src.contains("JsRelay"))
+        assertFalse("debugLog JavascriptInterface must be absent", src.contains("fun debugLog("))
+        assertFalse(
+            "WebConsole addJavascriptInterface must be absent",
+            Regex("""addJavascriptInterface\([^)]*WebConsole""").containsMatchIn(src),
+        )
+        // App log helper exists for local logcat only.
+        Class.forName("com.beamio.app.CashTreesAppLog")
+        assertFalse(
+            "CashTreesWebConsoleRelay class must be gone",
+            runCatching { Class.forName("com.beamio.app.CashTreesWebConsoleRelay") }.isSuccess,
+        )
+        val appLog = java.io.File("src/main/java/com/beamio/app/CashTreesAppLog.kt").readText()
+        assertFalse("App log must not inject debugLog", appLog.contains("debugLog"))
+        assertFalse("App log must not add JavascriptInterface", appLog.contains("JavascriptInterface"))
     }
 }

@@ -18,8 +18,7 @@ import java.util.zip.ZipOutputStream
 
 /**
  * review (ota-active-version-unknown-boundary-review-2026-11-17): an unreadable active version is unknown, never
- * "0.0.0". Unknown never lets a remote bundle in: the OTA check is skipped, a staged bundle is not promoted, and the
- * bootstrap reinstalls the embedded ZIP so the active version is readable again.
+ * "0.0.0". The bootstrap reinstalls the embedded ZIP so the active version is readable again, and a staged leftover is discarded.
  */
 class EmbeddedPwaActiveVersionUnknownTest {
     @get:Rule
@@ -88,7 +87,7 @@ class EmbeddedPwaActiveVersionUnknownTest {
     private fun sha256(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
-    /** A staged bundle as a finished download would leave it. */
+    /** A staged directory as an interrupted download would leave it (the store bootstrap discards it). */
     private fun writeStaged(store: EmbeddedPwaBundleStore, version: String) =
         writeBundle(store.stagingDir, version)
 
@@ -101,25 +100,10 @@ class EmbeddedPwaActiveVersionUnknownTest {
         assertNull(store.activeVersion())
     }
 
-    // 2 unknown skips the OTA check: no fetch, no download, no staging, no prompt
+    // Required case: active update.json corrupt -> the embedded 935 is reinstalled and active stays 935
 
     @Test
-    fun otaDecisionSkipsWhenActiveVersionIsUnknown() {
-        assertEquals(OtaCheckDecision.SKIP_ACTIVE_UNKNOWN, decideOtaCheck(null, "0.52.933"))
-        assertEquals(OtaCheckDecision.SKIP_ACTIVE_UNKNOWN, decideOtaCheck(null, "0.52.999"))
-    }
-
-    @Test
-    fun otaDecisionStagesOnlyAHigherKnownVersion() {
-        assertEquals(OtaCheckDecision.NO_NEWER, decideOtaCheck("0.52.935", "0.52.933"))
-        assertEquals(OtaCheckDecision.NO_NEWER, decideOtaCheck("0.52.935", "0.52.935"))
-        assertEquals(OtaCheckDecision.STAGE, decideOtaCheck("0.52.935", "0.52.936"))
-    }
-
-    // Required case: active update.json corrupt + remote 933 -> no download, active stays 935
-
-    @Test
-    fun corruptActiveIsRepairedToEmbedded935AndRemote933IsNotFetched() {
+    fun corruptActiveIsRepairedToEmbedded935() {
         writeBundle(File(root, "active"), "0.52.935", corrupt = true)
         bundledZip = zipOf("0.52.935")
         hashStore.value = sha256(bundledZip!!)
@@ -129,7 +113,6 @@ class EmbeddedPwaActiveVersionUnknownTest {
         store.bootstrapIfNeeded()
 
         assertEquals("0.52.935", store.activeVersion())
-        assertEquals(OtaCheckDecision.NO_NEWER, decideOtaCheck(store.activeVersion(), "0.52.933"))
         assertFalse(store.stagingDir.exists())
     }
 
@@ -147,54 +130,6 @@ class EmbeddedPwaActiveVersionUnknownTest {
 
         assertEquals("0.52.935", store.activeVersion())
         assertTrue(File(store.activeDir, "update.json").isFile)
-    }
-
-    // Required case: staged 933 + active 935 -> staged_not_newer, active unchanged
-
-    @Test
-    fun stagedNotNewerThanActive935IsRefused() {
-        writeBundle(File(root, "active"), "0.52.935")
-        val store = newStore()
-        writeStaged(store, "0.52.933")
-
-        val error = assertThrows(IllegalStateException::class.java) { store.promoteStagingToActive() }
-
-        assertEquals("staged_not_verified", error.message) // unsigned staging is refused before any version check
-        assertEquals("0.52.935", store.activeVersion())
-        assertFalse(store.stagingDir.exists())
-    }
-
-    // Required case: staged 936 + active 935 -> normal promotion (positive)
-
-    @Test
-    fun stagedNewer936IsPromotedOverActive935() {
-        // the staged bundle must carry a verified-download record (installDownloadToStaging).
-        writeBundle(File(root, "active"), "0.52.935")
-        val store = EmbeddedPwaBundleStore(root, { ByteArrayInputStream(checkNotNull(bundledZip)) }, hashStore, embeddedZipVer = "0.52.935", otaKeys = OtaTestSigner.keys)
-        val zip = File(root.parentFile, "ota-936.zip").apply { writeBytes(zipOf("0.52.936")) }
-        OtaTestSigner.stage(store, zip, "0.52.936")
-
-        store.promoteStagingToActive()
-
-        assertEquals("0.52.936", store.activeVersion())
-        assertFalse(store.stagingDir.exists())
-    }
-
-    // Required case: active version unknown -> promote refused (negative)
-
-    @Test
-    fun promoteIsRefusedWhenActiveVersionIsUnknown() {
-        writeBundle(File(root, "active"), "0.52.935", corrupt = true)
-        val before = File(root, "active/update.json").readText()
-        val store = newStore()
-        writeStaged(store, "0.52.936")
-
-        val error = assertThrows(IllegalStateException::class.java) { store.promoteStagingToActive() }
-
-        assertEquals("staged_not_verified", error.message) // unsigned staging is refused before any version check
-        assertFalse(store.stagingDir.exists())
-        assertNull(store.pendingUpdateVersion())
-        assertEquals(before, File(root, "active/update.json").readText())
     }
 
     // Start-up path: a staged 936 must not replace an unknown active; the bootstrap reinstalls the embedded 935

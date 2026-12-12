@@ -1,0 +1,1214 @@
+{
+  "schema": "beamio-android-qa-identifier-list/1",
+  "version": "2026-12-10-r17",
+  "owner": "strip-qa/android-20261205 (r17: Policy A for native/opus/vectors/opus-params.json — frozen shared opus vector; two R-GENERIC-01 hits are literal refPatchPath names under the ref decoder tree, not product QA hooks; r15: ChatSdkLockTest second chat_sdk_qa assertion moved 61→62 after formal source/code pin lines were inserted; sha still 5282608d; r14: re-pinned exemption sha for formal source 3d3f94c1 / code 5529d235 / AAR 521a6942; r13: re-pinned after source 3971229 / AAR 521a6942; r12: re-pinned after source 06de366 / AAR 4dcc3cd2; r11: re-pinned after 0.2.40 first adopt; r10: test-seam rules R-TSEAM-01, R-TSEAM-03 and L-TSEAM-02 (class QA-TSEAM) registered; the two existing test files carry the keys of their hits; r9: capability vector registered per segment in place of the whole-file exemption; r8: neutralize Policy A / decision-record attribution in public scripts; r7 Policy A pins retained)",
+  "scope": {
+    "note": "Every tracked text file is gated unless it matches exclude_prefixes or exclude_suffixes (reported as INFO only). Exemptions are exact paths listed below, never name patterns.",
+    "exclude_prefixes": [
+      "docs/",
+      ".idea/"
+    ],
+    "exclude_suffixes": [
+      ".md"
+    ]
+  },
+  "exemptions": [],
+  "self_pins_note": "The checker (scripts/qa-freeze-check.py) and this list are exempt only while their sha256 equals the pin in scripts/detector-pins.sha256 (ids freeze-checker, identifier-registry). Whole-file path exemptions for them were removed in r5.",
+  "detector_exemptions": {
+    "policy": "Policy A (decision record): each exemption registers path + literal match + file sha256 + reason. Allowlist is fixed in qa-freeze-check.py DETECTOR_SCOPE (detector scripts, negative-assertion tests, shared tri-platform vectors, detection-only gradle). Hit count must equal registration count; one extra hit fails. File sha change invalidates that file's exemption. Must not rename/split/encode or move out of scan scope. Product code outside the allowlist must not be exempted.",
+    "scope": [
+      "app/build.gradle.kts",
+      "app/src/test/java/com/beamio/app/BeamioNfcSunBlockTest.kt",
+      "app/src/test/java/com/beamio/app/BuildTypeShapeTest.kt",
+      "app/src/test/java/com/beamio/app/ChatSdkLockTest.kt",
+      "app/src/test/java/com/beamio/app/embedded/EmbeddedPwaBundleStoreTest.kt",
+      "scripts/gen-detector-exemptions.py",
+      "app/src/test/resources/voice-v4/fixtures/native-accept-inner.json",
+      "app/src/test/resources/voice-v4/generate.mjs",
+      "app/src/test/resources/voice-v4/media-codec-vectors.mjs",
+      "app/src/test/resources/voice-v4/vectors/hello/capability.json",
+      "app/src/test/resources/voice-v4/vectors/lifecycle/native-bridge-r5.json",
+      "app/src/test/resources/voice-v4/vectors/media/opus-boundary.json",
+      "app/src/test/resources/voice-v4/vectors/media/opus-params.json",
+      "app/src/testRelease/java/com/beamio/app/ReleaseBuildShapeTest.kt",
+      "native/opus/vectors/opus-params.json",
+      "scripts/test-android-gate-decision.sh",
+      "scripts/test-voice-v4-formal-binding.py",
+      "scripts/verify-android-no-qa-hooks.sh",
+      "scripts/verify-android-ota-formal.sh",
+      "scripts/voice-v4-formal-binding.py"
+    ],
+    "files": [
+      {
+        "path": "app/build.gradle.kts",
+        "sha256": "e9ce7eb30dfddd77c758aad29387d67baf62ee0355cf29e32f2c08e3c515a63a",
+        "reason": "detection gradle: loads GATE tokens from identifier list to refuse QA -P inputs in verifyShellPwaVersion (present at baseline 6033eda); not a QA build mode switch; also invokes the frozen-source checker and its controls before formal release/store builds",
+        "entries": [
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 347,
+            "match": "qa",
+            "count": 1,
+            "reason": "filename of the shared identifier list used only to refuse GATE -P inputs"
+          },
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 608,
+            "match": "qa",
+            "count": 1,
+            "reason": "filename of the frozen-source checker run by the formal build gate (detection, not a QA build switch)"
+          },
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 609,
+            "match": "qa",
+            "count": 1,
+            "reason": "filename of the checker negative-control test run by the formal build gate (detection, not a QA build switch)"
+          }
+        ]
+      },
+      {
+        "path": "app/src/test/java/com/beamio/app/BeamioNfcSunBlockTest.kt",
+        "sha256": "0869eb1e2aa25b1b19d919cd11b0d9fc8621ee8c918d629f3f1f87ead7ca127f",
+        "reason": "negative assertion test: product main sources must not contain QaWriteGuard",
+        "entries": [
+          {
+            "pattern": "L-CODE-01",
+            "line": 66,
+            "match": "QaWriteGuard",
+            "count": 1,
+            "reason": "asserted-forbidden identifier in negative assertion"
+          },
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 66,
+            "match": "Qa",
+            "count": 1,
+            "reason": "asserted-forbidden identifier in negative assertion"
+          }
+        ]
+      },
+      {
+        "path": "app/src/test/java/com/beamio/app/BuildTypeShapeTest.kt",
+        "sha256": "283f0bb5e00c4c874bee8093d56c4785d83b879490e5246b50ea98088a6d89b2",
+        "reason": "negative assertion test: build-type shape must not revive legacySensitiveBridge QA switch",
+        "entries": [
+          {
+            "pattern": "L-SWITCH-19",
+            "line": 37,
+            "match": "legacySensitiveBridge",
+            "count": 1,
+            "reason": "asserted-forbidden build switch name in negative assertion"
+          },
+          {
+            "pattern": "L-SWITCH-19",
+            "line": 38,
+            "match": "legacySensitiveBridge",
+            "count": 1,
+            "reason": "asserted-forbidden build switch name in negative assertion"
+          }
+        ]
+      },
+      {
+        "path": "app/src/test/java/com/beamio/app/ChatSdkLockTest.kt",
+        "sha256": "02f5695fcab49a8503298d4004f61f6ff145aa370ff6af0664060524b9332f9a",
+        "reason": "negative assertion test: chat SDK lock path must not accept chat_sdk_qa",
+        "entries": [
+          {
+            "pattern": "L-SWITCH-10",
+            "line": 24,
+            "match": "chat_sdk_qa",
+            "count": 2,
+            "reason": "asserted-forbidden chat SDK QA lock name in negative assertion"
+          },
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 24,
+            "match": "qa",
+            "count": 2,
+            "reason": "asserted-forbidden chat SDK QA lock name in negative assertion"
+          },
+          {
+            "pattern": "L-SWITCH-10",
+            "line": 74,
+            "match": "chat_sdk_qa",
+            "count": 2,
+            "reason": "asserted-forbidden chat SDK QA lock name in negative assertion"
+          },
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 74,
+            "match": "qa",
+            "count": 2,
+            "reason": "asserted-forbidden chat SDK QA lock name in negative assertion"
+          }
+        ]
+      },
+      {
+        "path": "app/src/test/java/com/beamio/app/embedded/EmbeddedPwaBundleStoreTest.kt",
+        "sha256": "e4150f0c7b42e17dd2732b31d311ea2cd693a396419a455518ab3e19d5edb662",
+        "reason": "negative assertion test: embedded PWA store must reject QaBootstrapFaults identifiers",
+        "entries": [
+          {
+            "pattern": "R-TSEAM-01",
+            "line": 157,
+            "match": "afterStoreReplaceForTest",
+            "count": 1,
+            "reason": "existing test-only seam of the embedded PWA store, used only by this test (r10, QA-TSEAM); test code, not product code"
+          },
+          {
+            "pattern": "R-TSEAM-01",
+            "line": 158,
+            "match": "afterStoreReplaceForTest",
+            "count": 1,
+            "reason": "existing test-only seam of the embedded PWA store, used only by this test (r10, QA-TSEAM); test code, not product code"
+          },
+          {
+            "pattern": "R-TSEAM-01",
+            "line": 317,
+            "match": "afterStoreReplaceForTest",
+            "count": 1,
+            "reason": "existing test-only seam of the embedded PWA store, used only by this test (r10, QA-TSEAM); test code, not product code"
+          },
+          {
+            "pattern": "R-TSEAM-01",
+            "line": 364,
+            "match": "afterStoreReplaceForTest",
+            "count": 1,
+            "reason": "existing test-only seam of the embedded PWA store, used only by this test (r10, QA-TSEAM); test code, not product code"
+          },
+          {
+            "pattern": "R-TSEAM-01",
+            "line": 369,
+            "match": "afterStoreReplaceForTest",
+            "count": 1,
+            "reason": "existing test-only seam of the embedded PWA store, used only by this test (r10, QA-TSEAM); test code, not product code"
+          },
+          {
+            "pattern": "R-TSEAM-01",
+            "line": 370,
+            "match": "afterStoreReplaceForTest",
+            "count": 1,
+            "reason": "existing test-only seam of the embedded PWA store, used only by this test (r10, QA-TSEAM); test code, not product code"
+          },
+          {
+            "pattern": "R-TSEAM-01",
+            "line": 403,
+            "match": "afterStoreReplaceForTest",
+            "count": 1,
+            "reason": "existing test-only seam of the embedded PWA store, used only by this test (r10, QA-TSEAM); test code, not product code"
+          },
+          {
+            "pattern": "L-CODE-02",
+            "line": 561,
+            "match": "QaBootstrapFaults",
+            "count": 1,
+            "reason": "asserted-forbidden bootstrap fault identifier in negative assertion"
+          },
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 561,
+            "match": "Qa",
+            "count": 1,
+            "reason": "asserted-forbidden bootstrap fault identifier in negative assertion"
+          },
+          {
+            "pattern": "L-CODE-02",
+            "line": 562,
+            "match": "QaBootstrapFaults",
+            "count": 1,
+            "reason": "asserted-forbidden bootstrap fault identifier in negative assertion"
+          },
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 562,
+            "match": "Qa",
+            "count": 1,
+            "reason": "asserted-forbidden bootstrap fault identifier in negative assertion"
+          },
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 562,
+            "match": "qa",
+            "count": 1,
+            "reason": "asserted-forbidden bootstrap fault identifier in negative assertion"
+          },
+          {
+            "pattern": "L-CODE-02",
+            "line": 563,
+            "match": "QaBootstrapFaults",
+            "count": 1,
+            "reason": "asserted-forbidden bootstrap fault identifier in negative assertion"
+          },
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 563,
+            "match": "Qa",
+            "count": 1,
+            "reason": "asserted-forbidden bootstrap fault identifier in negative assertion"
+          },
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 563,
+            "match": "qa",
+            "count": 2,
+            "reason": "asserted-forbidden bootstrap fault identifier in negative assertion"
+          }
+        ]
+      },
+      {
+        "path": "app/src/test/resources/voice-v4/generate.mjs",
+        "sha256": "c438d566e212d40a91d4d5019b71638abf3d26281332e3b17fe128651e216f7a",
+        "reason": "shared tri-platform voice-v4 vector generator (iOS/Android/PWA); bytes identical to chat-sdk-android aed64cab26dd7e9d59a33b63ea09b4ef4f244d51; vector file sha256=e8dbf30c15c3502bffca64e61e9b889b935572750e512d9874c9bd3d82b1f5c3",
+        "entries": [
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 151,
+            "match": "qa",
+            "count": 2,
+            "reason": "frozen shared capability vector field name (iosQa/androidQa/qaCount); bytes must stay identical across platforms"
+          },
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 152,
+            "match": "qa",
+            "count": 2,
+            "reason": "frozen shared capability vector field name (iosQa/androidQa/qaCount); bytes must stay identical across platforms"
+          },
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 155,
+            "match": "qa",
+            "count": 1,
+            "reason": "frozen shared capability vector field name (iosQa/androidQa/qaCount); bytes must stay identical across platforms"
+          },
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 160,
+            "match": "qa",
+            "count": 1,
+            "reason": "frozen shared capability vector field name (iosQa/androidQa/qaCount); bytes must stay identical across platforms"
+          },
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 162,
+            "match": "qa",
+            "count": 1,
+            "reason": "frozen shared capability vector field name (iosQa/androidQa/qaCount); bytes must stay identical across platforms"
+          }
+        ]
+      },
+      {
+        "path": "app/src/test/resources/voice-v4/vectors/hello/capability.json",
+        "sha256": "9ab6dd22a27c43662650ffc16882dbaba3d3f3c5638f9d67c67fb91098a0ae7f",
+        "reason": "shared tri-platform voice-v4 capability vector (iOS/Android/PWA); per-segment registration replaces the former whole-file exemption. Frozen bytes: any byte change invalidates this registration and keeps the hits gated",
+        "entries": [
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 60,
+            "match": "qa",
+            "count": 1,
+            "reason": "segment platforms.ios: frozen iOS QA case-list key (field name; bytes must match across platforms)"
+          },
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 84,
+            "match": "qa",
+            "count": 1,
+            "reason": "segment platforms.ios: frozen iOS QA count field (qaCount)"
+          },
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 113,
+            "match": "qa",
+            "count": 1,
+            "reason": "segment platforms.android: frozen Android QA case-list key (field name; bytes must match across platforms)"
+          },
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 135,
+            "match": "qa",
+            "count": 1,
+            "reason": "segment platforms.android: frozen Android QA count field (qaCount)"
+          },
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 180,
+            "match": "qa",
+            "count": 1,
+            "reason": "segment samples.iosQa: frozen sample sdkVersion 0.2.3-qa.1 (iOS QA sample)"
+          },
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 310,
+            "match": "qa",
+            "count": 1,
+            "reason": "segment cases ios-qa: frozen case id (field value)"
+          },
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 374,
+            "match": "qa",
+            "count": 1,
+            "reason": "segment cases android-qa: frozen case id (field value)"
+          }
+        ]
+      },
+      {
+        "path": "app/src/testRelease/java/com/beamio/app/ReleaseBuildShapeTest.kt",
+        "sha256": "e50e1d5bdb6e749243987e3a1c702188cd8e7cba323be911a0ae5544455f2eb1",
+        "reason": "negative assertion test: release source sets must not contain QA hooks / packages / guards",
+        "entries": [
+          {
+            "pattern": "R-TSEAM-03",
+            "line": 57,
+            "match": "TestHook",
+            "count": 1,
+            "reason": "test name in the release shape test asserting that the bundle store has no test hook (r10, QA-TSEAM); test code, not product code"
+          },
+          {
+            "pattern": "R-TSEAM-01",
+            "line": 60,
+            "match": "afterStoreReplaceForTest",
+            "count": 1,
+            "reason": "asserted-forbidden test-only seam name in the release shape test (r10, QA-TSEAM); test code, not product code"
+          },
+          {
+            "pattern": "L-SWITCH-19",
+            "line": 38,
+            "match": "legacySensitiveBridge",
+            "count": 1,
+            "reason": "asserted-forbidden release-shape identifier in negative assertion"
+          },
+          {
+            "pattern": "L-CODE-01",
+            "line": 66,
+            "match": "QaWriteGuard",
+            "count": 1,
+            "reason": "asserted-forbidden release-shape identifier in negative assertion"
+          },
+          {
+            "pattern": "L-NAME-01",
+            "line": 66,
+            "match": "com.beamio.app.qa",
+            "count": 1,
+            "reason": "asserted-forbidden release-shape identifier in negative assertion"
+          },
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 66,
+            "match": "Qa",
+            "count": 1,
+            "reason": "asserted-forbidden release-shape identifier in negative assertion"
+          },
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 66,
+            "match": "qa",
+            "count": 1,
+            "reason": "asserted-forbidden release-shape identifier in negative assertion"
+          },
+          {
+            "pattern": "L-CODE-02",
+            "line": 67,
+            "match": "QaBootstrapFaults",
+            "count": 1,
+            "reason": "asserted-forbidden release-shape identifier in negative assertion"
+          },
+          {
+            "pattern": "L-NAME-01",
+            "line": 67,
+            "match": "com.beamio.app.qa",
+            "count": 1,
+            "reason": "asserted-forbidden release-shape identifier in negative assertion"
+          },
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 67,
+            "match": "Qa",
+            "count": 1,
+            "reason": "asserted-forbidden release-shape identifier in negative assertion"
+          },
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 67,
+            "match": "qa",
+            "count": 1,
+            "reason": "asserted-forbidden release-shape identifier in negative assertion"
+          },
+          {
+            "pattern": "L-CODE-04",
+            "line": 76,
+            "match": "QaNativeEvidenceActivity",
+            "count": 1,
+            "reason": "asserted-forbidden release-shape identifier in negative assertion"
+          },
+          {
+            "pattern": "L-NAME-01",
+            "line": 76,
+            "match": "com.beamio.app.qa",
+            "count": 1,
+            "reason": "asserted-forbidden release-shape identifier in negative assertion"
+          },
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 76,
+            "match": "Qa",
+            "count": 1,
+            "reason": "asserted-forbidden release-shape identifier in negative assertion"
+          },
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 76,
+            "match": "qa",
+            "count": 1,
+            "reason": "asserted-forbidden release-shape identifier in negative assertion"
+          },
+          {
+            "pattern": "L-CODE-01",
+            "line": 77,
+            "match": "QaWriteGuard",
+            "count": 1,
+            "reason": "asserted-forbidden release-shape identifier in negative assertion"
+          },
+          {
+            "pattern": "L-NAME-01",
+            "line": 77,
+            "match": "com.beamio.app.qa",
+            "count": 1,
+            "reason": "asserted-forbidden release-shape identifier in negative assertion"
+          },
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 77,
+            "match": "Qa",
+            "count": 1,
+            "reason": "asserted-forbidden release-shape identifier in negative assertion"
+          },
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 77,
+            "match": "qa",
+            "count": 1,
+            "reason": "asserted-forbidden release-shape identifier in negative assertion"
+          }
+        ]
+      },
+      {
+        "path": "native/opus/vectors/opus-params.json",
+        "sha256": "8b6cb24e6bfa74f8eb3d9912e94929b2efac1fdd2dcb9b6017b9aba053df6d4a",
+        "reason": "shared frozen opus decode vector: whole-file sha pin plus per-line registration; refPatchPath names point at the reference-decoder tree used by preflight, not product QA hooks",
+        "entries": [
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 100,
+            "match": "qa",
+            "count": 1,
+            "reason": "literal path segment in frozen refPatchPath (reference decoder tree), not a product QA switch"
+          },
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 135,
+            "match": "qa",
+            "count": 1,
+            "reason": "literal path segment in frozen refPatchPath (reference decoder tree), not a product QA switch"
+          }
+        ]
+      },
+      {
+        "path": "scripts/test-android-gate-decision.sh",
+        "sha256": "446210fec80d8a9707aa9333273ca9294bc567e0218101ba8126a31861107f62",
+        "reason": "检测脚本的测试：退役 flag 的拒绝用例，字面量即被测对象",
+        "entries": [
+          {
+            "pattern": "L-GATE-08",
+            "line": 4,
+            "match": "--qa-requested",
+            "count": 1,
+            "reason": "注释：退役 flag 的测试说明（被测对象即该 flag）"
+          },
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 4,
+            "match": "qa",
+            "count": 1,
+            "reason": "注释：退役 flag 的测试说明（被测对象即该 flag）"
+          },
+          {
+            "pattern": "L-GATE-08",
+            "line": 12,
+            "match": "--qa-requested",
+            "count": 1,
+            "reason": "测试输入：退役 flag 的拒绝用例（被测对象即该 flag）"
+          },
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 12,
+            "match": "qa",
+            "count": 1,
+            "reason": "测试输入：退役 flag 的拒绝用例（被测对象即该 flag）"
+          }
+        ]
+      },
+      {
+        "path": "scripts/test-voice-v4-formal-binding.py",
+        "sha256": "1b28877e72a93121581189370c10901f73d6d1b9aba32f6252bb3393d6f32275",
+        "reason": "检测脚本的测试：正式锁夹具省略 chat_sdk_qa；拒绝 true/false 键、后缀版本与 AAR 分支断言的字面量即被测对象",
+        "entries": [
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 18,
+            "match": "qa",
+            "count": 1,
+            "reason": "测试输入路径：标识符清单文件名"
+          },
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 26,
+            "match": "qa",
+            "count": 1,
+            "reason": "测试逻辑：版本标签检测（被测对象为 QA 版本标签）"
+          },
+          {
+            "pattern": "L-SWITCH-10",
+            "line": 62,
+            "match": "chat_sdk_qa",
+            "count": 1,
+            "reason": "注释：正式锁省略该键的产品约定（被测 L-SWITCH-10）"
+          },
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 62,
+            "match": "qa",
+            "count": 1,
+            "reason": "同上注释内嵌 qa 子串（来自 chat_sdk_qa）"
+          },
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 111,
+            "match": "QA",
+            "count": 1,
+            "reason": "断言 Refuse 文案：formal SDK lock missing or QA（true 键拒绝）"
+          },
+          {
+            "pattern": "L-SWITCH-10",
+            "line": 114,
+            "match": "chat_sdk_qa",
+            "count": 1,
+            "reason": "注释：false 值亦拒绝（与 true 用例并列）"
+          },
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 114,
+            "match": "qa",
+            "count": 1,
+            "reason": "同上注释内嵌 qa 子串"
+          },
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 118,
+            "match": "QA",
+            "count": 1,
+            "reason": "断言 Refuse 文案：chat_sdk_qa=false 必须 Refuse"
+          },
+          {
+            "pattern": "L-SWITCH-10",
+            "line": 125,
+            "match": "chat_sdk_qa",
+            "count": 1,
+            "reason": "注释：证明 AAR 分支未在 L-SWITCH-10 短路"
+          },
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 125,
+            "match": "qa",
+            "count": 1,
+            "reason": "同上注释内嵌 qa 子串"
+          },
+          {
+            "pattern": "L-SWITCH-10",
+            "line": 132,
+            "match": "chat_sdk_qa",
+            "count": 1,
+            "reason": "注释：后缀版本用例夹具无该键"
+          },
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 132,
+            "match": "qa",
+            "count": 1,
+            "reason": "同上注释内嵌 qa 子串"
+          },
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 136,
+            "match": "QA",
+            "count": 1,
+            "reason": "断言 Refuse 文案：后缀版本不能是 formal"
+          }
+        ]
+      },
+      {
+        "path": "scripts/verify-android-no-qa-hooks.sh",
+        "sha256": "809886257a8f9ff19c10b5869d26fd128a1e987c12040dc3a6c97f6d4f1fc13f",
+        "reason": "检测类门禁脚本：检查 APK 不含测试钩子，本脚本的字面量即检测对象",
+        "entries": [
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 2,
+            "match": "qa",
+            "count": 1,
+            "reason": "脚本自身名称的引用（用法说明）：非检测对象，属名称引用（复核 L-2 标注）"
+          },
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 6,
+            "match": "qa",
+            "count": 1,
+            "reason": "注释：检测输入（标识符清单）的文件名"
+          },
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 15,
+            "match": "qa",
+            "count": 1,
+            "reason": "脚本自身名称的引用（用法错误信息）：非检测对象，属名称引用（复核 L-2 标注）"
+          },
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 18,
+            "match": "qa",
+            "count": 1,
+            "reason": "检测输入路径：标识符清单文件名"
+          },
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 23,
+            "match": "qa",
+            "count": 1,
+            "reason": "脚本自身名称的引用（临时目录前缀）：非检测对象，属名称引用（复核 L-2 标注）"
+          },
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 71,
+            "match": "qa",
+            "count": 2,
+            "reason": "检测对象：APK 内测试钩子的字面量（本脚本即检测器）"
+          }
+        ]
+      },
+      {
+        "path": "scripts/verify-android-ota-formal.sh",
+        "sha256": "6bb725116db35cf33a9b6639ccee87ed8c2702901c777cfc6b62a4047da2b0e3",
+        "reason": "检测类门禁脚本：OTA 正式包检查，本脚本读取清单名作为检测输入",
+        "entries": [
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 8,
+            "match": "qa",
+            "count": 1,
+            "reason": "注释：检测输入（标识符清单）的文件名"
+          },
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 25,
+            "match": "qa",
+            "count": 1,
+            "reason": "检测输入路径：标识符清单文件名"
+          }
+        ]
+      },
+      {
+        "path": "scripts/voice-v4-formal-binding.py",
+        "sha256": "5a704d7f0ec9a0dbab41d90ce253f8da6d4105492a4018e91d839e8144522713",
+        "reason": "检测类门禁脚本：formal V4 绑定检查，拒绝测试输入与 QA 锁，本脚本的字面量即检测对象",
+        "entries": [
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 34,
+            "match": "qa",
+            "count": 1,
+            "reason": "docstring：检测输入（清单）的文件名"
+          },
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 35,
+            "match": "qa",
+            "count": 1,
+            "reason": "检测输入路径：标识符清单文件名"
+          },
+          {
+            "pattern": "L-SWITCH-10",
+            "line": 163,
+            "match": "chat_sdk_qa",
+            "count": 1,
+            "reason": "检测对象：chat-sdk.lock 中的 chat_sdk_qa 键（出现即拒绝；正式锁不得含该键）"
+          },
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 163,
+            "match": "qa",
+            "count": 1,
+            "reason": "检测对象：chat-sdk.lock 中的 chat_sdk_qa 键（出现即拒绝；正式锁不得含该键）"
+          },
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 170,
+            "match": "QA",
+            "count": 1,
+            "reason": "拒绝信息文本（formal SDK 锁为 QA）：边界，属说明引用（复核 L-2 标注）"
+          }
+        ]
+      },
+      {
+        "path": "app/src/test/resources/voice-v4/media-codec-vectors.mjs",
+        "source_literal": "qa-tools/opus-ref32/fast-int64-0.patch",
+        "category": "shared tri-platform voice-v4 vector (r16)",
+        "reason": "shared tri-platform voice-v4 vector (r16)",
+        "entries": [
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 205,
+            "match": "qa",
+            "count": 1,
+            "reason": "shared tri-platform voice-v4 vector (r16); refPatchPath retained"
+          },
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 229,
+            "match": "qa",
+            "count": 1,
+            "reason": "shared tri-platform voice-v4 vector (r16); refPatchPath retained"
+          },
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 1874,
+            "match": "qa",
+            "count": 1,
+            "reason": "shared tri-platform voice-v4 vector (r16); refPatchPath retained"
+          },
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 1898,
+            "match": "qa",
+            "count": 1,
+            "reason": "shared tri-platform voice-v4 vector (r16); refPatchPath retained"
+          }
+        ],
+        "sha256": "2f9515774d207b7ad973262c5df2caea9f1e4fe4a8fac8dde6f78f68f003d18e"
+      },
+      {
+        "path": "app/src/test/resources/voice-v4/vectors/media/opus-boundary.json",
+        "source_literal": "qa-tools/opus-ref32/fast-int64-0.patch",
+        "category": "shared tri-platform voice-v4 vector (r16)",
+        "reason": "shared tri-platform voice-v4 vector (r16)",
+        "entries": [
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 128,
+            "match": "qa",
+            "count": 1,
+            "reason": "shared tri-platform voice-v4 vector (r16); refPatchPath retained"
+          },
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 163,
+            "match": "qa",
+            "count": 1,
+            "reason": "shared tri-platform voice-v4 vector (r16); refPatchPath retained"
+          }
+        ],
+        "sha256": "a76cd2beb919c1876b27d1d1eac5cffd1e441e041bc4c61117d8f301f30ecfc8"
+      },
+      {
+        "path": "app/src/test/resources/voice-v4/vectors/media/opus-params.json",
+        "source_literal": "qa-tools/opus-ref32/fast-int64-0.patch",
+        "category": "shared tri-platform voice-v4 vector (r16)",
+        "reason": "shared tri-platform voice-v4 vector (r16)",
+        "entries": [
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 100,
+            "match": "qa",
+            "count": 1,
+            "reason": "shared tri-platform voice-v4 vector (r16); refPatchPath retained"
+          },
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 135,
+            "match": "qa",
+            "count": 1,
+            "reason": "shared tri-platform voice-v4 vector (r16); refPatchPath retained"
+          }
+        ],
+        "sha256": "8b6cb24e6bfa74f8eb3d9912e94929b2efac1fdd2dcb9b6017b9aba053df6d4a"
+      },
+      {
+        "path": "scripts/gen-detector-exemptions.py",
+        "reason": "detector metadata generator: fixed input paths are required for reproducible registry updates",
+        "entries": [
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 39,
+            "match": "qa",
+            "count": 1,
+            "reason": "fixed path to the detector registration input"
+          },
+          {
+            "pattern": "R-GENERIC-01",
+            "line": 40,
+            "match": "qa",
+            "count": 1,
+            "reason": "fixed path to the detector checker"
+          }
+        ],
+        "sha256": "8f72b7c28227867deb3f0fb6accfcb230d4fd969e2cf672cbc32a9a5a3211339"
+      }
+    ]
+  },
+  "ruled_not_qa": [
+    {
+      "token": "remotePwaUpdate",
+      "ruling": "P1 (PM round 1): not QA; release-capable OTA switch used by the formal build line. Removed from the gate list; documentation only, the checker does not read this section. Report to PM if any QA-only path is found later."
+    }
+  ],
+  "classes": {
+    "QA-CODE": "QA classes, functions, source sets and resources",
+    "QA-SWITCH": "Gradle properties, BuildConfig fields, lock keys and build types that switch QA behaviour",
+    "QA-GATE": "QA candidate or manifest path in the PWA version gate",
+    "QA-LOG": "Debug or QA log tags and messages that name QA",
+    "QA-PROBE": "QA probe globals and JavaScript hooks",
+    "QA-NAME": "QA package names, file names, asset names and test-only identifiers",
+    "PENDING-PM": "Suspected QA-only item; gating until the PM rules on it",
+    "QA-TSEAM": "Test-only seams in product code: ForTest names, TestHook names and VisibleForTesting"
+  },
+  "literal": [
+    {
+      "id": "L-CODE-01",
+      "class": "QA-CODE",
+      "token": "QaWriteGuard"
+    },
+    {
+      "id": "L-CODE-02",
+      "class": "QA-CODE",
+      "token": "QaBootstrapFaults"
+    },
+    {
+      "id": "L-CODE-03",
+      "class": "QA-CODE",
+      "token": "QaReadFault"
+    },
+    {
+      "id": "L-CODE-04",
+      "class": "QA-CODE",
+      "token": "QaNativeEvidenceActivity"
+    },
+    {
+      "id": "L-CODE-05",
+      "class": "QA-CODE",
+      "token": "QaBridgeLogFields"
+    },
+    {
+      "id": "L-CODE-06",
+      "class": "QA-CODE",
+      "token": "installQaWriteGuardNativeHooks"
+    },
+    {
+      "id": "L-CODE-07",
+      "class": "QA-CODE",
+      "token": "NativeQaHooks"
+    },
+    {
+      "id": "L-CODE-08",
+      "class": "QA-CODE",
+      "token": "NativeQaStateHooks"
+    },
+    {
+      "id": "L-CODE-09",
+      "class": "QA-CODE",
+      "token": "BeamioNativeQa"
+    },
+    {
+      "id": "L-CODE-10",
+      "class": "QA-CODE",
+      "token": "BeamioQaEvidence"
+    },
+    {
+      "id": "L-CODE-11",
+      "class": "QA-CODE",
+      "token": "simulateReadFailure"
+    },
+    {
+      "id": "L-CODE-12",
+      "class": "QA-CODE",
+      "token": "qaEvalReceiver"
+    },
+    {
+      "id": "L-CODE-13",
+      "class": "QA-CODE",
+      "token": "PYQA"
+    },
+    {
+      "id": "L-SWITCH-01",
+      "class": "QA-SWITCH",
+      "token": "chatQaHooks"
+    },
+    {
+      "id": "L-SWITCH-02",
+      "class": "QA-SWITCH",
+      "token": "qaWriteGuard"
+    },
+    {
+      "id": "L-SWITCH-03",
+      "class": "QA-SWITCH",
+      "token": "qaCleartextNsc"
+    },
+    {
+      "id": "L-SWITCH-04",
+      "class": "QA-SWITCH",
+      "token": "qaReleaseVariant"
+    },
+    {
+      "id": "L-SWITCH-05",
+      "class": "QA-SWITCH",
+      "token": "allowQaHooksOnDebugqa"
+    },
+    {
+      "id": "L-SWITCH-06",
+      "class": "QA-SWITCH",
+      "token": "debugqaApplicationId"
+    },
+    {
+      "id": "L-SWITCH-07",
+      "class": "QA-SWITCH",
+      "token": "debugqa"
+    },
+    {
+      "id": "L-SWITCH-08",
+      "class": "QA-SWITCH",
+      "token": "QA_WRITE_GUARD"
+    },
+    {
+      "id": "L-SWITCH-09",
+      "class": "QA-SWITCH",
+      "token": "QA_BUILD_LABEL"
+    },
+    {
+      "id": "L-SWITCH-10",
+      "class": "QA-SWITCH",
+      "token": "chat_sdk_qa"
+    },
+    {
+      "id": "L-SWITCH-11",
+      "class": "QA-SWITCH",
+      "token": "chatSdkLockedQa"
+    },
+    {
+      "id": "L-SWITCH-12",
+      "class": "QA-SWITCH",
+      "token": "otaQaPublicKey"
+    },
+    {
+      "id": "L-SWITCH-13",
+      "class": "QA-SWITCH",
+      "token": "OTA_QA_PUBLIC_KEY"
+    },
+    {
+      "id": "L-SWITCH-14",
+      "class": "QA-SWITCH",
+      "token": "-otaqa"
+    },
+    {
+      "id": "L-SWITCH-15",
+      "class": "QA-SWITCH",
+      "token": "PchatQaHooks"
+    },
+    {
+      "id": "L-SWITCH-16",
+      "class": "QA-SWITCH",
+      "token": "PqaWriteGuard"
+    },
+    {
+      "id": "L-SWITCH-17",
+      "class": "QA-SWITCH",
+      "token": "PqaReleaseVariant"
+    },
+    {
+      "id": "L-GATE-01",
+      "class": "QA-GATE",
+      "token": "pwaQaManifest"
+    },
+    {
+      "id": "L-GATE-02",
+      "class": "QA-GATE",
+      "token": "PWA_QA_MANIFEST"
+    },
+    {
+      "id": "L-GATE-03",
+      "class": "QA-GATE",
+      "token": "qa_manifest_sha256"
+    },
+    {
+      "id": "L-GATE-04",
+      "class": "QA-GATE",
+      "token": "qa_zip_sha256"
+    },
+    {
+      "id": "L-GATE-05",
+      "class": "QA-GATE",
+      "token": "QA_FREEZE_KIND"
+    },
+    {
+      "id": "L-GATE-06",
+      "class": "QA-GATE",
+      "token": "qa-candidate"
+    },
+    {
+      "id": "L-GATE-07",
+      "class": "QA-GATE",
+      "token": "--qa-manifest"
+    },
+    {
+      "id": "L-GATE-08",
+      "class": "QA-GATE",
+      "token": "--qa-requested"
+    },
+    {
+      "id": "L-LOG-01",
+      "class": "QA-LOG",
+      "token": "BeamioQaBridge"
+    },
+    {
+      "id": "L-LOG-02",
+      "class": "QA-LOG",
+      "token": "BeamioQaNet"
+    },
+    {
+      "id": "L-LOG-03",
+      "class": "QA-LOG",
+      "token": "qa_write_blocked"
+    },
+    {
+      "id": "L-PROBE-01",
+      "class": "QA-PROBE",
+      "token": "__beamioQAProbe"
+    },
+    {
+      "id": "L-PROBE-02",
+      "class": "QA-PROBE",
+      "token": "__beamioQAWs"
+    },
+    {
+      "id": "L-PROBE-03",
+      "class": "QA-PROBE",
+      "token": "__beamioQAGuard"
+    },
+    {
+      "id": "L-PROBE-04",
+      "class": "QA-PROBE",
+      "token": "__beamioQa"
+    },
+    {
+      "id": "L-PROBE-05",
+      "class": "QA-PROBE",
+      "token": "beamio.qa."
+    },
+    {
+      "id": "L-NAME-01",
+      "class": "QA-NAME",
+      "token": "com.beamio.app.qa"
+    },
+    {
+      "id": "L-NAME-02",
+      "class": "QA-NAME",
+      "token": "com.beamio.app.t168"
+    },
+    {
+      "id": "L-NAME-03",
+      "class": "QA-NAME",
+      "token": "beamio-qa-voice-relays"
+    },
+    {
+      "id": "L-NAME-04",
+      "class": "QA-NAME",
+      "token": "beamio-qa-fault"
+    },
+    {
+      "id": "L-NAME-05",
+      "class": "QA-NAME",
+      "token": "s25preread"
+    },
+    {
+      "id": "L-NAME-06",
+      "class": "QA-NAME",
+      "token": "s25AccTest"
+    },
+    {
+      "id": "L-CODE-14",
+      "class": "QA-CODE",
+      "token": "BeamioIncomingCallSmokeReceiver",
+      "pm_ruling": "P5 smoke receiver QA-CODE (batch 1)"
+    },
+    {
+      "id": "L-SWITCH-18",
+      "class": "QA-SWITCH",
+      "token": "otaLocalStub",
+      "pm_ruling": "P4 QA"
+    },
+    {
+      "id": "L-SWITCH-19",
+      "class": "QA-SWITCH",
+      "token": "legacySensitiveBridge",
+      "pm_ruling": "P2 + round 2 (b): switch deleted, sensitive methods never exposed"
+    },
+    {
+      "id": "L-GATE-09",
+      "class": "QA-GATE",
+      "token": "pwaUnreleasedTest",
+      "pm_ruling": "P3 QA/local candidate; removed in batch 4 with add-back list; formal gate modes kept"
+    },
+    {
+      "id": "L-GATE-10",
+      "class": "QA-GATE",
+      "token": "--unreleased-test",
+      "pm_ruling": "P3 QA/local candidate; removed in batch 4 with add-back list; formal gate modes kept"
+    },
+    {
+      "id": "L-TSEAM-02",
+      "class": "QA-TSEAM",
+      "token": "VisibleForTesting"
+    }
+  ],
+  "regex": [
+    {
+      "id": "R-GENERIC-01",
+      "class": "QA-NAME",
+      "pattern": "(?<![A-Za-z0-9])(?:QA|qa|Qa)(?![a-z])",
+      "note": "standalone QA/qa/Qa token or QA-prefixed word, e.g. QA, qa.5, qa-probe, Qa-ish identifiers"
+    },
+    {
+      "id": "R-GENERIC-02",
+      "class": "QA-NAME",
+      "pattern": "(?<=[a-z])(?:Qa|QA)(?=[A-Z][a-z]|_)",
+      "note": "camelCase inner QA followed by a capitalised word or underscore, e.g. chatQaHooks, otaQaPublicKey, CashTreesQAWriteGuard (r5: not an all-caps run such as base64 kQAAIP)"
+    },
+    {
+      "id": "R-GENERIC-03",
+      "class": "QA-NAME",
+      "pattern": "(?<=[a-z])qa(?![A-Za-z0-9])",
+      "note": "lowercase suffix qa, e.g. debugqa"
+    },
+    {
+      "id": "R-TSEAM-01",
+      "class": "QA-TSEAM",
+      "pattern": "(?<![A-Za-z0-9_])[A-Za-z_][A-Za-z0-9_]*For(?:Test|Tests)(?![A-Za-z0-9_])",
+      "note": "test-only seam named ForTest or ForTests (r10); ForTesting is not matched"
+    },
+    {
+      "id": "R-TSEAM-03",
+      "class": "QA-TSEAM",
+      "pattern": "(?<![A-Za-z0-9_])(?:test|Test)Hooks?(?![a-z])|(?<=[a-z0-9_])TestHooks?(?![a-z])",
+      "note": "test hook named TestHook or testHook (r10); product lifecycle classes such as BeamioNativeChatHooks are not matched"
+    }
+  ]
+}

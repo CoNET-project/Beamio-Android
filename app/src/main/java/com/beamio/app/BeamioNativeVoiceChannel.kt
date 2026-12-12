@@ -1,6 +1,7 @@
 package com.beamio.app
 import network.conet.chat.BeamioOpenPgpHost
 import network.conet.chat.BeamioSiCipherPost
+import network.conet.chat.BeamioSiEndpoint
 import network.conet.chat.BeamioChatPgpStore
 
 import android.Manifest
@@ -20,7 +21,6 @@ import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
-import java.net.URL
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -70,14 +70,6 @@ object BeamioNativeVoiceChannel {
     const val VIDEO_SEQ_BASE = 1_000_000_000
     private const val MAX_VIDEO_IN_FLIGHT = 2
     private const val MAX_AUDIO_IN_FLIGHT = 10
-    /** Reachable entries kept per call; each frame picks one at random. */
-    private const val ENTRY_POOL_TARGET = 6
-    /** Refill in the background when the pool falls below this. */
-    private const val ENTRY_POOL_MIN = 3
-    private const val FAILED_ENTRY_COOLDOWN_MS = 60_000L
-    /** An entry whose average post time exceeds this leaves the pool. */
-    private const val SLOW_ENTRY_MS = 600.0
-    private const val SLOW_ENTRY_MIN_SAMPLES = 3
     /**
      * Largest audio packet when the sender is behind (~250 ms). The SI relay
      * rejects a frame whose base64 payload exceeds 12 000 chars (≈ 8.9 KB raw),
@@ -160,12 +152,14 @@ object BeamioNativeVoiceChannel {
     private var pcmPending = ByteArray(0)
     private val rxLock = Any()
     /**
-     * Downlink reorder + playout depth, driven by the playout clock (same rules
-     * as iOS): a missing frame is waited for only while the track still has
-     * audio, then concealed. Depth starts at 320 ms and adapts up to 1 s.
-     * Guarded by [rxLock]; never held while taking [playLock].
+     * Downlink seq reorder (A-2) then playout depth (playout clock, same rules
+     * as iOS). Reorder window 8 / max ahead 12; a missing frame is waited for
+     * only while the track still has audio, then concealed. Guarded by [rxLock];
+     * never held while taking [playLock].
      */
+    private var rxReorder = BeamioVoiceRxReorderBuffer()
     private var rxPlanner = BeamioVoicePlayoutPlanner<ByteArray>()
+    private val reorderHoldRunnable = Runnable { onReorderHoldTimeout() }
     /** Frames written to the AudioTrack and not yet played (playout thread). */
     @Volatile private var trackAheadFrames = 0
 
@@ -174,121 +168,28 @@ object BeamioNativeVoiceChannel {
         val routeArmored: String,
         val roster: List<BeamioChatPgpStore.SiNode>,
         val exclude: Set<String>,
-        /** Each frame goes to a different random entry (CoNET Chat: random entry per delivery). */
-        val entries: EntryRotation,
+        /** One shared audio/video media pool for this call. */
+        val mediaSender: VoiceV4MediaEntrySender,
+    ) {
+    }
+
+    /** One SDK pool per call. Each refill intersects the latest infra table with the approved roster. */
+    private fun newMediaEntrySender(
+        roster: List<BeamioChatPgpStore.SiNode>,
+        exclude: Set<String>,
+    ): VoiceV4MediaEntrySender = VoiceV4MediaEntrySender(
+        eligibleEntries = { blocked ->
+            val current = BeamioVoiceV3.RelayNodes.all().associateBy { it.ip }
+            roster.mapNotNull { stored ->
+                val ip = BeamioSiCipherPost.normalizeIp(stored.ip) ?: return@mapNotNull null
+                val latest = current[ip] ?: return@mapNotNull null
+                if (BeamioSiEndpoint.host(stored.domain) != BeamioSiEndpoint.host(latest.domain)) return@mapNotNull null
+                BeamioVoiceV3.Relay(latest.domain, ip, stored.armoredPublicKey)
+            }.filter { it.domain.uppercase() !in blocked && it.ip !in blocked }
+        },
+        excludedKeys = { exclude },
     )
 
-    /**
-     * Probed, reachable entries for this call. [next] returns a random one that
-     * differs from the previous pick, without probing (a per-frame probe made
-     * frames late). Failed entries leave the pool for [FAILED_ENTRY_COOLDOWN_MS].
-     */
-    /**
-     * Entries for one call's frames. After a warm-up only entries within 50 ms of
-     * the fastest carry frames ([BeamioEntryLatencyBand]), still a random one each
-     * frame, so frames reach the peer in order. One per call.
-     */
-    private class EntryRotation(first: String) {
-        private val lock = Any()
-        private val healthy = ArrayList<String>().apply { add(first) }
-        private val failedUntil = HashMap<String, Long>()
-        private var last: String? = null
-        private var pickIndex = 0
-        private var tried = 1
-
-        fun next(): String? = synchronized(lock) {
-            if (healthy.isEmpty()) return null
-            val band = BeamioEntryLatencyBand.band(healthy, latencyEwma, samples, pickIndex, ENTRY_POOL_TARGET)
-            pickIndex += 1
-            val pick = BeamioEntryLatencyBand.pick(band, last)
-            last = pick
-            pick
-        }
-
-        fun add(ip: String) = synchronized(lock) {
-            val until = failedUntil[ip]
-            if (until != null && until > System.currentTimeMillis()) return@synchronized
-            if (ip !in healthy) {
-                healthy.add(ip)
-                tried += 1
-            }
-        }
-
-        /**
-         * Fewer than three measured entries are close to the fastest, all are
-         * measured, and the call has not tried 12 yet: look for more.
-         */
-        fun needsCloserEntries(): Boolean = synchronized(lock) {
-            if (tried >= BeamioEntryLatencyBand.MAX_TRIED) return@synchronized false
-            if (pickIndex < ENTRY_POOL_TARGET * BeamioEntryLatencyBand.MIN_SAMPLES) return@synchronized false
-            if (healthy.any { (samples[it] ?: 0) < BeamioEntryLatencyBand.MIN_SAMPLES }) return@synchronized false
-            BeamioEntryLatencyBand.closeToFastest(healthy, latencyEwma, samples).size < BeamioEntryLatencyBand.WANT
-        }
-
-        /** Measured entries outside the band leave (slowest first) so the pool stays at most target + 2. */
-        fun makeRoomForCloser() = synchronized(lock) {
-            if (healthy.size < ENTRY_POOL_TARGET) return@synchronized
-            val close = BeamioEntryLatencyBand.closeToFastest(healthy, latencyEwma, samples).toSet()
-            val far = healthy
-                .filter { it !in close && (samples[it] ?: 0) >= BeamioEntryLatencyBand.MIN_SAMPLES }
-                .sortedByDescending { latencyEwma[it] ?: 0.0 }
-            for (ip in far.take(maxOf(0, healthy.size - ENTRY_POOL_TARGET))) {
-                healthy.remove(ip)
-                latencyEwma.remove(ip)
-                samples.remove(ip)
-                failedUntil[ip] = System.currentTimeMillis() + FAILED_ENTRY_COOLDOWN_MS
-            }
-        }
-
-        /** Pool size to refill to: the target, or two more while looking for close entries. */
-        fun refillTarget(): Int {
-            val closer = needsCloserEntries()
-            return synchronized(lock) { if (closer) maxOf(ENTRY_POOL_TARGET, healthy.size + 2) else ENTRY_POOL_TARGET }
-        }
-
-        fun markFailed(ip: String) = synchronized(lock) {
-            healthy.remove(ip)
-            latencyEwma.remove(ip)
-            samples.remove(ip)
-            failedUntil[ip] = System.currentTimeMillis() + FAILED_ENTRY_COOLDOWN_MS
-        }
-
-        private val latencyEwma = HashMap<String, Double>()
-        private val samples = HashMap<String, Int>()
-
-        /**
-         * Record one post time. A slow entry makes its frames late and drains the
-         * peer's playout buffer, so it leaves the pool like an unreachable one.
-         * Returns true when [ip] was dropped as slow.
-         */
-        fun recordLatency(ip: String, ms: Long): Boolean = synchronized(lock) {
-            if (ip !in healthy) return@synchronized false
-            val prev = latencyEwma[ip]
-            val next = if (prev == null) ms.toDouble() else prev * 0.7 + ms * 0.3
-            latencyEwma[ip] = next
-            val n = (samples[ip] ?: 0) + 1
-            samples[ip] = n
-            if (n >= SLOW_ENTRY_MIN_SAMPLES && next > SLOW_ENTRY_MS && healthy.size > 1) {
-                healthy.remove(ip)
-                latencyEwma.remove(ip)
-                samples.remove(ip)
-                failedUntil[ip] = System.currentTimeMillis() + FAILED_ENTRY_COOLDOWN_MS
-                true
-            } else {
-                false
-            }
-        }
-
-        fun size(): Int = synchronized(lock) { healthy.size }
-
-        /** Entries to skip when probing for more: in the pool or cooling down. */
-        fun known(): Set<String> = synchronized(lock) {
-            val now = System.currentTimeMillis()
-            healthy.toSet() + failedUntil.filterValues { it > now }.keys
-        }
-    }
-    private val entryRefillRunning = AtomicBoolean(false)
-    private val uplinkFailStreak = AtomicInteger(0)
     private val uplinkRoute = AtomicReference<UplinkRoute?>(null)
     private val uplinkRouteResolving = AtomicBoolean(false)
     private val videoInFlight = AtomicInteger(0)
@@ -643,21 +544,21 @@ object BeamioNativeVoiceChannel {
         val avoid = if (!video) lastListenEntry else null
         // getRandomNode takes a warm entry from the SDK pool first (no probe here).
         val entry = (if (reconnect && avoid != null) BeamioSiCipherPost.getRandomNode(roster, excludeIps = exclude + avoid) else null)
-            ?: BeamioSiCipherPost.getRandomNode(roster, excludeIps = exclude)
-        val entryIp = entry?.let { BeamioSiCipherPost.normalizeIp(it.ip) } ?: run {
+            ?: BeamioSiCipherPost.getRandomNode(roster, excludeIps = exclude) ?: run {
             Log.w(TAG, "v3 listen — no reachable entry")
             return
         }
+        val entryIp = entry.ip
         if (!genOk() || !running.get()) return
-        val url = BeamioSiCipherPost.postUrl(entryIp) ?: return
-        if (!com.beamio.app.qa.QaWriteGuard.nativeWriteAllowed("voice-listen", entryIp)) return
+        val url = BeamioSiEndpoint.postUrl(entry.domain)?.let(BeamioSiEndpoint::parsePostUrl) ?: return
         val body = JSONObject().put("data", encrypted).toString()
         Log.i(TAG, "v3 listen entry=$entryIp video=$video session=${own.channel.sid.take(8)}")
         var conn: HttpURLConnection? = null
         val started = System.currentTimeMillis()
         try {
-            conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
+                instanceFollowRedirects = false
                 connectTimeout = 15_000
                 readTimeout = 3_600_000
                 doOutput = true
@@ -900,12 +801,16 @@ object BeamioNativeVoiceChannel {
         } else {
             BeamioAddressPgp.searchKey(peer)?.routePublicKeyArmored.orEmpty()
         }
-        return buildSet {
+        val excludedIps = buildSet {
             own?.let { add(it) }
             listOf(v3.ownVoice.relay, v3.ownVideo.relay, v3.peerVoice.relay, v3.peerVideo.relay)
-                .mapNotNull { r -> r?.ip?.let { BeamioSiCipherPost.normalizeIp(it) } }
-                .forEach { add(it) }
-            addAll(BeamioVoiceV3.RelayNodes.ipsOf(peerRoute))
+                .mapNotNull { r -> r?.ip?.let(BeamioSiCipherPost::normalizeIp) }
+                .forEach(::add)
+            addAll(BeamioVoiceV3.RelayNodes.ipsOf(peerRoute).mapNotNull(BeamioSiCipherPost::normalizeIp))
+        }
+        return buildSet {
+            addAll(excludedIps)
+            BeamioVoiceV3.RelayNodes.all().filter { it.ip in excludedIps }.forEach { add(it.domain.uppercase()) }
         }
     }
 
@@ -930,13 +835,10 @@ object BeamioNativeVoiceChannel {
         val app = appCtx.get() ?: return false
         val secrets = BeamioChatPgpStore.load(app) ?: return false
         val roster = BeamioNativeVoiceSignaling.rosterOf(secrets)
-        val exclude = buildSet {
-            listOf(v3.ownVoice.relay, v3.ownVideo.relay, v3.peerVoice.relay, v3.peerVideo.relay)
-                .mapNotNull { r -> r?.ip?.let { BeamioSiCipherPost.normalizeIp(it) } }
-                .forEach { add(it) }
-            BeamioSiCipherPost.normalizeIp(secrets.mailboxIp)?.let { add(it) }
-        }
-        val entry = pickEntryIp(roster, exclude) ?: return false
+        val current = activeRef.get()
+        val exclude = if (current != null) v3UplinkExcludes(current, current.peerEoa, secrets.mailboxIp)
+            else setOfNotNull(BeamioSiCipherPost.normalizeIp(secrets.mailboxIp))
+        val entry = pickEntry(roster, exclude) ?: return false
         return postDirect(armor, entry)
     }
 
@@ -1052,13 +954,14 @@ object BeamioNativeVoiceChannel {
                 val t = json.optString("type")
                 Log.i(TAG, "control frame type=$t role=${live.role}")
                 if (t == "voice_end_v1" || t == "voice_call_reject_v1") {
-                    stop()
-                    // Peer hung up: close the call page and Telecom call too.
-                    BeamioNativeVoiceSignaling.peerDidEnd(
+                    // Peer hung up: close the call page and Telecom call too. The media stops only when
+                    // this device holds the named call; otherwise the link watchdog ends the call.
+                    val matched = BeamioNativeVoiceSignaling.peerDidEnd(
                         context,
                         json.optString("callId").trim(),
                         json.optString("sessionId").trim(),
                     )
+                    if (matched) stop()
                     return
                 }
                 // Control frames also take a seq on the sender.
@@ -1287,20 +1190,39 @@ object BeamioNativeVoiceChannel {
         rxHandler.post { videoShownCaptureMs = 0L }
     }
 
-    /** Fill a seq slot with an empty chunk so the PCM jitter drain moves past it. */
+    /** Mark a shared-sequence control / legacy same-seq video slot without faking PCM. */
     private fun markRxSeqConsumed(seq: Int) {
         if (seq < 0) return
-        enqueueRxPcm(seq, ByteArray(0))
+        val released = synchronized(rxLock) {
+            rxReorder.markNonAudio(seq.toLong(), SystemClock.elapsedRealtime())
+        }
+        released.forEach { (s, p) -> pushToPlayout(s.toInt(), p) }
+        syncReorderHoldTimer()
     }
 
     private fun resetRxJitter() {
+        rxHandler.removeCallbacks(reorderHoldRunnable)
         synchronized(rxLock) {
+            rxReorder = BeamioVoiceRxReorderBuffer()
             rxPlanner = BeamioVoicePlayoutPlanner()
         }
     }
 
-    /** Hand one sequenced frame to the playout planner, then play what is due. */
+    /**
+     * Hand one sequenced frame through the A-2 reorder buffer, then into the
+     * playout planner. Heartbeats (10-byte BPCM → tiny PCM) pass through when due.
+     */
     private fun enqueueRxPcm(seq: Int, pcm: ByteArray) {
+        val released = synchronized(rxLock) {
+            rxReorder.accept(seq.toLong(), pcm, SystemClock.elapsedRealtime())
+        }
+        for ((s, p) in released) {
+            pushToPlayout(s.toInt(), p)
+        }
+        syncReorderHoldTimer()
+    }
+
+    private fun pushToPlayout(seq: Int, pcm: ByteArray) {
         val result = synchronized(rxLock) {
             rxPlanner.push(seq, pcm, pcm.size / 2, SystemClock.elapsedRealtime())
         }
@@ -1310,6 +1232,26 @@ object BeamioNativeVoiceChannel {
                 Log.i(TAG, "rx late seq=$seq after its slot; playout depth ${playoutTargetBytes * 1000 / (SAMPLE_RATE * 2)}ms")
             else -> {}
         }
+    }
+
+    /** Arm / reset the A-2 hold timer when the head gap changes. */
+    private fun syncReorderHoldTimer() {
+        rxHandler.removeCallbacks(reorderHoldRunnable)
+        val deadline = synchronized(rxLock) { rxReorder.nextHoldDeadlineMs() }
+        if (deadline != null) {
+            val delay = maxOf(0L, deadline - SystemClock.elapsedRealtime())
+            rxHandler.postDelayed(reorderHoldRunnable, delay)
+        }
+    }
+
+    private fun onReorderHoldTimeout() {
+        val released = synchronized(rxLock) {
+            rxReorder.onHoldTimeout(SystemClock.elapsedRealtime())
+        }
+        for ((s, p) in released) {
+            pushToPlayout(s.toInt(), p)
+        }
+        syncReorderHoldTimer()
     }
 
     /**
@@ -1423,11 +1365,10 @@ object BeamioNativeVoiceChannel {
             Log.w(TAG, "uplink abort — peer session route missing")
             return
         }
-        pickEntryIp(roster, exclude)?.let { entry ->
-            val route = UplinkRoute(routeArmored, roster, exclude, EntryRotation(entry))
+        run {
+            val route = UplinkRoute(routeArmored, roster, exclude, newMediaEntrySender(roster, exclude))
             if (uplinkRoute.compareAndSet(null, route)) {
-                Log.i(TAG, "uplink route first entry=$entry")
-                refillEntries(route)
+                Log.i(TAG, "uplink route media pool ready exclude=${route.exclude.size}")
             }
         }
         val buf = ByteArray(minBuf)
@@ -1564,7 +1505,6 @@ object BeamioNativeVoiceChannel {
     @Volatile private var playFadeNext = true
     private val playDrop = AtomicInteger(0)
     private val playUnderruns = AtomicInteger(0)
-    private val uplinkFailLogged = AtomicInteger(0)
 
     /**
      * Queue decoded PCM for playout. Never blocks the caller (SSE reader or
@@ -1735,8 +1675,6 @@ object BeamioNativeVoiceChannel {
         uplinkRouteResolving.set(false)
         videoInFlight.set(0)
         audioInFlight.set(0)
-        uplinkFailStreak.set(0)
-        uplinkFailLogged.set(0)
         videoFrameId.set(0)
         peerVideoCaps.set(0)
         capsSent.set(0)
@@ -1796,13 +1734,13 @@ object BeamioNativeVoiceChannel {
             Log.w(TAG, "uplink route — peer session route missing")
             return null
         }
-        val entry = pickEntryIp(roster, exclude) ?: run {
+        // Ensure at least one candidate exists before publishing the route.
+        if (pickEntry(roster, exclude) == null) {
             Log.w(TAG, "uplink route — no entry node")
             return null
         }
-        Log.i(TAG, "uplink route first entry=$entry")
-        val route = UplinkRoute(routeArmored, roster, exclude, EntryRotation(entry))
-        refillEntries(route)
+        val route = UplinkRoute(routeArmored, roster, exclude, newMediaEntrySender(roster, exclude))
+        Log.i(TAG, "uplink route media pool ready exclude=${route.exclude.size}")
         return route
     }
 
@@ -1821,38 +1759,17 @@ object BeamioNativeVoiceChannel {
         return (v3.peerVoice.relay?.armor.orEmpty()) to v3UplinkExcludes(active, peer, own)
     }
 
-    /**
-     * Probe more entries in the background until the pool has [ENTRY_POOL_TARGET]
-     * (or two more while the call looks for entries close to the fastest).
-     */
-    private fun refillEntries(route: UplinkRoute) {
-        if (route.entries.needsCloserEntries()) route.entries.makeRoomForCloser()
-        val target = route.entries.refillTarget()
-        if (route.entries.size() >= target) return
-        if (!entryRefillRunning.compareAndSet(false, true)) return
-        io.execute {
-            try {
-                var attempts = 0
-                while (route.entries.size() < target && attempts < ENTRY_POOL_TARGET * 2) {
-                    attempts++
-                    val ip = pickEntryIp(route.roster, route.exclude + route.entries.known()) ?: break
-                    route.entries.add(ip)
-                }
-                Log.i(TAG, "uplink entry pool size=${route.entries.size()}")
-            } finally {
-                entryRefillRunning.set(false)
-            }
-        }
-    }
-
     /** SDK pick first; else any roster node outside [exclude] and not marked unreachable. */
-    private fun pickEntryIp(roster: List<BeamioChatPgpStore.SiNode>, exclude: Set<String>): String? {
+    private fun pickEntry(roster: List<BeamioChatPgpStore.SiNode>, exclude: Set<String>): BeamioChatPgpStore.SiNode? {
         // getRandomNode takes a warm entry from the SDK pool first (no probe here).
         runCatching { BeamioSiCipherPost.getRandomNode(roster, exclude) }.getOrNull()
-            ?.ip?.let { BeamioSiCipherPost.normalizeIp(it) }?.let { return it }
+            ?.let { return it }
         return roster.asSequence()
-            .mapNotNull { BeamioSiCipherPost.normalizeIp(it.ip) }
-            .filter { it !in exclude && !BeamioSiCipherPost.isMarkedUnreachable(it) }
+            .mapNotNull { node ->
+                val ip = BeamioSiCipherPost.normalizeIp(node.ip) ?: return@mapNotNull null
+                if (ip in exclude || BeamioSiCipherPost.isMarkedUnreachable(ip) ||
+                    BeamioSiEndpoint.host(node.domain) == null) null else node.copy(ip = ip)
+            }
             .toList()
             .randomOrNull()
     }
@@ -1861,8 +1778,6 @@ object BeamioNativeVoiceChannel {
      * One direct `POST /post` to the call's entry (iOS `postDirect`). A late
      * frame is useless, so there is no retry. ok = HTTP 2xx and body `ok` not false.
      */
-    /** Set by [postDirect] when the entry could not be reached (vs an app-level error). */
-    private val lastPostUnreachable = ThreadLocal<Boolean>()
     /** `error` from the last refused POST on this thread (v2 fallback). */
     private val lastPostError = ThreadLocal<String>()
 
@@ -1872,10 +1787,20 @@ object BeamioNativeVoiceChannel {
     }
 
     /** [postDirect] with the start-of-call wait for the peer's channel ([PeerChannelWait]). Blocking. */
-    private fun postAwaitingPeerChannel(armor: String, ip: String): Boolean {
+    private fun postAwaitingPeerChannel(armor: String, route: UplinkRoute): Boolean {
+        val rotation = PeerChannelEntryRotation(
+            pick = { tried -> pickEntry(route.roster, route.exclude + tried) },
+            identities = { entry -> setOf(entry.ip, entry.domain.uppercase()) },
+        )
         val r = PeerChannelWait.post(
             seenBefore = peerChannelSeen.get(),
-            post = { postDirect(armor, ip) to lastPostError.get().orEmpty() },
+            post = {
+                val entry = rotation.next()
+                if (entry == null) false to "" else {
+                    val outcome = postDirectDetailed(armor, entry)
+                    outcome.ok to lastPostError.get().orEmpty()
+                }
+            },
             sleep = { Thread.sleep(it) },
             now = { System.currentTimeMillis() },
         )
@@ -1885,71 +1810,18 @@ object BeamioNativeVoiceChannel {
         return r.ok
     }
 
-    private fun postDirect(armor: String, ip: String): Boolean {
-        lastPostUnreachable.set(false)
-        lastPostError.set("")
-        val started = System.currentTimeMillis()
-        var conn: HttpURLConnection? = null
-        return try {
-            val url = runCatching { BeamioSiCipherPost.postUrl(ip) }.getOrNull() ?: "http://$ip/post"
-            if (!com.beamio.app.qa.QaWriteGuard.nativeWriteAllowed("voice-post", ip)) return false
-            conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = 6_000
-                readTimeout = 6_000
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json")
-            }
-            val body = JSONObject().put("data", armor).toString().toByteArray(Charsets.UTF_8)
-            conn.outputStream.use { it.write(body) }
-            val status = conn.responseCode
-            val text = runCatching {
-                (if (status in 200..299) conn.inputStream else conn.errorStream)
-                    ?.bufferedReader()?.use { it.readText() }.orEmpty()
-            }.getOrDefault("")
-            var ok = status in 200..299
-            if (ok) {
-                runCatching { JSONObject(text) }.getOrNull()?.let { obj ->
-                    if (obj.has("ok")) ok = obj.optBoolean("ok", false)
-                    if (!ok) lastPostError.set(obj.optString("error"))
-                }
-            }
-            if (!ok) {
-                val f = uplinkFailLogged.incrementAndGet()
-                if (f <= 5 || f % 50 == 0) {
-                    Log.w(TAG, "uplink post fail ip=$ip status=$status body=${text.take(120)} count=$f")
-                }
-            }
-            ok
-        } catch (e: Exception) {
-            val f = uplinkFailLogged.incrementAndGet()
-            if (f <= 5 || f % 50 == 0) {
-                Log.w(TAG, "uplink post error ip=$ip ${e.javaClass.simpleName}: ${e.message} count=$f")
-            }
-            // Unreachable entry: score it out so the next pick avoids it.
-            lastPostUnreachable.set(true)
-            runCatching {
-                BeamioSiCipherPost.scoreEntry(ip, false, (System.currentTimeMillis() - started).toInt())
-                network.conet.chat.BeamioEntryPool.reportFailure(ip)
-            }
-            false
-        } finally {
-            conn?.disconnect()
-        }
+    private fun postDirect(armor: String, entry: BeamioChatPgpStore.SiNode): Boolean {
+        val result = postDirectDetailed(armor, entry)
+        return result.ok
     }
 
-    /** Count outcomes; three failures in a row drop the route so a new entry is picked. */
-    private fun finishUplink(ok: Boolean, route: UplinkRoute) {
-        if (ok) {
-            uplinkFailStreak.set(0)
-            return
-        }
-        if (uplinkFailStreak.incrementAndGet() >= 3) {
-            uplinkFailStreak.set(0)
-            if (uplinkRoute.compareAndSet(route, null)) {
-                Log.w(TAG, "uplink entries failing — re-resolve route")
-            }
-        }
+    private fun postDirectDetailed(armor: String, entry: BeamioChatPgpStore.SiNode): VoiceMediaPostResult =
+        postDirectDetailed(armor, BeamioVoiceV3.Relay(entry.domain, entry.ip, entry.armoredPublicKey))
+
+    private fun postDirectDetailed(armor: String, entry: BeamioVoiceV3.Relay): VoiceMediaPostResult {
+        val result = VoiceV4RelayHttp.postDetailed(entry.domain, armor)
+        lastPostError.set(result.businessError.orEmpty())
+        return result
     }
 
     // MARK: - Video
@@ -2106,7 +1978,7 @@ object BeamioNativeVoiceChannel {
         val nowMs = System.currentTimeMillis()
         val encStarted = System.currentTimeMillis()
         val onArmor: (String?, Boolean) -> Unit = { armor, usedV2 ->
-            postUplinkArmor(route, armor, usedV2, seq, mediaKind, isVideo, isAudio, jpegBytes, encStarted, done)
+            postUplinkArmor(active, route, armor, usedV2, seq, mediaKind, isVideo, isAudio, jpegBytes, encStarted, done)
         }
         // Latest copy: the callee learns the caller's relays after capture started.
         val v3 = (activeRef.get() ?: active).v3
@@ -2139,6 +2011,7 @@ object BeamioNativeVoiceChannel {
 
     /** Stats + entry POST for one built frame. [done] always runs once. */
     private fun postUplinkArmor(
+        active: BeamioNativeVoiceSignaling.ActiveCall,
         route: UplinkRoute,
         armor: String?,
         usedV2: Boolean,
@@ -2171,10 +2044,25 @@ object BeamioNativeVoiceChannel {
             }
             io.execute {
                 try {
-                    val entryIp = route.entries.next()
                     val postStarted = System.currentTimeMillis()
                     val queueMs = postStarted - encStarted - encMs
-                    val ok = entryIp != null && postAwaitingPeerChannel(armor, entryIp)
+                    val frame = when {
+                        !isAudio && !isVideo -> {
+                            val entry = pickEntry(route.roster, route.exclude)
+                            val result = entry?.let { postDirectDetailed(armor, it) }
+                            VoiceV4MediaEntrySender.FrameResult(
+                                result?.ok == true, false, if (result == null) 0 else 1,
+                                result?.reply ?: VoiceV4RelayReply.Unknown,
+                            )
+                        }
+                        !peerChannelSeen.get() -> {
+                            val accepted = postAwaitingPeerChannel(armor, route)
+                            VoiceV4MediaEntrySender.FrameResult(accepted, false, 1,
+                                if (accepted) VoiceV4RelayReply.Accepted else VoiceV4RelayReply.Unknown)
+                        }
+                        else -> route.mediaSender.sendFrame { entry -> postDirectDetailed(armor, entry) }
+                    }
+                    val ok = frame.ok
                     val postMs = System.currentTimeMillis() - postStarted
                     if (usedV2) noteV2Outcome(ok, lastPostError.get().orEmpty())
                     if (isAudio) synchronized(audioTally) {
@@ -2195,27 +2083,18 @@ object BeamioNativeVoiceChannel {
                     }
                     if (encMs + queueMs + postMs >= 900) {
                         // Diagnostics: which step makes a frame late (sender gaps on the peer).
-                        Log.i(TAG, "uplink slow seq=$seq enc=${encMs}ms queue=${queueMs}ms post=${postMs}ms ok=$ok entry=$entryIp kind=${mediaKind ?: "audio"}")
+                        Log.i(TAG, "uplink slow seq=$seq enc=${encMs}ms queue=${queueMs}ms post=${postMs}ms ok=$ok kind=${mediaKind ?: "audio"}")
                     }
-                    if (ok && entryIp != null &&
-                        route.entries.recordLatency(entryIp, System.currentTimeMillis() - postStarted)
-                    ) {
-                        Log.i(TAG, "uplink entry $entryIp slow — dropped from pool")
+                    if (frame.terminal) appCtx.get()?.let {
+                        InCallScreenModel.connectionLost(it, active.offer.callId, active.offer.sessionId)
                     }
-                    // Only an unreachable entry leaves the pool; an app-level
-                    // error (closed peer session) says nothing about the entry.
-                    if (!ok && entryIp != null && lastPostUnreachable.get() == true) {
-                        route.entries.markFailed(entryIp)
-                    }
-                    if (route.entries.size() < ENTRY_POOL_MIN || route.entries.needsCloserEntries()) refillEntries(route)
                     if (ok) {
                         lastTxOkAt = System.currentTimeMillis()
                         val n = uplinkPostOk.incrementAndGet()
                         if (n <= 3 || n % 100 == 0) {
-                            Log.i(TAG, "uplink post ok seq=$seq kind=${mediaKind ?: "audio/control"} okCount=$n entry=$entryIp pool=${route.entries.size()}")
+                            Log.i(TAG, "uplink post ok seq=$seq kind=${mediaKind ?: "audio/control"} okCount=$n")
                         }
                     }
-                    finishUplink(ok, route)
                 } finally {
                     done()
                 }

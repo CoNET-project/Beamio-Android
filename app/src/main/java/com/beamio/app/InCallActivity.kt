@@ -68,7 +68,7 @@ class InCallActivity : ComponentActivity() {
     ) { granted ->
         Log.i(TAG, "RECORD_AUDIO result granted=$granted")
         if (granted) {
-            BeamioNativeVoiceChannel.retryCaptureAfterMicPermission()
+            retryCallCapture()
         } else {
             Log.w(TAG, "RECORD_AUDIO denied — native media uplink stays silent")
         }
@@ -190,15 +190,19 @@ class InCallActivity : ComponentActivity() {
     private fun ensureMicForVoiceUplink() {
         if (!InCallScreenModel.isLive() && callId.isBlank()) return
         if (BeamioVoiceMicPermission.has(this)) {
-            BeamioNativeVoiceChannel.retryCaptureAfterMicPermission()
+            retryCallCapture()
             return
         }
         // The permission dialog cannot show over the keyguard.
         unlockThen("mic-permission") {
             BeamioVoiceMicPermission.requestIfNeeded(this, recordAudioLauncher) {
-                BeamioNativeVoiceChannel.retryCaptureAfterMicPermission()
+                retryCallCapture()
             }
         }
+    }
+
+    private fun retryCallCapture() {
+        if (!MainActivity.retryVoiceV4Mic(callId, sessionId)) BeamioNativeVoiceChannel.retryCaptureAfterMicPermission()
     }
 
     override fun onPause() {
@@ -225,7 +229,7 @@ class InCallActivity : ComponentActivity() {
                 changingConfigurations = isChangingConfigurations,
             )
         ) {
-            BeamioActiveCallRoute.Destroyed.RESTORE_ROUTE -> restoreSpeakerRoute(false)
+            BeamioActiveCallRoute.Destroyed.RESTORE_ROUTE -> if (!voiceV4TelecomRoute) restoreSpeakerRoute(false)
             BeamioActiveCallRoute.Destroyed.MARK_MINIMIZED -> {
                 InCallScreenModel.minimize()
                 Log.i(TAG, "InCall screen gone while the call is live; marked minimized")
@@ -487,12 +491,17 @@ class InCallActivity : ComponentActivity() {
     }
 
     private fun startLocalVideo() {
+        if (!InCallScreenModel.isLive() || !InCallScreenModel.matches(callId, sessionId)) return
+        val voiceV4 = MainActivity.ownsVoiceV4(callId, sessionId)
         val preview = findViewById<androidx.camera.view.PreviewView>(R.id.in_call_local_preview)
         preview?.clipToOutline = true
         BeamioInCallVideoCapture.start(
             activity = this,
             preview = preview,
-            frameSink = { jpeg, w, h -> BeamioNativeVoiceChannel.sendVideoJpegFrame(jpeg, w, h) },
+            frameSink = { jpeg, w, h ->
+                if (voiceV4) MainActivity.sendVoiceV4Video(callId, sessionId, jpeg, w, h)
+                else BeamioNativeVoiceChannel.sendVideoJpegFrame(jpeg, w, h)
+            },
         ) { result ->
             videoBusy = false
             if (isFinishing) {
@@ -502,7 +511,7 @@ class InCallActivity : ComponentActivity() {
             if (result.isSuccess) {
                 localVideoOn = true
                 preview?.visibility = View.VISIBLE
-                BeamioNativeVoiceChannel.sendVideoEnableControl(true)
+                if (!MainActivity.ownsVoiceV4(callId, sessionId)) BeamioNativeVoiceChannel.sendVideoEnableControl(true)
                 Log.i(TAG, "local video ON callId=${callId.take(12)}")
             } else {
                 localVideoOn = false
@@ -516,12 +525,13 @@ class InCallActivity : ComponentActivity() {
     /** Turn the camera off. The call (audio) keeps running. */
     private fun stopLocalVideo(sendControl: Boolean) {
         val wasOn = localVideoOn
+        val wasStarting = videoBusy
         localVideoOn = false
         videoBusy = false
-        if (BeamioInCallVideoCapture.isRunning || wasOn) BeamioInCallVideoCapture.stop()
+        if (BeamioInCallVideoCapture.isRunning || wasOn || wasStarting) BeamioInCallVideoCapture.stop()
         findViewById<View>(R.id.in_call_local_preview)?.visibility = View.GONE
         if (wasOn && sendControl) {
-            BeamioNativeVoiceChannel.sendVideoEnableControl(false)
+            if (!MainActivity.ownsVoiceV4(callId, sessionId)) BeamioNativeVoiceChannel.sendVideoEnableControl(false)
             Log.i(TAG, "local video OFF callId=${callId.take(12)}")
         }
         if (!isFinishing) refreshVideoUi()
@@ -571,8 +581,12 @@ class InCallActivity : ComponentActivity() {
      * belongs to Telecom (AudioManager.setSpeakerphoneOn alone is overridden).
      * Without a live Telecom connection fall back to the communication device.
      */
+    private var voiceV4TelecomRoute = false
+
     private fun restoreSpeakerRoute(on: Boolean) {
+        if (MainActivity.ownsVoiceV4(callId, sessionId)) voiceV4TelecomRoute = true
         if (BeamioTelecomService.setSpeaker(on)) return
+        if (voiceV4TelecomRoute) return
         Log.i(TAG, "speaker=$on via AudioManager (no live Telecom connection)")
         val am = getSystemService(AudioManager::class.java) ?: return
         runCatching {
@@ -817,6 +831,12 @@ class InCallActivity : ComponentActivity() {
         private fun inCallPendingRequestCode(callId: String, sessionId: String): Int {
             val key = callId.ifBlank { sessionId }.ifBlank { "incall" }
             return (key.hashCode() and 0x7fffffff) % 100_000 + 200_000
+        }
+
+        internal fun stopVoiceV4Devices(callId: String, sessionId: String) {
+            val activity = instance?.get()?.takeIf { it.matches(callId, sessionId) } ?: return
+            activity.voiceV4TelecomRoute = true
+            activity.stopLocalVideo(sendControl = false)
         }
 
         fun finishIfMatching(callId: String, sessionId: String) {

@@ -11,7 +11,7 @@ import java.io.File
  * before any scan. listInstalledWalletApps is an alias of queryInstalledApps (§25.52BD.1).
  */
 class RecoveryCodeNotOnBridgeTest {
-    private val roots = listOf("src/main/java", "src/nativekeySdk/java", "src/nativekeyNone/java", "src/ota/java", "src/noota/java")
+    private val roots = listOf("src/main/java", "src/nativekeySdk/java", "src/nativekeyNone/java")
 
     @Test
     fun noShellSourcePutsARecoveryCodeIntoAnAnswer() {

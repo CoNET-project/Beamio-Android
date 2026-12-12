@@ -4,46 +4,26 @@ import android.content.Context
 import android.net.Uri
 import android.webkit.WebView
 import androidx.webkit.WebViewAssetLoader
-import androidx.webkit.WebViewCompat
-import androidx.webkit.WebViewFeature
 import com.beamio.app.BuildConfig
 
 /**
- * Local SilentPassUI host: bootstrap bundle, serve via WebViewAssetLoader, OTA daemon.
- * Store builds (BuildConfig.REMOTE_PWA_UPDATE == false) serve only the bundled zip: no daemon, no staging,
- * and the bundled zip must match BuildConfig.PWA_ZIP_SHA256 (see EmbeddedPwaBundleStore).
+ * Local SilentPassUI host: bootstrap bundle, serve via WebViewAssetLoader.
+ * Serves only the bundled zip (no remote update, no staging), which must match BuildConfig.PWA_ZIP_SHA256
+ * (see EmbeddedPwaBundleStore).
  */
 class EmbeddedPwaHost(context: Context) {
     private val appContext = context.applicationContext
-    val remotePwaUpdate: Boolean = BuildConfig.REMOTE_PWA_UPDATE
     val bundleStore = EmbeddedPwaBundleStore(
         appContext,
-        remotePwaUpdate,
         BuildConfig.PWA_ZIP_SHA256,
         BuildConfig.PWA_CONTENT_SHA256,
         BuildConfig.PWA_ZIP_VER,
         BuildConfig.VERSION_CODE.toLong(),
         installIdentity(appContext),
-        EmbeddedPwaOtaKeys.table(BuildConfig.OTA_QA_PUBLIC_KEY),
     )
-
-    /**
- * Capability bit for the page (store-build OTA shell/PWA protocol, since 2026-11-12):
-     * only builds with remote PWA update declare it, at document start. The script text comes from
-     * the `ota` source set; the store build type has none (and does not inject `applyEmbeddedPwaUpdate`).
-     */
-    fun installCapabilityScript(webView: WebView) {
-        if (!BuildConfig.REMOTE_PWA_UPDATE) return
-        val js = EmbeddedPwaOtaFactory.capabilityScript() ?: return
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-            WebViewCompat.addDocumentStartJavaScript(webView, js, setOf("*"))
-        }
-    }
 
     var assetLoader: WebViewAssetLoader? = null
         private set
-
-    private var updateDaemon: EmbeddedPwaOtaDaemon? = null
 
     fun bootstrapIfNeeded() {
         bundleStore.bootstrapIfNeeded()
@@ -65,31 +45,6 @@ class EmbeddedPwaHost(context: Context) {
                 WebViewAssetLoader.InternalStoragePathHandler(appContext, bundleStore.activeDir),
             )
             .build()
-    }
-
-    /** Call after promoting staging → active so the loader rebinds to the new bundle files. */
-    fun rebuildAssetLoader() {
-        assetLoader = null
-        buildAssetLoaderIfNeeded()
-    }
-
-    fun startUpdateDaemon(onUpdateAvailable: (currentVer: String, pendingVer: String) -> Unit) {
-        if (!BuildConfig.REMOTE_PWA_UPDATE) {
-            android.util.Log.i("BeamioEmbeddedPwa", "OTA disabled (store build): update daemon not created")
-            return
-        }
-        if (updateDaemon != null) return
-        updateDaemon = EmbeddedPwaOtaFactory.create(bundleStore, onUpdateAvailable, remotePwaUpdate)?.also { it.start() }
-    }
-
-    fun checkForUpdatesNow() {
-        if (!remotePwaUpdate) return
-        updateDaemon?.checkNow()
-    }
-
-    fun stopUpdateDaemon() {
-        updateDaemon?.stop()
-        updateDaemon = null
     }
 
     fun injectVersionGlobals(webView: WebView) {

@@ -44,7 +44,7 @@ object BeamioShellChannel {
         /** The old method took nothing. */
         NONE,
         /**
-         * Secret-carrying args (spec r3sc R4, `nativeRecoverySubmit`): never turned into text here; the handler reads the fields
+         * Secret-carrying args (spec r3sc R4, `accountCreateRegister`): never turned into text here; the handler reads the fields
          * from [Decision.Call.args] and drops the object at once. [Decision.Call.arg] is empty.
          */
         SECRET,
@@ -72,19 +72,26 @@ object BeamioShellChannel {
         "startSystemCall" to Arg.JSON,
         "reportIncomingSystemCall" to Arg.JSON,
         "endSystemCall" to Arg.JSON,
+        "voiceEphemeralPrepare" to Arg.JSON,
+        "voiceEphemeralForget" to Arg.JSON,
+        "voiceV4AcceptReceived" to Arg.JSON,
+        "voiceV4ResumeAnswer" to Arg.JSON,
+        "voiceV4Hangup" to Arg.JSON,
+        "voiceV4CreateOffer" to Arg.JSON,
+        "voiceV4DecryptInner" to Arg.JSON,
         "nativeIdentityCheck" to Arg.JSON,
         "uiLockState" to Arg.JSON,
         "incomingCallUnlockShown" to Arg.JSON,
         "dismissIncomingSystemCall" to Arg.JSON,
         // call metadata and audio routing
         "queryIncomingCallOutcome" to Arg.JSON,
+        // C4 (contract): the page asks on cold start and on resume whether this device has a call; no args.
+        "voiceV4NativeCallLiveQuery" to Arg.NONE,
         "notifyVoiceMicReady" to Arg.JSON,
         // microphone
         "startNativeVoiceMic" to Arg.NONE,
         "stopNativeVoiceMic" to Arg.NONE,
-        // onboarding recovery from the PWA page (spec r3sc R4/R5): headless engine session, capability query
-        "nativeRecoverySubmit" to Arg.SECRET,
-        "nativeRecoveryCancel" to Arg.NONE,
+        // capability query from the PWA page (spec r3sc R4/R5)
         "shellCapabilities" to Arg.NONE,
         // onboarding account create from the PWA page (spec r3si/r3sj item 63): trusted registration, screen protection
         "accountCreateRegister" to Arg.SECRET,
@@ -93,9 +100,11 @@ object BeamioShellChannel {
 
     /**
      * Actions answered off the main thread by [offMainCall] (spec r3sc R4): the trust check hashes the active bundle and the engine
-     * call is long. They skip the no-key gate (recovery runs exactly when there is no key). Not registered on any JavascriptInterface.
+     * call is long. They skip the no-key gate (account create runs exactly when there is no key). Not registered on any JavascriptInterface.
      */
-    val OFF_MAIN: Set<String> = setOf("nativeRecoverySubmit", "nativeRecoveryCancel", "accountCreateRegister", "secureScreen")
+    val OFF_MAIN: Set<String> = setOf("accountCreateRegister",
+        "secureScreen", "voiceEphemeralPrepare", "voiceEphemeralForget", "voiceV4CreateOffer",
+        "voiceV4DecryptInner", "voiceV4AcceptReceived", "voiceV4ResumeAnswer", "voiceV4Hangup")
 
     /** Handler of [OFF_MAIN] actions, run on [recoveryExecutor]; returns the ack. Set by MainActivity. */
     @Volatile
@@ -116,18 +125,27 @@ object BeamioShellChannel {
     var gateFor: (String) -> String? = { _ -> null }
 
     /** [onCall] runs on the main thread with the gate answer computed off it, and returns the ack to send. */
-    fun attach(webView: WebView, onCall: (Decision.Call, String?) -> JSONObject) {
+    fun attach(webView: WebView, pageEpoch: () -> Long = { 0L },
+               afterReply: (Decision.Call, JSONObject) -> Unit = { _, _ -> },
+               onCall: (Decision.Call, String?) -> JSONObject) {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return
         WebViewCompat.addWebMessageListener(webView, JS_NAME, setOf(ChatOriginGate.TRUSTED)) { _: WebView, message: WebMessageCompat, sourceOrigin: Uri, isMainFrame: Boolean, reply: JavaScriptReplyProxy ->
             val data = if (message.type == WebMessageCompat.TYPE_STRING) runCatching { message.data }.getOrNull() else null
+            val epoch = pageEpoch()
             val post: (JSONObject) -> Unit = { o -> main.post { runCatching { reply.postMessage(o.toString()) } } }
             when (val d = decide(data, sourceOrigin.toString(), isMainFrame)) {
                 is Decision.Answer -> post(d.ack)
                 is Decision.Call -> if (d.action in OFF_MAIN) {
                     recoveryExecutor.execute {
-                        val ack = runCatching { offMainCall?.invoke(d) ?: ack(d.action, d.reqId).put("ok", false).put("error", "unknown_command") }
+                        val ack = runCatching {
+                            if (epoch != pageEpoch()) ack(d.action, d.reqId).put("ok", false).put("error", "stale_generation")
+                            else offMainCall?.invoke(d) ?: ack(d.action, d.reqId).put("ok", false).put("error", "unknown_command")
+                        }
                             .getOrElse { ack(d.action, d.reqId).put("ok", false).put("error", "internal_error") }
-                        post(ack)
+                        main.post {
+                            if (epoch == pageEpoch())
+                                runCatching { reply.postMessage(ack.toString()) }.onSuccess { afterReply(d, ack) }
+                        }
                     }
                 } else {
                     // ANR fix (S25 176, 2026-11-17): the no-key gate reads the SDK vault (keystore). It is computed off the main thread;
@@ -135,8 +153,9 @@ object BeamioShellChannel {
                     gateExecutor.execute {
                         val gate = runCatching { gateFor(d.action) }
                         main.post {
+                            if (epoch != pageEpoch()) return@post
                             val ack = runCatching { onCall(d, gate.getOrThrow()) }.getOrElse { ack(d.action, d.reqId).put("ok", false).put("error", "internal_error") }
-                            runCatching { reply.postMessage(ack.toString()) }
+                            runCatching { reply.postMessage(ack.toString()) }.onSuccess { afterReply(d, ack) }
                         }
                     }
                 }

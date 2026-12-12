@@ -298,60 +298,6 @@ internal data class PwaVersion(val major: Int, val minor: Int, val patch: Int) :
     }
 }
 
-/** Local bundle class (cryptographic conclusion only, never the record or a version number). */
-internal enum class LocalClass { V_EMB, V_OTA, U }
-
-internal enum class Pick { LOCAL, EMBEDDED, STAGED, NONE }
-
-/**
- * Result of [selectCandidate]. [decision] null means: do not write a completion record (retry next start).
- * [compares] counts version comparisons made by the selection (for the acceptance counters).
- */
-internal data class Selection(val pick: Pick, val decision: String?, val embeddedOutcome: String, val compares: Int)
-
-/**
- * The single selection rule for a full pass (same table on iOS and Android).
- *
- * - Verified local bundle (V_EMB / V_OTA): kept unless the embedded package is strictly newer ("same or older never
- *   overwrites"); an older or same-version embedded package is recorded as compared-but-not-enabled.
- * - Unverifiable local bundle (U): choose only among verified candidates (embedded ZIP that matches the pin, signed
- *   staged download), the higher version wins; on a tie the embedded package wins. No verified candidate: nothing is
- *   selected (the caller keeps an untrusted but complete local bundle without bridge, or shows the retry page).
- * Staged downloads for a verified local bundle are handled after this decision by the caller.
- */
-internal fun selectCandidate(
-    local: LocalClass,
-    localVer: PwaVersion?,
-    hasActive: Boolean,
-    embeddedOk: Boolean,
-    embeddedVer: PwaVersion?,
-    stagedVerified: Boolean,
-    stagedVer: PwaVersion?,
-): Selection {
-    if (local != LocalClass.U) {
-        if (!embeddedOk) return Selection(Pick.LOCAL, null, "not-selected", 0)
-        if (local == LocalClass.V_EMB) return Selection(Pick.LOCAL, "kept-identical", "identical", 0)
-        if (embeddedVer == null || localVer == null) return Selection(Pick.LOCAL, "embedded-ver-unknown", "ver-unknown", 0)
-        return when {
-            embeddedVer > localVer -> Selection(Pick.EMBEDDED, "installed-newer", "enabled", 1)
-            embeddedVer == localVer -> Selection(Pick.LOCAL, "embedded-same-ignored", "same-version-ignored", 1)
-            else -> Selection(Pick.LOCAL, "embedded-older-ignored", "older-ignored", 1)
-        }
-    }
-    val installDecision = if (hasActive) "repaired-unverifiable" else "installed-first"
-    val staged = stagedVerified && stagedVer != null
-    return when {
-        embeddedOk && staged -> {
-            if (embeddedVer == null) Selection(Pick.EMBEDDED, "embedded-ver-unknown", "ver-unknown", 0)
-            else if (stagedVer!! > embeddedVer) Selection(Pick.STAGED, "selected-ota-over-embedded", "not-selected", 1)
-            else Selection(Pick.EMBEDDED, installDecision, "enabled", 1)
-        }
-        embeddedOk -> Selection(Pick.EMBEDDED, if (embeddedVer == null) "embedded-ver-unknown" else installDecision, if (embeddedVer == null) "ver-unknown" else "enabled", 0)
-        staged -> Selection(Pick.STAGED, "selected-ota-over-embedded", "not-selected", 0)
-        else -> Selection(Pick.NONE, null, "not-selected", 0)
-    }
-}
-
 /** Per-store counters for the cold-start acceptance: APK ZIP opens, unpacks, version comparisons, full digests. */
 internal class ColdStartCounters {
     @Volatile var zipRead = 0

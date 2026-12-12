@@ -6,7 +6,7 @@ import org.json.JSONObject
 /**
  * The account-create shell actions of the onboarding page (spec r3si/r3sj item 63, plan r3-create §4.2), on `window.BeamioShell` only
  * (WebMessage, trusted origin, main frame, then [trusted] = ShellCredentialTrust). No JavascriptInterface or BeamioChat path carries them:
- * those answer `origin_refused` ([NativeRecoveryShellAction.jsInterfaceRefusal]).
+ * those answer `origin_refused` ([jsInterfaceRefusal]).
  *
  * - `accountCreateRegister` args `{tag, password}`: passed as they are to the SDK command `accountCreateRegister` (the SDK owns the four-key
  *   check, its gate order, `not_available` / `not_ready` / `tag_taken` / `already_registered`). The answer is the shell envelope with the
@@ -19,6 +19,8 @@ object ShellAccountCreateAction {
     const val REGISTER = "accountCreateRegister"
     const val SECURE_SCREEN = "secureScreen"
     const val CAPABILITY = "account.page-create.v1"
+    /** The shell's capability query on window.BeamioShell (no args). Moved here from the recovery shell actions. */
+    const val CAPABILITIES = "shellCapabilities"
 
     /** r3si (4)(d): the shell's own limit, later than the page's 5-minute display timeout. */
     const val SECURE_SCREEN_MAX_MS = 10 * 60 * 1000L
@@ -27,6 +29,9 @@ object ShellAccountCreateAction {
     const val SDK_ANSWER_TIMEOUT_MS = 125_000L
 
     val NAMES: Set<String> = setOf(REGISTER, SECURE_SCREEN)
+
+    /** The window.BeamioShell-only names: the account-create actions and the capability query. Other channels refuse them ([jsInterfaceRefusal]). */
+    val WINDOW_NAMES: Set<String> = setOf(CAPABILITIES) + NAMES
 
     private const val BAD_ARGS = "bad_args"
     private const val ORIGIN_REFUSED = "origin_refused"
@@ -89,5 +94,23 @@ object ShellAccountCreateAction {
         if (args.length() != 1 || on !is Boolean) return ack.put("ok", false).put("error", BAD_ARGS)
         apply(on)
         return ack.put("ok", true)
+    }
+
+    /** `shellCapabilities` (no args): `{capabilities:[...]}`, with [CAPABILITY] when the account-create engine is mounted. Voice tokens are appended by the caller. */
+    fun capabilities(create: NativeAccountCreateBackend = NativeAccountCreateBackends.current): JSONObject =
+        JSONObject().put("capabilities", org.json.JSONArray().apply {
+            if (create.supported) put(CAPABILITY)
+        })
+
+    /**
+     * r3se R4(b), vector RN-01 (and r3si item 63 (2), vectors CN-01/CN-02): a JavascriptInterface or BeamioChat message naming one of the
+     * window.BeamioShell-only actions (as `action`, `type`, or a nested `command.type`) is answered `origin_refused` and never reaches the
+     * engine or the SDK. The args are not read. Null otherwise.
+     */
+    fun jsInterfaceRefusal(json: String): JSONObject? {
+        val o = runCatching { JSONObject(json) }.getOrNull() ?: return null
+        val name = listOf(o.opt("action"), o.opt("type"), o.optJSONObject("command")?.opt("type")).firstOrNull { it is String && it in WINDOW_NAMES } as? String
+            ?: return null
+        return BeamioShellChannel.ack(name, com.beamio.app.BridgeReqId.valid(o.opt("reqId"))).put("ok", false).put("error", ORIGIN_REFUSED)
     }
 }

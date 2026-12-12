@@ -12,7 +12,7 @@ import org.json.JSONObject
  * - [start] opens the flow for one call and returns the request payload (null: refused, fail closed).
  * - [shown] (PWA `incomingCallUnlockShown`) switches LOAD to INPUT once; a repeat, a different callId or
  *   a non-loading phase is ignored.
- * - [unlockOk] (passcodeUnlock ok with the same callId and eoa) yields AUTHORIZE once.
+ * - [unlockOk] (an unlock result with the same callId and eoa) yields AUTHORIZE once.
  * - [cancel] and an expired budget yield CANCEL. Neither counts as a passcode error.
  * Every operation returns the effects to run; the caller runs them outside its lock.
  */
@@ -60,7 +60,8 @@ class UnlockMachine(private val now: () -> Long) {
 
     fun shown(callId: String): List<Effect> {
         val e = entry ?: return emptyList()
-        if (e.callId != callId || e.phase != IncomingUnlockTimer.Phase.LOAD) return emptyList()
+        if (e.callId != callId || e.phase != IncomingUnlockTimer.Phase.LOAD ||
+            IncomingUnlockTimer.expired(e.phase, now() - e.phaseStartedAt)) return emptyList()
         e.phase = IncomingUnlockTimer.afterShown(e.phase)
         e.phaseStartedAt = now()
         return emptyList()
@@ -68,7 +69,8 @@ class UnlockMachine(private val now: () -> Long) {
 
     fun unlockOk(callId: String, eoa: String): List<Effect> {
         val e = entry ?: return emptyList()
-        if (e.callId != callId || e.authorized || !e.eoa.equals(eoa, ignoreCase = true)) return emptyList()
+        if (e.callId != callId || e.authorized || !e.eoa.equals(eoa, ignoreCase = true) ||
+            IncomingUnlockTimer.expired(e.phase, now() - e.phaseStartedAt)) return emptyList()
         e.authorized = true
         entry = null
         return listOf(Effect(Kind.AUTHORIZE, callId))
@@ -135,10 +137,6 @@ object IncomingUnlockFlow {
 
     fun shown(callId: String) {
         synchronized(lock) { machine.shown(callId).also { reschedule() } }
-    }
-
-    fun unlockOk(callId: String, eoa: String) {
-        runEffects(synchronized(lock) { machine.unlockOk(callId, eoa).also { reschedule() } })
     }
 
     fun cancel(callId: String) {

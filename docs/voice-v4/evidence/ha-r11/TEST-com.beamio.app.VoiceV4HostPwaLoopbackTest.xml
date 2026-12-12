@@ -1,0 +1,18 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<testsuite name="com.beamio.app.VoiceV4HostPwaLoopbackTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-12-03T07:12:16.562Z" time="66.221">
+  <testcase name="nativeSessionsRunBothPwaRolesThroughOriginalSiWithRoutePgp" classname="com.beamio.app.VoiceV4HostPwaLoopbackTest" time="32.819" />
+  <testcase name="browserWorkerExchangesAudioVideoAndSignedEndWithEachAndroidRole" classname="com.beamio.app.VoiceV4HostPwaLoopbackTest" time="6.621" />
+  <testcase name="androidTimesOutAfterTheBrowserWorkerLosesBothDirections" classname="com.beamio.app.VoiceV4HostPwaLoopbackTest" time="26.778" />
+  <system-out>voice_v4_pwa_end_media_delay_ms=1
+voice_v4_pwa_end_camera_delay_ms=1
+voice_v4_pwa_end_telecom_delay_ms=1
+voice_v4_dual_loss_delay_ms=25140
+voice_v4_peer_end_media_delay_ms=8
+voice_v4_peer_end_camera_delay_ms=8
+voice_v4_peer_end_telecom_delay_ms=8
+voice_v4_system_end_media_delay_ms=1
+voice_v4_system_end_camera_delay_ms=1
+voice_v4_system_end_telecom_delay_ms=1
+voice_v4_worker_loss_delay_ms=25070
+</system-out>
+</testsuite>

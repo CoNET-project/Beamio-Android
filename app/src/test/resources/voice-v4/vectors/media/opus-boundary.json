@@ -1,0 +1,176 @@
+{
+  "source": "CONTRACT-V4 §3A.1; Peter 题 A「四项一起批准」、题 B「三端都用 libopus」; c9",
+  "input": {
+    "sampleRateHz": 48000,
+    "channels": 1,
+    "sampleFormat": "pcm_s16le",
+    "durationSeconds": 60,
+    "totalSamples": 2880000,
+    "seed": 20261210,
+    "seedHex": "0x01352BBA",
+    "seedZeroFallback": "0x6D2B79F5",
+    "rng": "xorshift32",
+    "rngTriple": [
+      13,
+      17,
+      5
+    ],
+    "rngAdvance": "only_noise_segments",
+    "rngNotes": "uint32 truncate; logical right shift; advance once per sample only in noise segments; seed==0 → 0x6D2B79F5",
+    "unitMap": "float64(u)/2147483648.0 - 1.0",
+    "quantization": {
+      "order": [
+        "clamp_float64_to_[-1,1]",
+        "multiply_32767.0",
+        "round_half_away_from_zero",
+        "clamp_int16"
+      ],
+      "formula": "y=min(1,max(-1,sample_f64)); s=y*32767.0; q=(s>=0)?floor(s+0.5):-floor(-s+0.5); i16=clamp(q,-32768,32767)",
+      "byteOrder": "int16_LE"
+    },
+    "amplitudeFullScale": 32767,
+    "segments": [
+      {
+        "id": "am_noise",
+        "startSec": 0,
+        "endSec": 20,
+        "kind": "am_noise",
+        "envelopeHz": 4,
+        "envelope": "0.5+0.5*sin(2*pi*4*t)",
+        "carrier": "xorshift32_unit_noise",
+        "rngAdvance": true
+      },
+      {
+        "id": "silence",
+        "startSec": 20,
+        "endSec": 30,
+        "kind": "silence",
+        "rngAdvance": false
+      },
+      {
+        "id": "chirp",
+        "startSec": 30,
+        "endSec": 40,
+        "kind": "sine_chirp",
+        "f0Hz": 100,
+        "f1Hz": 8000,
+        "T": 10,
+        "phaseIntegral": "phase = 2.0*PI*T*(f0*u + 0.5*(f1-f0)*u*u) with u=(t-30)/10; phaseMod = phase - 2*PI*floor(phase/(2*PI)); sin(phaseMod)",
+        "rngAdvance": false
+      },
+      {
+        "id": "white_m1dbfs",
+        "startSec": 40,
+        "endSec": 60,
+        "kind": "white_noise",
+        "levelDbfs": -1,
+        "scale": "10**(-1/20)",
+        "carrier": "xorshift32_unit_noise",
+        "rngAdvance": true
+      }
+    ],
+    "first960SamplesSha256": "96e4bfe323da7f8280ce986288e62fa4fe455421162b5842ee3a77c8aa4b56c0"
+  },
+  "encode": {
+    "codec": "opus",
+    "library": "libopus",
+    "libraryVersion": "1.6.1",
+    "application": "Voip",
+    "sampleRateHz": 48000,
+    "channels": 1,
+    "bitrateBps": 24000,
+    "frameMs": 60,
+    "samplesPerPacket": 2880,
+    "cbr": true,
+    "vbr": false,
+    "maxDataBytes": 200,
+    "inBandFec": true,
+    "packetLossPerc": 10,
+    "dtx": false,
+    "complexity": 5,
+    "snrDelayCompensation": "OPUS_GET_LOOKAHEAD"
+  },
+  "expect": {
+    "packetCount": 1000,
+    "maxPacketBytes": 200,
+    "cbrPacketBytes": 180,
+    "cbrPacketBytesByBitrate": {
+      "16000": 120,
+      "20000": 150,
+      "24000": 180
+    },
+    "samplesPerPacket": 2880,
+    "allPacketsEqualBytes": 180,
+    "dtx": false,
+    "packetLossPattern": "drop when packetIndex % 10 == 9",
+    "crossDecode": {
+      "arithmetic": "fixed_point",
+      "paths": [
+        "normal",
+        "fec_decode_fec1_on_next",
+        "plc_null_data"
+      ],
+      "layer64": {
+        "platforms": [
+          "ios_arm64",
+          "android_arm64_v8a",
+          "x86_64"
+        ],
+        "maxAbsDiffLsb": 0,
+        "stopCondition": true
+      },
+      "layer32VsRef32": {
+        "platforms": [
+          "wasm32",
+          "android_armeabi_v7a"
+        ],
+        "refDecoder": "opus-ref32",
+        "refPatchPath": "qa-tools/opus-ref32/fast-int64-0.patch",
+        "refPatchSha256": "f7322c2cd05e6c7b0dda31c87ee28226a0cbfc03e7e381986ab986b7f138416a",
+        "maxAbsDiffLsb": 0
+      },
+      "crossLayer": {
+        "maxAbsDiffLsb": 102,
+        "nonSilenceErrorEnergyRatioMax": 2e-7,
+        "coveredModes": [
+          "SILK_WB",
+          "SILK_MB",
+          "Hybrid"
+        ],
+        "encodeProfile": {
+          "application": "Voip",
+          "frameMs": 60,
+          "cbrBitrateBps": [
+            16000,
+            20000,
+            24000
+          ]
+        },
+        "retestWhen": [
+          "encode_profile_change",
+          "SILK_NB",
+          "CELT_only"
+        ],
+        "stopCondition": false
+      },
+      "wordSizeCause": {
+        "macro": "OPUS_FAST_INT64",
+        "header": "celt/arch.h",
+        "lp64": 1,
+        "ilp32": 0,
+        "shipping": "do_not_patch_upstream_keep_simd",
+        "refDecoderName": "opus-ref32",
+        "refPatchPath": "qa-tools/opus-ref32/fast-int64-0.patch",
+        "refPatchSha256": "f7322c2cd05e6c7b0dda31c87ee28226a0cbfc03e7e381986ab986b7f138416a"
+      },
+      "encodedBytesCrossPlatformIdentical": false
+    },
+    "snr": "record_only_not_a_pass_gate",
+    "note": "DTX off: silence packets also 180 bytes at 24 kbps / 60 ms CBR; smoke criteria: CONTRACT §3A.7 word-size layered crossDecode"
+  },
+  "platforms": {
+    "web": "libopus_wasm",
+    "ios": "libopus_native_or_binding",
+    "android": "libopus_native_or_binding"
+  }
+}

@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<testsuite name="network.conet.chat.BeamioSiEndpointTest" tests="4" skipped="0" failures="0" errors="0" timestamp="2026-12-03T07:20:46.030Z" time="0.033">
+  <testcase name="sharedSseRefusesAnOutsideOriginWithoutOpening" classname="network.conet.chat.BeamioSiEndpointTest" time="0.002" />
+  <testcase name="parsesAuthorityAndOriginBeforeTappingTheNetwork" classname="network.conet.chat.BeamioSiEndpointTest" time="0.001" />
+  <testcase name="returnsRedirectWithoutSendingToAnotherOrigin" classname="network.conet.chat.BeamioSiEndpointTest" time="0.03" />
+  <testcase name="normalizesAsciiCaseAndRequiresARealSubdomain" classname="network.conet.chat.BeamioSiEndpointTest" time="0.0" />
+</testsuite>

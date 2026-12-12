@@ -1,6 +1,5 @@
 package com.beamio.app
 
-import android.util.Base64
 import org.bouncycastle.bcpg.ArmoredOutputStream
 import org.bouncycastle.bcpg.CompressionAlgorithmTags
 import org.bouncycastle.bcpg.SymmetricKeyAlgorithmTags
@@ -79,10 +78,7 @@ object BeamioNativeRoutePgp {
     /** Armored PGP message for [plaintextJson], or throws on a bad key. */
     fun encryptToRoute(routePublicArmor: String, plaintextJson: String): String {
         val key = encryptionKey(routePublicArmor)
-        val literalText = Base64.encodeToString(
-            plaintextJson.toByteArray(Charsets.UTF_8),
-            Base64.NO_WRAP,
-        ).toByteArray(Charsets.UTF_8)
+        val literalText = java.util.Base64.getEncoder().encode(plaintextJson.toByteArray(Charsets.UTF_8))
 
         // Literal → compressed (zlib, as openpgp.js prefers) → encrypted → armored.
         val compressedBytes = ByteArrayOutputStream().use { compressedOut ->

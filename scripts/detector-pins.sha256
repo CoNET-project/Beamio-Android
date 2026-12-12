@@ -1,0 +1,5 @@
+# Pins for the self-exemptions of the frozen-source identifier check (sha256 of the exact committed bytes).
+# Each line: <sha256> <neutral id>. The id-to-path mapping is a constant in the checker (PINNED_SELF).
+# An edit to a pinned file leaves its hits gated until its pin is re-recorded here in the same commit.
+c827bdf7f35f088dab03c2558ff78184ac1c32953d5cf0d984e5fd6e21d617e1  freeze-checker
+6657feac47f9fac60daf710770aef7114b26759fa451562613637003f90ded57  identifier-registry

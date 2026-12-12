@@ -52,8 +52,14 @@ object BeamioIncomingPushGate {
         }
     }
 
-    fun endPushSeen(callId: String, sessionId: String): Boolean =
-        listOf(callId, sessionId).map { it.trim() }.any { it.isNotEmpty() && endPushAt.containsKey(it) }
+    /** An end push holds the ring back only while the call is unanswered; an answered call is never hung up by a push. */
+    fun endPushSeen(callId: String, sessionId: String): Boolean {
+        val recorded = listOf(callId, sessionId).map { it.trim() }.any { it.isNotEmpty() && endPushAt.containsKey(it) }
+        return VoicePeerEndMatch.endPushHolds(
+            recorded = recorded,
+            answered = BeamioTelecomService.isIncomingAnsweredAny(callId, sessionId),
+        )
+    }
 
     /**
      * Did an incoming call ring here? true when the ring record has it; false

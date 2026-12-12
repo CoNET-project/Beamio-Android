@@ -23,8 +23,7 @@ internal interface ActivatedAssetHashStore {
  * loads `/app/static/...`, which the shell cannot serve, and shows only a
  * broken icon, so it never replaces `active/`.
  *
- * Store builds (`remotePwaUpdate == false`, BuildConfig.REMOTE_PWA_UPDATE): the bundled zip is the only
- * source. No remote install, no staging, no "newer version is kept": on every cold start `active/` must have
+ * The bundled zip is the only source (no remote install, no staging, no "newer version is kept"). On every cold start `active/` must have
  * the same file contents as the bundled zip, otherwise it is replaced by it. The bundled zip itself must match
  * `expectedZipSha256` (BuildConfig.PWA_ZIP_SHA256); if it does not, or `active/` still differs after the
  * replacement, bootstrap fails and nothing is loaded (no fallback to an old `active/`).
@@ -33,48 +32,40 @@ open class EmbeddedPwaBundleStore internal constructor(
     val rootDir: File,
     private val openBundledZip: () -> InputStream,
     private val activatedAssetHash: ActivatedAssetHashStore,
-    val remotePwaUpdate: Boolean = true,
     private val expectedZipSha256: String? = null,
     /** BuildConfig.PWA_CONTENT_SHA256: content digest of the embedded ZIP, computed at build time. */
     private val expectedContentSha256: String? = null,
     /** BuildConfig.PWA_ZIP_VER: the embedded ZIP's version from pwa-embed.lock (logs and the OTA comparison only). */
     private val embeddedZipVer: String? = null,
-    /** BuildConfig.VERSION_CODE: auxiliary record identity only (QA may change the ZIP under the same code). */
+    /** BuildConfig.VERSION_CODE: auxiliary record identity only (a test build may change the ZIP under the same code). */
     private val shellBuild: Long = 0L,
     private val statter: FileStatter = AndroidFileStatter,
     /** Install identity ("fit:" + PackageInfo.firstInstallTime); null = unknown (records are not written). */
     private val installId: String? = null,
-    /** Compile-time OTA public keys (production table, plus a test key only in QA builds). */
-    otaKeys: List<OtaPublicKey> = emptyList(),
 ) {
-    constructor(context: Context, remotePwaUpdate: Boolean, expectedZipSha256: String?) : this(
-        context, remotePwaUpdate, expectedZipSha256, null, null, 0L, null, emptyList(),
+    constructor(context: Context, expectedZipSha256: String?) : this(
+        context, expectedZipSha256, null, null, 0L, null,
     )
 
     constructor(
         context: Context,
-        remotePwaUpdate: Boolean,
         expectedZipSha256: String?,
         expectedContentSha256: String?,
         embeddedZipVer: String?,
         shellBuild: Long,
         installId: String?,
-        otaKeys: List<OtaPublicKey>,
     ) : this(
         rootDir = File(context.applicationContext.filesDir, EmbeddedPwaConstants.ROOT_DIR_NAME),
-        // QaBootstrapFaults: debug-only fault injection for isolated acceptance; a plain pass-through in release/store.
-        openBundledZip = com.beamio.app.qa.QaBootstrapFaults.wrapBundledZip(context) {
+        openBundledZip = {
             context.applicationContext.assets.open(EmbeddedPwaConstants.BUNDLE_ASSET_NAME)
         },
         activatedAssetHash = SharedPrefsAssetHashStore(context.applicationContext),
-        remotePwaUpdate = remotePwaUpdate,
         expectedZipSha256 = expectedZipSha256?.lowercase()?.takeIf { it.isNotBlank() },
         expectedContentSha256 = expectedContentSha256?.lowercase()?.takeIf { SHA256_HEX.matches(it) },
         embeddedZipVer = embeddedZipVer?.takeIf { it.isNotBlank() },
         shellBuild = shellBuild,
         statter = AndroidFileStatter,
         installId = installId,
-        otaKeys = otaKeys,
     )
 
     // One lock for the whole process, not per instance: a relaunched MainActivity makes a new host and
@@ -87,13 +78,8 @@ open class EmbeddedPwaBundleStore internal constructor(
     private val bundledDir: File get() = File(rootDir, "bundled")
 
     private val record = ColdStartRecordFile(rootDir)
-    /** Signature verifier with the compile-time key table (no keys = nothing verifies = no OTA). */
-    internal val otaVerifier = EmbeddedPwaOtaVerifier(otaKeys, shellBuild)
-    private val keyTableId: String = EmbeddedPwaOtaKeys.tableId(otaKeys)
-    /** Owner tag of this process's partial staging directory. */
-    internal val instanceId: String = java.util.UUID.randomUUID().toString().replace("-", "")
     internal val counters = ColdStartCounters()
-    private val variant: String get() = if (remotePwaUpdate) VARIANT_RELEASE else VARIANT_STORE
+    private val variant: String get() = VARIANT_STORE
     private val pin: String? get() = expectedZipSha256?.takeIf { SHA256_HEX.matches(it) }
 
     /** The last cold start's path ("fast" / "full") and miss reason, for logs and tests. */
@@ -104,9 +90,6 @@ open class EmbeddedPwaBundleStore internal constructor(
 
     /** True after a bootstrap that selected a verified active (fast hit or a trusted full pass); a later trust miss is then a mismatch. */
     @Volatile private var expectTrusted = false
-
-    @Volatile
-    private var pendingVersion: String? = readPendingVersionFromStaging()
 
     fun bootstrapIfNeeded() {
         val t0 = System.nanoTime()
@@ -138,8 +121,7 @@ open class EmbeddedPwaBundleStore internal constructor(
                     if (!hasCompleteBundle(activeDir)) throw IllegalStateException("coldstart record cannot be deleted and no complete active bundle")
                     return
                 }
-                deleteForeignPartialsLocked()
-                if (remotePwaUpdate) fullPassReleaseLocked(readOtaStatusLocked()) else bootstrapStoreLocked()
+                bootstrapStoreLocked()
             } finally {
                 logColdStart("full", miss, t0, c0)
             }
@@ -167,33 +149,19 @@ open class EmbeddedPwaBundleStore internal constructor(
         if (rec.embeddedZipSha256 != pinNow) return "zip-changed"
         if (rec.embeddedContentDigest != contentNow) return "content-const-changed"
         if (record.tmpFile.exists() || bundledDir.exists()) return "residue"
-        if (foreignPartialExistsLocked()) return "residue"
-        if (!remotePwaUpdate && (backupDir.exists() || stagingDir.exists())) return "residue"
-        if (remotePwaUpdate && File(stagingDir, "index.html").exists()) return "staging-present"
+        if (backupDir.exists() || stagingDir.exists()) return "residue"
         if (!hasCompleteBundle(activeDir)) return "active-incomplete"
         val fp = activeFingerprintV2() ?: return "fingerprint-unknown"
         if (fp != rec.activeFingerprint) return "fingerprint-changed"
-        when (rec.selectedOrigin) {
-            ColdStartRecord.ORIGIN_EMBEDDED -> if (rec.selectedContentDigest != contentNow) return "selected-mismatch"
-            ColdStartRecord.ORIGIN_OTA -> {
-                if (!remotePwaUpdate) return "selected-mismatch"
-                if (rec.otaKeyTableId != keyTableId) return "key-table-changed"
-                val f = File(rootDir, rec.otaSignedFile ?: return "selected-mismatch")
-                if (!f.isFile || f.length() > 8192 || sha256Hex(f.readBytes()) != rec.otaSignedFileSha256) return "ota-signed-changed"
-            }
-            else -> return "selected-mismatch"
-        }
+        if (rec.selectedOrigin != ColdStartRecord.ORIGIN_EMBEDDED || rec.selectedContentDigest != contentNow) return "selected-mismatch"
         return null
     }
 
     private fun activeFingerprintV2(): String? =
         bundleFingerprint(activeDir, statter, setOf(LOADED_SHA_MARKER, LOADED_CONTENT_MARKER))
 
-    /** Reference to the signed object of an OTA bundle selected by a full pass (selection only, never trust). */
-    private data class OtaRef(val signedFile: String, val signedFileSha256: String, val keyId: String, val zipSha256: String)
-
     /** Writes the completion record after active/ is final and verified ("write after"); a failure only costs a full pass next time. */
-    private fun commitRecordLocked(origin: String, selectedDigest: String, ota: OtaRef?, decision: String, embeddedOutcome: String, network: String) {
+    private fun commitRecordLocked(selectedDigest: String, decision: String, embeddedOutcome: String, network: String) {
         val pinNow = pin ?: return
         val contentNow = expectedContentSha256 ?: return
         val install = installId ?: return Unit.also { Log.w(TAG, "coldstart record not written: install identity unknown") }
@@ -208,14 +176,14 @@ open class EmbeddedPwaBundleStore internal constructor(
                 embeddedContentDigest = contentNow,
                 embeddedVer = embeddedZipVer,
                 embeddedOutcome = embeddedOutcome,
-                selectedOrigin = origin,
+                selectedOrigin = ColdStartRecord.ORIGIN_EMBEDDED,
                 selectedContentDigest = selectedDigest,
                 selectedVer = readUpdateInfo(activeDir)?.ver,
-                otaSignedFile = ota?.signedFile,
-                otaSignedFileSha256 = ota?.signedFileSha256,
-                otaKeyId = ota?.keyId,
-                otaKeyTableId = if (ota != null) keyTableId else null,
-                otaZipSha256 = ota?.zipSha256,
+                otaSignedFile = null,
+                otaSignedFileSha256 = null,
+                otaKeyId = null,
+                otaKeyTableId = null,
+                otaZipSha256 = null,
                 generation = generationCounter,
                 network = network,
                 activeFingerprint = fp,
@@ -261,245 +229,6 @@ open class EmbeddedPwaBundleStore internal constructor(
         return full to (partialHash ?: full)
     }
 
-    /** A signed staged download that verified (S+). */
-    private data class StagedCandidate(val digest: String, val manifest: OtaManifest, val ref: OtaRef) {
-        val ver: PwaVersion get() = checkNotNull(PwaVersion.parse(manifest.ver))
-    }
-
-    /**
-     * Release (website) full pass:
-     *  1. recover an interrupted swap; legacy `ota-verified/` records are deleted (never trust);
-     *  2. classify the embedded ZIP (pin match), the local bundle (V_EMB / V_OTA / U by full digest and signature) and
-     *     a staged download (S+ only with a valid signed object; anything else in staging is deleted);
-     *  3. [selectCandidate]; install the embedded ZIP, promote the staged bundle or keep the local one;
-     *  4. for a verified selection, a newer S+ is promoted afterwards (compare first, then promote);
-     *  5. seed trust from constants and write the record only for a verified selection.
-     */
-    private fun fullPassReleaseLocked(network: String) {
-        recoverInterruptedSwapLocked()
-        File(rootDir, LEGACY_OTA_RECORD_DIR).takeIf { it.exists() }?.deleteRecursively()
-        var reference = expectedContentSha256
-        var zipHash: String? = null
-        var assetHash: String? = null
-        var bundledReady = false
-        try {
-            if (reference == null) {
-                val (full, partial) = unpackBundledZipLocked()
-                zipHash = full
-                assetHash = partial
-                bundledReady = true
-            } else {
-                zipHash = hashBundledZipLocked()
-            }
-        } catch (e: Exception) {
-            bundledDir.deleteRecursively()
-            Log.w(TAG, "bootstrap: bundled SilentPassUI.zip unreadable (${e.javaClass.simpleName})")
-        }
-        if (bundledReady) {
-            reference = checkBundledCandidateLocked() ?: return
-        }
-        val embeddedOk = zipHash != null && pin != null && zipHash == pin && reference != null
-
-        val activeComplete = hasCompleteBundle(activeDir) && usesEmbeddedAssetPaths(activeDir)
-        val activeDigest = if (activeComplete) countedDigest(activeDir) else null
-        val activeVerStr = if (activeComplete) readUpdateInfo(activeDir)?.ver else null
-        var activeOta: Pair<OtaManifest, OtaRef>? = null
-        val local = when {
-            activeDigest == null -> LocalClass.U
-            activeDigest == reference -> LocalClass.V_EMB
-            else -> {
-                activeOta = otaIdentityLocked(activeDigest, activeVerStr)
-                if (activeOta != null) LocalClass.V_OTA else LocalClass.U
-            }
-        }
-        val staged = classifyStagingLocked()
-        val embeddedVer = PwaVersion.parse(embeddedZipVer ?: if (bundledReady) readUpdateInfo(bundledDir)?.ver else null)
-        val sel = selectCandidate(
-            local, PwaVersion.parse(activeVerStr), activeDir.exists(), embeddedOk, embeddedVer, staged != null, staged?.ver,
-        )
-        counters.compare += sel.compares
-        Log.i(TAG, "bootstrap local=$local embeddedOk=$embeddedOk staged=${staged?.manifest?.ver ?: "none"} pick=${sel.pick} decision=${sel.decision} network=$network")
-
-        var decision = sel.decision
-        var origin = ColdStartRecord.ORIGIN_EMBEDDED
-        var selectedDigest: String? = reference
-        var otaRef: OtaRef? = null
-        var verified = true
-        when (sel.pick) {
-            Pick.LOCAL -> {
-                bundledDir.deleteRecursively()
-                if (local == LocalClass.V_OTA) {
-                    origin = ColdStartRecord.ORIGIN_OTA
-                    selectedDigest = activeDigest
-                    otaRef = activeOta?.second
-                }
-            }
-            Pick.EMBEDDED -> {
-                val installed = installEmbeddedLocked(bundledReady, checkNotNull(zipHash), assetHash, verifiedInstall = true)
-                if (installed == null) {
-                    // The embedded package failed after unpacking (content not the build constant): no verified selection.
-                    verified = false
-                    decision = null
-                    if (staged != null && promoteStagedLocked(staged)) {
-                        origin = ColdStartRecord.ORIGIN_OTA
-                        selectedDigest = staged.digest
-                        otaRef = staged.ref
-                        verified = true
-                        decision = "selected-ota-over-embedded"
-                    } else if (!hasCompleteBundle(activeDir)) {
-                        throw IllegalStateException("Bundled SilentPassUI.zip does not match its build identity and no local bundle")
-                    }
-                } else {
-                    selectedDigest = installed
-                }
-            }
-            Pick.STAGED -> {
-                val s = checkNotNull(staged)
-                if (!promoteStagedLocked(s)) throw IllegalStateException("Failed to activate the verified staged bundle")
-                origin = ColdStartRecord.ORIGIN_OTA
-                selectedDigest = s.digest
-                otaRef = s.ref
-                bundledDir.deleteRecursively()
-            }
-            Pick.NONE -> {
-                verified = false
-                if (activeComplete) {
-                    bundledDir.deleteRecursively()
-                    Log.w(TAG, "bootstrap: no verified candidate; keeping the local bundle without bridge trust")
-                } else if (zipHash != null) {
-                    // The APK ZIP is readable but not the pinned one and nothing else is loadable: install it as a recovery
-                    // UI without bridge trust and without a record.
-                    installEmbeddedLocked(bundledReady, zipHash, assetHash, verifiedInstall = false)
-                        ?: if (!hasCompleteBundle(activeDir)) throw IllegalStateException("No loadable bundle") else Unit
-                } else {
-                    throw IllegalStateException("Bundled SilentPassUI.zip unreadable and no complete active bundle")
-                }
-            }
-        }
-
-        // Compare first, then promote: a newer signed staged bundle replaces a verified selection afterwards.
-        if (verified && staged != null && sel.pick != Pick.STAGED && stagingDir.exists()) {
-            val selectedVer = PwaVersion.parse(readUpdateInfo(activeDir)?.ver)
-            counters.compare++
-            if (selectedVer != null && staged.ver > selectedVer) {
-                if (promoteStagedLocked(staged)) {
-                    origin = ColdStartRecord.ORIGIN_OTA
-                    selectedDigest = staged.digest
-                    otaRef = staged.ref
-                    decision = "promoted-ota"
-                }
-            } else {
-                deleteStagingLocked("not newer than the selected bundle")
-            }
-        }
-
-        if (zipHash != null && zipHash == pin && expectedContentSha256 != null) {
-            verifiedBundle = VerifiedBundle(this, zipHash, expectedContentSha256)
-        } else if (zipHash != null && zipHash == pin && expectedContentSha256 == null && reference != null) {
-            verifiedBundle = VerifiedBundle(this, zipHash, reference)
-        }
-        if (verified && decision != null && selectedDigest != null) {
-            expectTrusted = true
-            commitRecordLocked(origin, selectedDigest, otaRef, decision, sel.embeddedOutcome, network)
-        }
-        gcSignedObjectsLocked()
-    }
-
-    /**
-     * Unpacks (when needed) and installs the embedded ZIP. Returns its content digest, or null when the unpacked content
-     * is not the build constant (E-x) and [verifiedInstall] is set (nothing is replaced then).
-     */
-    private fun installEmbeddedLocked(bundledReady: Boolean, zipHash: String, assetHash: String?, verifiedInstall: Boolean): String? {
-        var asset = assetHash
-        if (!bundledReady) {
-            try {
-                val (full, partial) = unpackBundledZipLocked()
-                if (full != zipHash) throw IllegalStateException("bundled zip changed between reads")
-                asset = partial
-            } catch (e: Exception) {
-                bundledDir.deleteRecursively()
-                Log.w(TAG, "bootstrap: bundled SilentPassUI.zip unreadable on unpack (${e.javaClass.simpleName})")
-                return null
-            }
-            if (!hasValidBundle(bundledDir) || !usesEmbeddedAssetPaths(bundledDir)) {
-                bundledDir.deleteRecursively()
-                return null
-            }
-        }
-        val bundledDigest = countedDigest(bundledDir)
-        if (verifiedInstall && expectedContentSha256 != null && bundledDigest != expectedContentSha256) {
-            Log.e(TAG, "bootstrap: bundled content ${shortDigest(bundledDigest)} != build constant ${shortDigest(expectedContentSha256)}; not installed")
-            bundledDir.deleteRecursively()
-            return null
-        }
-        if (!replaceActiveWithDirectoryLocked(bundledDir)) {
-            bundledDir.deleteRecursively()
-            throw IllegalStateException("Failed to activate bundled SilentPassUI.zip")
-        }
-        asset?.let { activatedAssetHash.set(it) }
-        generationCounter++
-        Log.i(TAG, "bootstrap activated bundled=${readUpdateInfo(activeDir)?.ver}")
-        return bundledDigest
-    }
-
-    /**
-     * Checks an unpacked `bundled/` before it may be used (index.html, embedded asset paths). Returns its content
-     * digest, or null when bootstrap ends here keeping a valid active; throws when nothing loadable remains.
-     */
-    private fun checkBundledCandidateLocked(): String? {
-        if (!hasValidBundle(bundledDir)) {
-            bundledDir.deleteRecursively()
-            if (hasCompleteBundle(activeDir)) return null
-            throw IllegalStateException("Bundled SilentPassUI.zip did not contain index.html")
-        }
-        if (!usesEmbeddedAssetPaths(bundledDir)) {
-            bundledDir.deleteRecursively()
-            if (hasCompleteBundle(activeDir)) {
-                Log.w(TAG, "bootstrap: bundled SilentPassUI.zip loads assets from /app/ (web build); keeping active")
-                return null
-            }
-            throw webBuildError("Bundled SilentPassUI.zip")
-        }
-        return countedDigest(bundledDir)
-    }
-
-    /**
-     * S+ classification of `staging/`: complete, embedded asset paths, and `ota-signed/<digest>.json` verifies with a
-     * compile-time key for exactly this content, version and shell. Anything else in staging is deleted (never a candidate).
-     */
-    private fun classifyStagingLocked(): StagedCandidate? {
-        if (!stagingDir.exists()) return null
-        if (!hasCompleteBundle(stagingDir) || !usesEmbeddedAssetPaths(stagingDir)) {
-            deleteStagingLocked("incomplete or web build")
-            return null
-        }
-        // Before a staged bundle can be promoted, its signed object is verified again (no per-process cache) and
-        // the full digest of staging/ is recomputed now and must equal payload.contentDigest.
-        val digest = countedDigest(stagingDir)
-        val identity = otaIdentityLocked(digest, readUpdateInfo(stagingDir)?.ver, fresh = true)
-        if (identity == null) {
-            deleteStagingLocked("no valid signed object")
-            return null
-        }
-        return StagedCandidate(digest, identity.first, identity.second)
-    }
-
-    private fun promoteStagedLocked(s: StagedCandidate): Boolean {
-        if (!replaceActiveWithDirectoryLocked(stagingDir)) return false
-        pendingVersion = null
-        generationCounter++
-        Log.i(TAG, "bootstrap promoted signed staged bundle ver=${s.manifest.ver}")
-        return true
-    }
-
-    private fun deleteStagingLocked(why: String) {
-        if (stagingDir.exists()) {
-            Log.w(TAG, "bootstrap: staged bundle discarded ($why)")
-            stagingDir.deleteRecursively()
-        }
-        pendingVersion = null
-    }
-
     private fun countedDigest(dir: File): String {
         counters.fullDigest++
         processFullDigests++
@@ -526,7 +255,6 @@ open class EmbeddedPwaBundleStore internal constructor(
     private fun bootstrapStoreLocked() {
         val discarded = listOf(stagingDir, backupDir).filter { it.exists() }
         discarded.forEach { it.deleteRecursively() }
-        pendingVersion = null
         if (discarded.isNotEmpty()) {
             Log.w(TAG, "store bootstrap: discarded ${discarded.joinToString { it.name }} (remote PWA update disabled)")
         }
@@ -628,7 +356,7 @@ open class EmbeddedPwaBundleStore internal constructor(
             else -> "repaired-unverifiable"
         }
         expectTrusted = true
-        commitRecordLocked(ColdStartRecord.ORIGIN_EMBEDDED, bundledDigest, null, decision, if (source == "kept") "identical" else "enabled", "n/a")
+        commitRecordLocked(bundledDigest, decision, if (source == "kept") "identical" else "enabled", "n/a")
     }
 
     private fun countedLines(dir: File): List<String> {
@@ -653,152 +381,11 @@ open class EmbeddedPwaBundleStore internal constructor(
      */
     fun activeVersion(): String? = readUpdateInfo(activeDir)?.ver
 
-    /** Raised when a downloaded bundle is not staged; [verdict] is recorded in ota-status. */
-    class OtaRejected(val verdict: OtaVerdict, message: String) : IllegalStateException(message)
-
-    /**
-     * Stages a signed download: [check] must be an OK manifest check from [otaVerifier]; [zipFile]
-     * (outside silentpass_pwa/) must match the signed size and SHA-256, be a canonical ZIP, contain update.json with the
-     * signed version (never rewritten) and unpack to exactly the signed content digest. Unpacking happens outside the lock
-     * into a partial directory owned by this process; under the lock the reference version is read again, the signed
-     * object is written atomically, then the partial directory becomes `staging/`.
-     */
-    fun installDownloadToStaging(check: OtaManifestCheck, zipFile: File) {
-        check(remotePwaUpdate) { REMOTE_DISABLED }
-        val manifest = check.manifest
-        val signed = check.signedObject
-        if (check.verdict != OtaVerdict.OK || manifest == null || signed == null) {
-            throw OtaRejected(check.verdict, "manifest not verified: ${check.verdict.code}")
-        }
-        val partial = File(rootDir, "$PARTIAL_PREFIX$instanceId")
-        try {
-            val verdict = unpackVerifiedDownload(otaVerifier, manifest, zipFile, partial)
-            if (verdict != OtaVerdict.OK) throw OtaRejected(verdict, "download ${verdict.code}")
-            if (!hasCompleteBundle(partial)) throw OtaRejected(OtaVerdict.CONTENT_MISMATCH, "download missing scripts named by index.html")
-            if (!usesEmbeddedAssetPaths(partial)) throw OtaRejected(OtaVerdict.CONTENT_MISMATCH, "download is a web build")
-            synchronized(lock) {
-                val reference = PwaVersion.parse(selectedVerifiedVersionLocked())
-                val offered = checkNotNull(PwaVersion.parse(manifest.ver))
-                if (reference == null || offered <= reference) throw OtaRejected(OtaVerdict.DOWNGRADE, "no longer newer than the selected bundle")
-                if (!writeSignedObjectLocked(manifest.contentDigest, signed)) throw IllegalStateException("signed object not written")
-                stagingDir.deleteRecursively()
-                if (!partial.renameTo(stagingDir)) throw IllegalStateException("staging rename failed")
-                pendingVersion = manifest.ver
-                gcSignedObjectsLocked()
-            }
-        } finally {
-            if (partial.exists()) partial.deleteRecursively()
-        }
-    }
-
-    /**
-     * Explicit apply from the page: the staged bundle must be S+ (signed object verifies for its content) and strictly
-     * newer than the selected verified bundle; the record must be deleted first (else refused).
-     */
-    fun promoteStagingToActive() {
-        check(remotePwaUpdate) { REMOTE_DISABLED }
-        synchronized(lock) {
-            if (!hasValidBundle(stagingDir)) throw IllegalStateException("No staged PWA update")
-            if (!usesEmbeddedAssetPaths(stagingDir)) {
-                deleteStagingLocked("web build")
-                throw webBuildError("Staged bundle")
-            }
-            val staged = classifyStagingLocked() ?: throw IllegalStateException("staged_not_verified")
-            val reference = PwaVersion.parse(selectedVerifiedVersionLocked())
-                ?: throw IllegalStateException("active_version_unknown")
-            if (staged.ver <= reference) {
-                deleteStagingLocked("not newer")
-                throw IllegalStateException("staged_not_newer")
-            }
-            if (!replaceActiveWithDirectoryLocked(stagingDir)) {
-                throw IllegalStateException("Failed to promote staged PWA update")
-            }
-            pendingVersion = null
-            generationCounter++
-        }
-    }
-
-    /**
-     * Version the OTA check compares against: the selected verified bundle (active/ when it is verified as embedded or as
-     * a signed download), otherwise the embedded build constant. Never an unverified active version, never "0.0.0".
-     */
-    fun selectedVerifiedVersion(): String? = synchronized(lock) { selectedVerifiedVersionLocked() }
-
-    private fun selectedVerifiedVersionLocked(): String? {
-        val trusted = verifiedActiveZipSha256()
-        val activeVer = readUpdateInfo(activeDir)?.ver
-        return if (trusted != null && PwaVersion.parse(activeVer) != null) activeVer else embeddedZipVer?.takeIf { PwaVersion.parse(it) != null }
-    }
-
-    private val signedDir: File get() = File(rootDir, SIGNED_DIR)
-
-    /** Per-process cache: SHA-256 of a signed object file -> verified manifest. */
-    private val signedCache = HashMap<String, OtaManifest>()
-
-    /**
-     * OTA identity of a bundle whose full digest is [digest]: `ota-signed/<digest>.json` verifies with a compile-time key,
-     * for this digest, version [ver] and shell. The verification is cached by the file bytes' SHA-256 (once per process).
-     */
-    private fun otaIdentityLocked(digest: String, ver: String?, fresh: Boolean = false): Pair<OtaManifest, OtaRef>? {
-        if (!SHA256_HEX.matches(digest)) return null
-        val f = File(signedDir, "$digest.json").takeIf { it.isFile && it.length() <= 8192 } ?: return null
-        val bytes = try { f.readBytes() } catch (_: Exception) { return null }
-        val fileSha = sha256Hex(bytes)
-        val manifest = signedCache[fileSha]?.takeIf { !fresh && it.contentDigest == digest && it.ver == ver }
-            ?: otaVerifier.verifyStoredIdentity(bytes, digest, ver)?.also { signedCache[fileSha] = it }
-            ?: return null
-        return manifest to OtaRef("$SIGNED_DIR/$digest.json", fileSha, manifest.keyId, manifest.sha256)
-    }
-
-    private fun writeSignedObjectLocked(digest: String, signed: JSONObject): Boolean = try {
-        signedDir.mkdirs()
-        val target = File(signedDir, "$digest.json")
-        val tmp = File(signedDir, ".$digest.json.tmp")
-        java.io.FileOutputStream(tmp).use { out ->
-            out.write(signed.toString().toByteArray(Charsets.UTF_8))
-            out.flush()
-            out.fd.sync()
-        }
-        tmp.renameTo(target)
-    } catch (_: Exception) {
-        false
-    }
-
-    /** Keeps the newest 3 signed objects plus the ones the current active and staging bundles reference. */
-    private fun gcSignedObjectsLocked() {
-        val files = signedDir.listFiles()?.filter { it.isFile } ?: return
-        val keep = HashSet<String>()
-        record.read()?.otaSignedFile?.let { keep.add(File(it).name) }
-        files.sortedByDescending { it.lastModified() }.take(SIGNED_KEPT).forEach { keep.add(it.name) }
-        files.filter { it.name !in keep }.forEach { it.delete() }
-    }
-
-    private fun foreignPartialExistsLocked(): Boolean =
-        rootDir.listFiles()?.any { it.name.startsWith(PARTIAL_PREFIX) && it.name != "$PARTIAL_PREFIX$instanceId" } ?: false
-
-    private fun deleteForeignPartialsLocked() {
-        rootDir.listFiles()?.filter { it.name.startsWith(PARTIAL_PREFIX) && it.name != "$PARTIAL_PREFIX$instanceId" }
-            ?.forEach { it.deleteRecursively() }
-    }
-
-    /** Diagnostic OTA check status (`ota-status.v1.json`, atomic write); never trust, never selection input. */
-    fun writeOtaStatus(result: String, verdict: String?, ver: String?) {
-        try {
-            synchronized(lock) {
-                rootDir.mkdirs()
-                val tmp = File(rootDir, ".$OTA_STATUS_FILE.tmp")
-                tmp.writeText(JSONObject().put("result", result).put("verdict", verdict ?: JSONObject.NULL)
-                    .put("ver", ver ?: JSONObject.NULL).put("atUtc", ColdStartRecord.nowUtc()).toString())
-                tmp.renameTo(File(rootDir, OTA_STATUS_FILE))
-            }
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun readOtaStatusLocked(): String = try {
-        File(rootDir, OTA_STATUS_FILE).takeIf { it.isFile }?.readText()?.let { JSONObject(it).getString("result") } ?: "unconfirmed"
-    } catch (_: Exception) {
-        "unconfirmed"
+    /** Read-only embedded bundle proof before the cold process creates a WebView. */
+    internal fun verifyActiveEmbeddedForColdWake(): String? = synchronized(lock) {
+        val expectedContent = expectedContentSha256 ?: return@synchronized null
+        val marker = runCatching { File(activeDir, LOADED_CONTENT_MARKER).readText().trim() }.getOrNull()
+        if (expectedContent != marker || !activeVerifiedForExpectedZipLocked()) null else expectedZipSha256
     }
 
     /**
@@ -851,7 +438,7 @@ open class EmbeddedPwaBundleStore internal constructor(
                 val sha = when {
                     digest == null -> null
                     embedded != null && embedded.contentDigest == digest -> embedded.zipSha256
-                    else -> otaIdentityLocked(digest, readUpdateInfo(activeDir)?.ver)?.first?.sha256 // signed download
+                    else -> null
                 }
                 Log.i(TAG, "trust digest computed trusted=${sha != null} process_total=$processFullDigests")
                 if (sha == null && digest != null && expectTrusted) {
@@ -893,22 +480,7 @@ open class EmbeddedPwaBundleStore internal constructor(
         false
     }
 
-    /** Recover a crash after active→backup but before candidate→active. */
-    private fun recoverInterruptedSwapLocked() {
-        if (!hasCompleteBundle(activeDir) && hasCompleteBundle(backupDir)) {
-            record.invalidate()
-            if (activeDir.exists()) activeDir.deleteRecursively()
-            backupDir.renameTo(activeDir)
-        }
-    }
-
-    fun pendingUpdateVersion(): String? {
-        if (!remotePwaUpdate) return null
-        synchronized(lock) {
-            if (pendingVersion == null || !hasInstallableBundle(stagingDir)) return null
-            return pendingVersion
-        }
-    }
+    fun pendingUpdateVersion(): String? = null
 
     private fun hasValidBundle(dir: File): Boolean =
         File(dir, "index.html").isFile
@@ -994,12 +566,6 @@ open class EmbeddedPwaBundleStore internal constructor(
             .toList()
     }
 
-    private fun readPendingVersionFromStaging(): String? {
-        if (!remotePwaUpdate) return null
-        if (!hasValidBundle(stagingDir)) return null
-        return readUpdateInfo(stagingDir)?.ver
-    }
-
     private class SharedPrefsAssetHashStore(context: Context) : ActivatedAssetHashStore {
         private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
@@ -1016,44 +582,6 @@ open class EmbeddedPwaBundleStore internal constructor(
     companion object {
         private val PROCESS_LOCK = Any()
         private val SHA256_HEX = Regex("^[0-9a-f]{64}$")
-        /** Legacy (pre-signature) download records: never trust, deleted by the release full pass. */
-        internal const val OTA_RECORD_DIR = "ota-verified"
-        private const val LEGACY_OTA_RECORD_DIR = OTA_RECORD_DIR
-        /** Signed objects of downloads (`<contentDigest>.json`), verified with compile-time keys once per process. */
-        internal const val SIGNED_DIR = "ota-signed"
-        private const val SIGNED_KEPT = 3
-        internal const val PARTIAL_PREFIX = ".staging-partial-"
-
-        /**
-         * Spec v2 §6 steps 10–13 for a downloaded [zipFile] against a verified [manifest]: size, SHA-256, canonical ZIP
-         * (structure from the central directory first, then unpacking into [partial], each entry cut off at its declared
-         * length), update.json version and the beamio-tree-v1 digest. On anything but OK, [partial] is deleted.
-         */
-        internal fun unpackVerifiedDownload(verifier: EmbeddedPwaOtaVerifier, manifest: OtaManifest, zipFile: File, partial: File): OtaVerdict {
-            val integrity = verifier.verifyBundle(manifest, zipFile)
-            if (integrity != OtaVerdict.OK) return integrity
-            val verdict = try {
-                val layout = EmbeddedPwaCanonicalZip.validate(zipFile)
-                val unpacked = EmbeddedPwaCanonicalZip.extract(zipFile, layout, partial)
-                when {
-                    unpacked.updateVer != manifest.ver -> OtaVerdict.CONTENT_MISMATCH
-                    unpacked.contentDigest != manifest.contentDigest -> OtaVerdict.CONTENT_MISMATCH
-                    else -> OtaVerdict.OK
-                }
-            } catch (e: EmbeddedPwaCanonicalZip.NonCanonical) {
-                Log.w(TAG, "OTA download not canonical: ${e.message}")
-                OtaVerdict.NONCANONICAL_ZIP
-            } catch (e: java.io.IOException) {
-                Log.w(TAG, "OTA download unreadable type=${e.javaClass.simpleName}")
-                OtaVerdict.NONCANONICAL_ZIP
-            }
-            if (verdict != OtaVerdict.OK) partial.deleteRecursively()
-            return verdict
-        }
-        internal const val OTA_STATUS_FILE = "ota-status.v1.json"
-
-        internal fun sha256Hex(bytes: ByteArray): String =
-            MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
         /** Process-wide: one bootstrap per process; set by it, read by [verifiedActiveZipSha256] under [PROCESS_LOCK]. */
         @Volatile private var verifiedBundle: VerifiedBundle? = null
@@ -1061,7 +589,6 @@ open class EmbeddedPwaBundleStore internal constructor(
         /** The zip SHA-256 active/ provably holds now (see the instance method), from the store that bootstrapped last. */
         fun currentVerifiedActiveZipSha256(): String? = verifiedBundle?.store?.verifiedActiveZipSha256()
         internal const val VARIANT_STORE = "store"
-        internal const val VARIANT_RELEASE = "release"
 
         /** Process-wide number of full content digests (bootstrap and trust checks), for the acceptance counts. */
         @Volatile internal var processFullDigests = 0
@@ -1086,8 +613,6 @@ open class EmbeddedPwaBundleStore internal constructor(
 
         private val SCRIPT_SRC = Regex("""<script\b[^>]*\bsrc\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
 
-        private const val REMOTE_DISABLED = "remote PWA update is disabled in this build (store build)"
-
         /**
          * `src`/`href` attribute values starting with `/app/` (any quoting).
          * Only attributes count: the embedded build's `fc:miniapp` meta JSON
@@ -1105,13 +630,6 @@ open class EmbeddedPwaBundleStore internal constructor(
         private fun webBuildError(what: String) = IllegalStateException(
             "$what loads assets from /app/ (web build); rebuild with build:embedded (PUBLIC_URL=/)",
         )
-
-        /** Strict comparison: true only when both versions parse as plain x.y.z and [newVer] is higher. */
-        fun isSemverNewer(oldVer: String, newVer: String): Boolean {
-            val o = PwaVersion.parse(oldVer) ?: return false
-            val n = PwaVersion.parse(newVer) ?: return false
-            return n > o
-        }
     }
 }
 

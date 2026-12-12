@@ -69,7 +69,7 @@ object CashTreesPushRegistration {
                 root.optString("pgpKeyId", "").ifEmpty { null },
             )
         } catch (_: Exception) {
-            CashTreesWebConsoleRelay.logNative("bindPushIdentity invalid json")
+            CashTreesAppLog.logNative("bindPushIdentity invalid json")
         }
     }
 
@@ -112,10 +112,10 @@ object CashTreesPushRegistration {
                     }
                 }
                 .addOnFailureListener { e ->
-                    CashTreesWebConsoleRelay.logNative("FCM token failed: ${e.message}")
+                    CashTreesAppLog.logNative("FCM token failed: ${e.message}")
                 }
         } catch (e: Exception) {
-            CashTreesWebConsoleRelay.logNative("FCM unavailable: ${e.message}")
+            CashTreesAppLog.logNative("FCM unavailable: ${e.message}")
         }
     }
 
@@ -144,7 +144,7 @@ object CashTreesPushRegistration {
     /** Call from MainActivity after POST_NOTIFICATIONS dialog — re-publish FCM token to PWA. */
     fun onPostNotificationsPermissionResult(context: Context, granted: Boolean) {
         if (!granted) {
-            CashTreesWebConsoleRelay.logNative("push POST_NOTIFICATIONS denied")
+            CashTreesAppLog.logNative("push POST_NOTIFICATIONS denied")
         }
         // FCM token is available regardless; re-emit so PWA can register after user grants.
         fetchAndPublishToken(context)

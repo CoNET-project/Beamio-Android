@@ -109,10 +109,10 @@ interface PgpMigrationRunner {
 
 /**
  * Plan N startup (spec §25.52D.9). Called before the WebView is created:
- *  1. [prepare] copies P (the WebView IndexedDB directory) to a private temp directory while no WebView holds it.
+ *  1. [prepare] takes P (the old origin's IndexedDB directory) in place; nothing is copied and P is only ever read.
  *  2. [run] (any thread): page record initialisation from P (only when no native page record exists; blocked while
  *     W class data is not approved), then the PGP migration with P's PGP fields (or null → L). While it runs, page
- *     reads answer `migrating`. The temp copy is always deleted. P itself is never written.
+ *     reads answer `migrating`. Stale temp copies from earlier builds are wiped in prepare. P itself is never written.
  */
 class ShellRecordInit(
     private val webviewIdbDir: File,
@@ -133,7 +133,8 @@ class ShellRecordInit(
     @Volatile var lastImportCode: String? = null
         private set
 
-    private var copied: File? = null
+    /** The old origin's IndexedDB directory, read in place, or null when there is nothing to read this start. */
+    private var source: File? = null
     /** prepare() skipped P because the first run is already done (marker or store): the SDK is not called again. */
     private var skippedDone = false
 
@@ -141,23 +142,22 @@ class ShellRecordInit(
     fun prepare() {
         state.migrating = true
         firstRun?.setMigrationPending(true)
+        // Snapshot copies left by earlier builds are zeroed and removed.
+        if (tempDir.isDirectory) runCatching { wipeDir(tempDir) }
         val hasRecord = if (store != null) store.hasRecord()
         else importer?.hasRecord() == true || firstRunDone?.isFile == true
         if (hasRecord) { skippedDone = true; return } // P is never read again after the page has its own record
-        if (unknownRetriesExhausted()) return // bounded retry used up: no copy, no read; runSdk reports it (no marker)
+        if (unknownRetriesExhausted()) return // bounded retry used up: no read; runSdk reports it (no marker)
         if (!webviewIdbDir.isDirectory) return
-        tempDir.deleteRecursively()
-        tempDir.mkdirs()
-        val dst = File(tempDir, webviewIdbDir.name)
-        webviewIdbDir.copyRecursively(dst, overwrite = true)
-        copied = dst
+        // P is read in place and never copied: nothing else writes the old origin's directory (the current PWA runs on another origin).
+        source = webviewIdbDir
     }
 
     fun run() {
         if (firstRun != null) { runSdk(firstRun); return }
         var record: LegacyRecord? = null
         try {
-            val src = copied
+            val src = source
             var pBlocked = false
             if (src != null) {
                 when (val r = LegacyPwaStore.read(src)) {
@@ -196,9 +196,7 @@ class ShellRecordInit(
             }
         } finally {
             record?.wipe()
-            copied?.let { wipeDir(it) }
-            tempDir.deleteRecursively()
-            copied = null
+            source = null
             state.migrating = false
         }
     }
@@ -208,6 +206,18 @@ class ShellRecordInit(
         val m = firstRunDone ?: return
         if (lastImportCode != "absent") return
         runCatching { m.parentFile?.mkdirs(); m.writeText("") }
+    }
+
+    /**
+     * The PGP source the SDK receives for the first run. A usable P gives its keys. P present but not usable gives an explicit empty
+     * source: a null source is the SDK's single-slot legacy path, so P's refusal never falls back to it. P without PGP keys gives null.
+     */
+    internal fun pgpSourceFor(pick: LegacySourceSelect.Pick): PgpMigrationRunner.Source? = when (pick) {
+        is LegacySourceSelect.Pick.UseP -> PgpMigrationRunner.Source(
+            utf8(pick.pgp.privateArmor), pick.pgp.publicArmor?.let { utf8(it) } ?: ByteArray(0), "",
+        )
+        is LegacySourceSelect.Pick.Refuse -> PgpMigrationRunner.Source(ByteArray(0), ByteArray(0), "")
+        LegacySourceSelect.Pick.NoP -> null
     }
 
     private fun attemptsFile(): File? = firstRunDone?.parentFile?.let { File(it, UNKNOWN_ATTEMPTS_FILE) }
@@ -264,7 +274,7 @@ class ShellRecordInit(
                 } else { lastImportCode = null; log("first run: already done; P not read") }
                 return
             }
-            val src = copied
+            val src = source
             if (src == null) {
                 // No legacy store on this device: confirm the absence to the SDK (fresh install → page gets `absent`).
                 lastImportCode = sdk.importFirstRun(PLACEHOLDER_EOA, null, null, null)
@@ -295,21 +305,22 @@ class ShellRecordInit(
                     val bytes = r.record.pageCopyUtf8()
                     val hits = LegacyRecord.pgpPrivateHits(String(bytes, Charsets.UTF_8).toCharArray())
                     if (hits != 0) { bytes.fill(0); lastImportCode = "pgp_private_in_payload"; log("first run: exit assert FAIL pgpPrivateHits=$hits"); return }
-                    val pgp = (pick as? LegacySourceSelect.Pick.UseP)?.let { u ->
-                        PgpMigrationRunner.Source(utf8(u.pgp.privateArmor), u.pgp.publicArmor?.let { utf8(it) } ?: ByteArray(0), "")
-                    }
+                    val pgp = pgpSourceFor(pick)
                     lastImportCode = try { sdk.importFirstRun(eoa, bytes, null, pgp) } finally { bytes.fill(0); pgp?.privateArmor?.fill(0); pgp?.publicArmor?.fill(0) }
                     if (lastImportCode == "import_ok" || lastImportCode == "exists") {
                         firstRunDone?.let { m -> runCatching { m.parentFile?.mkdirs(); m.writeText(eoa + "\n") } } // public address only
                     }
-                    log("first run: $lastImportCode (pgp source ${if (pgp != null) "P" else "L"})")
+                    val pgpSource = when (pick) {
+                        is LegacySourceSelect.Pick.UseP -> "P"
+                        is LegacySourceSelect.Pick.Refuse -> "P refused, empty"
+                        LegacySourceSelect.Pick.NoP -> "L"
+                    }
+                    log("first run: $lastImportCode (pgp source $pgpSource)")
                 }
             }
         } finally {
             record?.wipe()
-            copied?.let { wipeDir(it) }
-            tempDir.deleteRecursively()
-            copied = null
+            source = null
             state.migrating = false
             sdk.setMigrationPending(false)
         }
@@ -341,7 +352,7 @@ class ShellRecordInit(
         return out
     }
 
-    /** Overwrites the copied files with zeros before deleting them (best effort on flash storage). */
+    /** Overwrites the files under [d] with zeros before deleting them (best effort on flash storage). Only stale snapshot copies go here. */
     private fun wipeDir(d: File) {
         d.walkBottomUp().forEach { f -> if (f.isFile) runCatching { f.writeBytes(ByteArray(f.length().toInt())) }; f.delete() }
     }

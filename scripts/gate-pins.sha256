@@ -1,9 +1,9 @@
 # Pinned SHA-256 of the shared PWA gate scripts used by app/build.gradle.kts (verifyPwaGatePins).
-# Shared scripts = byte-for-byte copies of the reviewed shared gate scripts (the sync script carries the delegated manifest pin for the 0.53.51 manifest).
+# Shared scripts = byte-for-byte copies of the reviewed shared gate scripts (the sync script carries the delegated manifest pin for the 0.53.84 manifest).
 # android-gate-decision.sh is the Android-side caller decision (this repository). A mismatch refuses the build.
-407b6dd922f0fd265d936215457d1daed24f7e5ca8b2b9f21e86b05971100390  verify-shell-pwa-version.sh
-c8a66c734305ee31a6dd25e1833fbf4d42f5a2a7190a6aaa959ce10fa403c395  syncEmbeddedPwaZipToNativeShells.sh
+2688b0e49c67563460f6c100aca7b12485400bb0a65143f770d651f4ac8d16b5  verify-shell-pwa-version.sh
+ae4354f58459aaaefee52594039c9435b52efd45e6f914cd26d72c0f9e9a394c  syncEmbeddedPwaZipToNativeShells.sh
 c71d1d9735ef79ed7a6f2e59c4d0d712a762d26afd4a1066eac1bd747f00e410  verify-android-pwa-embed-lock.sh
 90305faba1d5317d54dbb49ac61962cbb185e907a4332974012c60f05e413911  verify-android-single-zip.sh
 26a43f7f19c3557bb673215815ffdf2a905aed70db2a2c560b4fe5e8c555b270  verify-delegated-freeze.py
-98078f0e62e01442b7b18d8821eae3e3851f3c2620978410993528e5e7aaad1e  android-gate-decision.sh
+a9272ca05b16c83c00faa74bea4876a51d02f7a70b39c95814dc64c0189c2d8d  android-gate-decision.sh

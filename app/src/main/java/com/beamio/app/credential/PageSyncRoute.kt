@@ -53,33 +53,22 @@ object PageSyncRoute {
 
     val COMMANDS: Set<String> = setOf(PWA_SYNC, PREREAD, PWA_EMPTY_SIGNAL) + PASSCODE_ALLOWED.keys
 
-    /** Lower-case credential field names. `phrase` is allowed on pwaWalletSync only (§59(1)(c)); the passcode fields are per command. */
+    /**
+     * Lower-case credential field names. Decision 9 (2026-12-01): pwaWalletSync refuses none of them (see [forbiddenFieldsFor]);
+     * the other commands keep their refusals (`phrase` is not theirs, §59(1)(c)); the passcode fields are per command.
+     */
     private val CREDENTIAL_FIELDS: Set<String> = setOf(
         "phrase", "mnemonic", "eoaprivatekey", "privatekeyhex", "recoverycode", "pin", "password",
         "passcode", "oldpasscode", "newpasscode",
     )
 
     /**
-     * pwaWalletSync (M6, method Y, 2026-11-23): besides the credential fields above, the bridge key names of
-     * [WalletCredentialGate.KEY_FIELDS] (privateKey, walletPrivateKey, seed, ...) are refused too (vector MG-08). `phrase` and
-     * `passcode` are not in this set: `passcode` is allowed only next to a v3 passcode envelope `cipher` ([pwaSyncRefusal]).
-     */
-    // Lazy: WalletCredentialGate reads PageSyncRoute.PASSCODE_ALLOWED during its own initialisation (no init cycle).
-    private val PWA_SYNC_FORBIDDEN: Set<String> by lazy { (CREDENTIAL_FIELDS + WalletCredentialGate.KEY_FIELDS) - "phrase" - "passcode" }
-
-    /** M6 §2.2: the passcode in pwaWalletSync is the six digits the user just typed, as a string. */
-    private val SIX_DIGITS = Regex("^[0-9]{6}$")
-
-    /** Fields of a v3 passcode envelope (mnemonic-cipher-format.v3); each must be a non-empty string, `v` the number 3. */
-    private val V3_ENVELOPE_STRINGS = listOf("mode", "eoa", "kdf", "salt", "iv", "alg", "ct")
-
-    /**
-     * Credential fields refused for [command]: for pwaWalletSync everything but `phrase` and `passcode` (passcode has its own
-     * rule, [pwaSyncRefusal]); for a passcode command everything except the fields that command carries; everything (phrase
-     * included) for the other two, which carry no phrase.
+     * Credential fields refused for [command]. Decision 9 (2026-12-01, "除来源外都取消"): pwaWalletSync refuses none; the shell
+     * checks the source only, and a key-like field or a phrase next to a cipher is forwarded. For a passcode command everything
+     * except the fields that command carries; everything (phrase included) for the other two, which carry no phrase.
      */
     fun forbiddenFieldsFor(command: String): Set<String> = when {
-        command == PWA_SYNC -> PWA_SYNC_FORBIDDEN
+        command == PWA_SYNC -> emptySet()
         command in PASSCODE_ALLOWED -> CREDENTIAL_FIELDS - (PASSCODE_CREDENTIAL[command] ?: emptySet())
         else -> CREDENTIAL_FIELDS
     }
@@ -139,52 +128,29 @@ object PageSyncRoute {
         if (WalletCredentialGate.keyFieldNames(body, forbiddenFieldsFor(command)).isNotEmpty()) {
             return WalletCredentialGate.refusal(rid, WalletCredentialGate.KEY_OVER_BRIDGE_REFUSED)
         }
-        if (command == PWA_SYNC) pwaSyncRefusal(body)?.let { return WalletCredentialGate.refusal(rid, it) }
         // Passcode commands: any field outside the command's own list is a shape error (frozen protocol v1 §一第 6 条).
         allowedFieldsFor(command)?.let { allowed ->
             if (body.keys().asSequence().any { it !in allowed }) return WalletCredentialGate.refusal(rid, WalletCredentialGate.BAD_REQUEST)
+        }
+        // Cold-start single variable (Beamio cold-start protocol, rule 3): a cipher
+        // (JSON null is no cipher) is a valid hand-over only together with its passcode as a string. Otherwise bad_request, before
+        // the SDK sees it, and nothing is stored. Mirrors the iOS gate (PwaWalletSyncBridge.swift:177–191 @ iOS fad38a3).
+        if (command == PWA_SYNC && body.has("cipher") && !body.isNull("cipher") && body.opt("passcode") !is String) {
+            return WalletCredentialGate.refusal(rid, WalletCredentialGate.BAD_REQUEST)
         }
         return null
     }
 
     /**
-     * M6 (method Y, passcode-preserving unlock sync, vectors MG-03..MG-07): the error code that refuses a trusted
-     * pwaWalletSync before the SDK, or null to forward it. Runs after the forbidden-field check, so only `phrase`, `passcode`
-     * and `cipher` are judged here; no value is read beyond its type and shape, and none is returned or logged.
-     * - `passcode` without `cipher`, or anywhere but the top level: key_over_bridge_refused (MG-03, MG-04);
-     * - `cipher` together with `phrase`: key_over_bridge_refused (MG-05);
-     * - `passcode` with `cipher`: the passcode must be a six-digit string (MG-06) and the cipher a v3 passcode envelope
-     *   object (MG-07), otherwise bad_request.
-     * A request without `passcode` keeps its earlier path unchanged (its cipher is judged by the SDK, as before).
+     * Decision 13 (2026-12-01, 第十一批): a trusted pwaWalletSync that carries a plaintext `phrase` next to a cipher forwards only
+     * the cipher. The phrase is removed (top level, any letter case); nothing else changes. Other commands are returned unchanged.
      */
-    private fun pwaSyncRefusal(body: JSONObject): String? {
-        val hasCipher = body.has("cipher")
-        val hasPhrase = WalletCredentialGate.keyFieldNames(body, setOf("phrase")).isNotEmpty()
-        val passcodeNames = WalletCredentialGate.keyFieldNames(body, setOf("passcode"))
-        val topPasscode = body.has("passcode")
-        if (passcodeNames.isNotEmpty() && (!topPasscode || !hasCipher)) return WalletCredentialGate.KEY_OVER_BRIDGE_REFUSED
-        // A nested "passcode" (under any key name case) next to the top-level one is not the allowed field either.
-        if (topPasscode && body.keys().asSequence().count { it.lowercase() == "passcode" } != 1) return WalletCredentialGate.KEY_OVER_BRIDGE_REFUSED
-        if (topPasscode && containsNested(body, "passcode")) return WalletCredentialGate.KEY_OVER_BRIDGE_REFUSED
-        if (hasCipher && hasPhrase) return WalletCredentialGate.KEY_OVER_BRIDGE_REFUSED
-        if (!topPasscode) return null
-        val passcode = body.opt("passcode")
-        if (passcode !is String || !SIX_DIGITS.matches(passcode)) return WalletCredentialGate.BAD_REQUEST
-        if (!isV3PasscodeEnvelope(body.opt("cipher"))) return WalletCredentialGate.BAD_REQUEST
-        return null
-    }
-
-    /** True when a key named [name] (case-insensitive) occurs below the top level of [body]. */
-    private fun containsNested(body: JSONObject, name: String): Boolean =
-        body.keys().asSequence().any { k -> WalletCredentialGate.keyFieldNames(body.opt(k), setOf(name)).isNotEmpty() }
-
-    /** v3 passcode envelope (mnemonic-cipher-format.v3): an object, `v` the number 3, mode "passcode", the other fields strings. */
-    private fun isV3PasscodeEnvelope(v: Any?): Boolean {
-        if (v !is JSONObject) return false
-        val version = v.opt("v")
-        if (version !is Number || version.toDouble() != 3.0) return false
-        if (V3_ENVELOPE_STRINGS.any { k -> (v.opt(k) as? String).isNullOrEmpty() }) return false
-        return v.optString("mode") == "passcode"
+    fun dropPlaintextBesideCipher(body: JSONObject): JSONObject {
+        if (body.optString("type") != PWA_SYNC) return body
+        // A cipher is present when the key holds a value; a JSON null is no cipher, and then the phrase is the only copy and stays.
+        if (!body.has("cipher") || body.isNull("cipher")) return body
+        body.keys().asSequence().filter { it.lowercase() == "phrase" }.toList().forEach { body.remove(it) }
+        return body
     }
 
     /**
@@ -203,6 +169,7 @@ object PageSyncRoute {
     fun channelAnswer(body: JSONObject, trusted: Boolean, sdk: (JSONObject) -> JSONObject?): JSONObject? {
         body.remove("trustedOrigin")
         refusalBeforeSdk(body, trusted)?.let { return it }
+        dropPlaintextBesideCipher(body) // decision 13: only the cipher goes on when both are present
         body.put("trustedOrigin", true)
         return sdk(body)
     }

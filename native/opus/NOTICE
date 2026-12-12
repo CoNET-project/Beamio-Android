@@ -1,0 +1,25 @@
+NOTICE — libopus (Xiph.Org) for Beamio Android NDK build
+
+Package: libopus 1.6.1
+Download: https://downloads.xiph.org/releases/opus/opus-1.6.1.tar.gz
+Tarball SHA-256: 6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1
+Git tag peeled commit: 22244de5a79bd1d6d623c32e72bf1954b56235be
+License: BSD-3-Clause (see COPYING)
+COPYING SHA-256: 01e1167d54a096d123cf6dfbbeb19587278845c6481d2d66d545669846079551
+
+Patent royalty-free licenses cited in upstream COPYING:
+- Xiph.Org: https://datatracker.ietf.org/ipr/1524/
+- Microsoft: https://datatracker.ietf.org/ipr/1914/
+- Broadcom: https://datatracker.ietf.org/ipr/1526/
+
+Build toolchain pins (see docs/dependency-lock.md):
+- Android NDK 27.3.13750724
+- Android SDK CMake 3.22.1
+- Ninja 1.10.2 at $ANDROID_SDK_ROOT/cmake/3.22.1/bin/ninja
+
+This tree also ships a minimal Beamio C wrapper (create/encode/decode+FEC/ctl/destroy).
+Wrapper code is project work product for later Android shell wiring; it does not
+replace the upstream license terms for libopus itself.
+
+Place a copy of this NOTICE (and upstream COPYING) into the Android shell third-party /
+assets licenses tree when wiring (see docs/android-wiring.md). Do not omit the three hash fields.

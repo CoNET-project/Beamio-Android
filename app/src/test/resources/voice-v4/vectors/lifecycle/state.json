@@ -1,0 +1,212 @@
+{
+  "source": "§40–43, §79, §103–107, §110, §116, §126, voice rule §7, owner 2026-12-02; r7 B6 §3, §6 (F7), §13, protocol §5A (F7, preconnect cancel)",
+  "cases": [
+    {
+      "id": "offer-to-ringing",
+      "steps": [
+        "verify signed offer",
+        "check expiry and replay key",
+        "record durable replay key",
+        "ring once"
+      ],
+      "expect": "ringing"
+    },
+    {
+      "id": "no-offer-lockscreen",
+      "steps": [
+        "answer tapped",
+        "wait at most 10s for verified offer",
+        "none arrives"
+      ],
+      "expect": "local end; no false connected"
+    },
+    {
+      "id": "answer-locked",
+      "steps": [
+        "verify offer",
+        "answer tapped while uiUnlocked=false",
+        "host wait item + incomingCallBind",
+        "PWA unlock",
+        "success ACK",
+        "resume answer intent",
+        "authorize",
+        "Prepare and sign accept",
+        "four ready"
+      ],
+      "expect": "no premature uplink"
+    },
+    {
+      "id": "callback-before-channels",
+      "steps": [
+        "verified offer (format and relay public-key check pass)",
+        "callee opens ev/eV listens with its own pay and waits for both voice_ready",
+        "callee signs accept (no pay) and sends callback via chat route",
+        "caller verifies accept (format and relay public-key check pass on both relayArmor)",
+        "caller opens cv/cV listens, waits for both voice_ready, sends first ready to the relay announced in accept",
+        "callee sends its own ready only after a verified caller ready",
+        "four ready verified"
+      ],
+      "expect": "connected after channel readiness; the relay handle is the announced one, no blind probing"
+    },
+    {
+      "id": "authenticated-hangup",
+      "steps": [
+        "active",
+        "receive CVC2 control voice_end_v1",
+        "verify EIP-191 peer, call/session, seq, at",
+        "end local and remote system call",
+        "forget owned keys"
+      ],
+      "expect": "immediate peer end"
+    },
+    {
+      "id": "f7-peer-end-after-active",
+      "steps": [
+        "active",
+        "receive on the main mailbox a plaintext nine-key voice_end_v1 (type, proto 4, callId, sessionId, from, to, createdAt, expiresAt, timestamp) whose outer signer is the peer of this call, callId and sessionId equal this call, to is the local account and the time window holds"
+      ],
+      "expect": "accept: end the call and forget own keys (F7, B6 §6; the end reason follows each platform existing mapping, no new reason code); this is not authenticated_peer_end"
+    },
+    {
+      "id": "chat-end-after-active-fails-a-condition",
+      "steps": [
+        "active",
+        "receive a chat-route voice_end_v1 that breaks one of the four F7 conditions (signer is not the call peer, or callId/sessionId differ, or to is not local, or outside the time window) or closed-set/proto check"
+      ],
+      "expect": "silent discard; remain active"
+    },
+    {
+      "id": "chat-ringing-reject-timeout-after-active",
+      "steps": [
+        "active",
+        "receive a chat-route ringing, reject or timeout control for the same call"
+      ],
+      "expect": "reject (not_preconnect); remain active; only voice_end_v1 under the four F7 conditions is accepted after active"
+    },
+    {
+      "id": "multi-channel-duplicate-end",
+      "steps": [
+        "active",
+        "caller sends to ev and optionally eV",
+        "callee receives valid end on ev",
+        "receive same intent on eV"
+      ],
+      "expect": "end and cleanup exactly once"
+    },
+    {
+      "id": "unauthenticated-hangup",
+      "steps": [
+        "active",
+        "receive bad sig or wrong peer/seq/at control"
+      ],
+      "expect": "silent discard; remain active"
+    },
+    {
+      "id": "connection-loss",
+      "steps": [
+        "active",
+        "8s without peer frames: relisten the same sid on the same relay handle via a new random entry (voice_unlisten first, F1; no node-table lookup, no relay change)",
+        "1/2/4/8s backoff",
+        "25s no peer frame and no accepted local uplink"
+      ],
+      "expect": "end connection_lost and forget"
+    },
+    {
+      "id": "relay-handle-lost",
+      "steps": [
+        "active",
+        "the same relay handle fails on three consecutive entries without voice_ready, or the handle is missing from memory",
+        "end locally as connection_lost and forget own keys",
+        "send one plaintext nine-key voice_end_v1 (proto 4) to the peer main mailbox, best effort, once, not blocking the local end"
+      ],
+      "expect": "F7 sender behaviour (B6 §6); no new type, field, reason code, text or screen; while voice_ready still arrives after active this is not counted as a failure"
+    },
+    {
+      "id": "late-hangup",
+      "steps": [
+        "local ended and keys forgotten",
+        "old authenticated hangup arrives"
+      ],
+      "expect": "no resurrection; no duplicate echo"
+    },
+    {
+      "id": "reject",
+      "steps": [
+        "ringing",
+        "decline",
+        "send authenticated preconnect reject if verified temp key",
+        "end CallKit/Telecom",
+        "forget own keys"
+      ],
+      "expect": "no live RINGING"
+    },
+    {
+      "id": "cancel-before-accept",
+      "steps": [
+        "offer sent",
+        "callee temp PGP unavailable",
+        "caller cancels locally",
+        "forget own sid"
+      ],
+      "expect": "no temp-PGP-protected end sent; send one plaintext nine-key voice_end_v1 (proto 4, outer user-PGP envelope, NoPush) to callee per protocol §5A"
+    },
+    {
+      "id": "setup-timeout",
+      "steps": [
+        "offer sent",
+        "60s elapsed before accept or ready",
+        "end locally",
+        "late accept arrives"
+      ],
+      "expect": "no resurrection; active 25s rule not used"
+    },
+    {
+      "id": "process-restart",
+      "steps": [
+        "active",
+        "process restart"
+      ],
+      "expect": "no private key recovery; stale call cannot reconnect"
+    }
+  ],
+  "mediaSeq": [
+    {
+      "seq": 0,
+      "expect": "accept first media frame"
+    },
+    {
+      "seq": 2,
+      "expect": "accept out of order after 0; no retransmission request for 1"
+    },
+    {
+      "seq": 2,
+      "expect": "discard duplicate"
+    },
+    {
+      "seq": 1,
+      "expect": "accept late nonduplicate within fixed buffer window"
+    },
+    {
+      "seq": 4294967295,
+      "expect": "sender ends before this seq; no wraparound"
+    }
+  ],
+  "controlSeq": [
+    {
+      "seq": 1,
+      "expect": "accept first authenticated control"
+    },
+    {
+      "seq": 1,
+      "expect": "discard duplicate"
+    },
+    {
+      "seq": 2,
+      "expect": "accept"
+    },
+    {
+      "seq": 1,
+      "expect": "discard rollback"
+    }
+  ]
+}

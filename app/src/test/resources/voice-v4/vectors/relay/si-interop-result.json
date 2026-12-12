@@ -1,0 +1,170 @@
+{
+  "source": "original CoNET-SI/src/util/voiceForward.ts transpiled in memory",
+  "siCommit": "74c6cfda56675dd5ff8d4ffa1dd48260f707a1b0",
+  "sourceSha256": "0c3c60235273afdf333457803afe13d6027fef86b0540fdf2db9be60fd2fa404",
+  "payBy": "each listener signs its own pay (r7 P1′, vectors/wire/listen-pay.json); accept carries no pay",
+  "isolation": "vm with memory Socket, no network and no SI file mutation",
+  "cases": [
+    {
+      "role": "cv",
+      "listen": "ok",
+      "post": "ok",
+      "sseBlobExact": true,
+      "blobBytes": 256
+    },
+    {
+      "role": "cV",
+      "listen": "ok",
+      "post": "ok",
+      "sseBlobExact": true,
+      "blobBytes": 256
+    },
+    {
+      "role": "ev",
+      "listen": "ok",
+      "post": "ok",
+      "sseBlobExact": true,
+      "blobBytes": 256
+    },
+    {
+      "role": "eV",
+      "listen": "ok",
+      "post": "ok",
+      "sseBlobExact": true,
+      "blobBytes": 256
+    },
+    {
+      "role": "ev",
+      "vector": "bucket-256",
+      "post": "ok",
+      "sseBlobExact": true,
+      "blobBytes": 256
+    },
+    {
+      "role": "ev",
+      "vector": "bucket-512",
+      "post": "ok",
+      "sseBlobExact": true,
+      "blobBytes": 512
+    },
+    {
+      "role": "ev",
+      "vector": "maximum-8960",
+      "post": "ok",
+      "sseBlobExact": true,
+      "blobBytes": 8960
+    }
+  ],
+  "p13": {
+    "clockMs": 1796257200000,
+    "clockNote": "SI Date.now() is the vector reconnectNowMs for this section only; the vector timestamp is outside the 600 s skew of fixedNow",
+    "originalNotAfter": 1796256900,
+    "resignedNotAfter": 1796429700,
+    "cases": [
+      {
+        "id": "control-pre-P13-original-pay",
+        "role": "cv",
+        "expect": "voice_pay_expired",
+        "actual": "voice_pay_expired",
+        "match": true
+      },
+      {
+        "id": "a-relisten-after-unlisten",
+        "role": "cv",
+        "sessionId": "11111111111111111111111111111111",
+        "temp": "0x5cbdd86a2fa8dc4bddd8a8f69dba48572eec07fb",
+        "unlisten": "ok",
+        "expect": "accepted",
+        "actual": "accepted",
+        "notAfter": 1796429700,
+        "notAfterAfterOfferExpiry": true,
+        "notAfterWithin48h": true,
+        "match": true
+      },
+      {
+        "id": "a-relisten-after-unlisten",
+        "role": "cV",
+        "sessionId": "22222222222222222222222222222222",
+        "temp": "0x7564105e977516c53be337314c7e53838967bdac",
+        "unlisten": "ok",
+        "expect": "accepted",
+        "actual": "accepted",
+        "notAfter": 1796429700,
+        "notAfterAfterOfferExpiry": true,
+        "notAfterWithin48h": true,
+        "match": true
+      },
+      {
+        "id": "a-relisten-after-unlisten",
+        "role": "ev",
+        "sessionId": "33333333333333333333333333333333",
+        "temp": "0xe1fae9b4fab2f5726677ecfa912d96b0b683e6a9",
+        "unlisten": "ok",
+        "expect": "accepted",
+        "actual": "accepted",
+        "notAfter": 1796429700,
+        "notAfterAfterOfferExpiry": true,
+        "notAfterWithin48h": true,
+        "match": true
+      },
+      {
+        "id": "a-relisten-after-unlisten",
+        "role": "eV",
+        "sessionId": "44444444444444444444444444444444",
+        "temp": "0xdb2430b4e9ac14be6554d3942822be74811a1af9",
+        "unlisten": "ok",
+        "expect": "accepted",
+        "actual": "accepted",
+        "notAfter": 1796429700,
+        "notAfterAfterOfferExpiry": true,
+        "notAfterWithin48h": true,
+        "match": true
+      },
+      {
+        "id": "c-same-temp-other-session",
+        "role": "cv",
+        "sessionId": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "registeredSessionId": "11111111111111111111111111111111",
+        "temp": "0x5cbdd86a2fa8dc4bddd8a8f69dba48572eec07fb",
+        "expect": "voice_temp_reused",
+        "actual": "voice_temp_reused",
+        "tempKeyDerivedMatchesVector": true,
+        "payReused": "vector pay (the pay text does not bind sessionId)",
+        "match": true
+      },
+      {
+        "id": "b-notAfter-over-48h",
+        "role": "cv",
+        "sessionId": "11111111111111111111111111111111",
+        "expect": "voice_pay_expired",
+        "actual": "voice_pay_expired",
+        "notAfter": 1796430001,
+        "limitSec": 1796430000,
+        "match": true
+      },
+      {
+        "id": "boundary-notAfter-exactly-48h",
+        "role": "cv",
+        "sessionId": "11111111111111111111111111111111",
+        "expect": "accepted",
+        "actual": "accepted",
+        "notAfter": 1796430000,
+        "match": true
+      },
+      {
+        "id": "relisten-without-unlisten-session-conflict",
+        "role": "cv",
+        "sessionId": "11111111111111111111111111111111",
+        "temp": "0x5cbdd86a2fa8dc4bddd8a8f69dba48572eec07fb",
+        "unlistenSkipped": true,
+        "expect": "session_conflict",
+        "actual": "session_conflict",
+        "notAfter": 1796429700,
+        "match": true
+      }
+    ]
+  },
+  "oldMac": "voice_chunk_auth",
+  "wrongSid": "target_voice_session_not_found",
+  "scope": "original verifyVoiceListenV3, handleVoiceListen, handleVoiceUnlisten, isVoiceChunk, handleVoiceChunk; P13 section runs the same SI functions at the vector reconnect clock; transport HTTP/PGP and live deployed binary not tested"
+}

@@ -70,7 +70,8 @@ class BeamioTelecomService : ConnectionService() {
         }
         // Caller cancelled / declined / timed out before Telecom got here: no
         // ringing row (answering it would open a call with no peer).
-        if (isIncomingCancelled(callId, originalCallId, sessionId)) {
+        if (isIncomingCancelled(callId, originalCallId, sessionId) ||
+            settledAny(listOf("callEnded"), arrayOf(callId, originalCallId, sessionId))) {
             Log.i(TAG, "createConnection for an incoming call that already ended; returning a failed connection")
             return Connection.createFailedConnection(DisconnectCause(DisconnectCause.CANCELED))
         }
@@ -122,6 +123,8 @@ class BeamioTelecomService : ConnectionService() {
         val callId = request.extras?.getString(EXTRA_CALL_ID).orEmpty()
         val originalCallId = request.extras?.getString(EXTRA_ORIGINAL_CALL_ID).orEmpty()
         val sessionId = request.extras?.getString(EXTRA_SESSION_ID).orEmpty()
+        restoreSettledIncoming(this)
+        if (settledAny(listOf("callEnded"), arrayOf(callId, originalCallId, sessionId))) return
         Log.w(
             TAG,
             "createConnectionFailed → CallStyle/glass fallback " +
@@ -143,10 +146,26 @@ class BeamioTelecomService : ConnectionService() {
         request: ConnectionRequest,
     ): Connection {
         val callId = request.address?.schemeSpecificPart.orEmpty()
+        val sessionId = request.extras?.getString(EXTRA_SESSION_ID).orEmpty()
+            .ifBlank { MainActivity.outgoingVoiceV4Session(callId).orEmpty() }
+        restoreSettledIncoming(this)
+        if (settledAny(listOf("callEnded"), arrayOf(callId, sessionId))) {
+            return Connection.createFailedConnection(DisconnectCause(DisconnectCause.CANCELED))
+        }
         BeamioCallTiming.mark("telecom-onCreateOutgoingConnection")
         // The status-bar call chip only appears for a CallStyle ongoing notification.
-        BeamioCallForegroundService.showOngoingCall(this, callId, "")
-        return BeamioConnection(this, callId, "", "", "", incoming = false)
+        BeamioCallForegroundService.showOngoingCall(this, callId, sessionId)
+        return BeamioConnection(this, callId, "", "", sessionId, incoming = false)
+    }
+
+    override fun onCreateOutgoingConnectionFailed(
+        connectionManagerPhoneAccount: PhoneAccountHandle?,
+        request: ConnectionRequest,
+    ) {
+        val callId = request.address?.schemeSpecificPart.orEmpty()
+        val sessionId = request.extras?.getString(EXTRA_SESSION_ID).orEmpty()
+            .ifBlank { MainActivity.outgoingVoiceV4Session(callId).orEmpty() }
+        MainActivity.onVoiceV4SystemAction(this, "callEnded", callId, sessionId)
     }
 
     private class BeamioConnection(
@@ -321,6 +340,7 @@ class BeamioTelecomService : ConnectionService() {
         override fun onDisconnect() {
             if (disconnectAcknowledged) return
             disconnectAcknowledged = true
+            if (MainActivity.onVoiceV4SystemAction(context, "callEnded", callId, sessionId)) return
             if (!incoming) {
                 completeIncomingUserAction(context, "callEnded", callId, sessionId, fromTelecom = true)
                 return
@@ -747,6 +767,44 @@ class BeamioTelecomService : ConnectionService() {
         }
 
         /**
+         * Telecom rows for the shell busy function ([BeamioNativeBusy]): dialing, active and holding count. Ringing counts only
+         * while its window shows, so an orphan RINGING without a window does not (D3, see [BeamioOrphanRingPolicy]).
+         */
+        internal fun busyOccupants(): List<BeamioNativeBusy.Occupant> = activeConnections.map { (key, connection) ->
+            BeamioNativeBusy.Occupant(
+                callId = key,
+                sessionId = "",
+                counts = when (connection.state) {
+                    Connection.STATE_DIALING, Connection.STATE_ACTIVE, Connection.STATE_HOLDING -> true
+                    Connection.STATE_RINGING -> connection.isIncomingCall() && IncomingCallActivity.isShowing()
+                    else -> false
+                },
+                identityKeys = connection.identityKeys(),
+            )
+        }
+
+        /**
+         * The incoming window on screen, as a busy occupant (E1-1). It counts while its ring clock runs or a Telecom
+         * connection holds the same call ([BeamioNativeBusy.windowCounts]). A residual window with neither stops counting
+         * once its ring window ends (the ring clock is removed on timeout), so it cannot refuse dials for good.
+         */
+        internal fun windowOccupant(): BeamioNativeBusy.Occupant? {
+            if (!IncomingCallActivity.isShowing()) return null
+            val keys = IncomingCallActivity.shownCallKeys()
+            if (keys.isEmpty()) return null
+            val ringing = keys.any { isIncomingRinging(it, "") }
+            val heldByTelecom = activeConnections.values.any { conn ->
+                conn.isIncomingCall() && conn.identityKeys().any { keys.contains(it) }
+            }
+            return BeamioNativeBusy.Occupant(
+                callId = keys.first(),
+                sessionId = "",
+                counts = BeamioNativeBusy.windowCounts(showing = true, ringing = ringing, heldByTelecom = heldByTelecom),
+                identityKeys = keys,
+            )
+        }
+
+        /**
          * True when a connection should block a second dial: active/holding always,
          * ringing/dialing only while the glass window is actually showing.
          */
@@ -897,22 +955,6 @@ class BeamioTelecomService : ConnectionService() {
         }
 
         /**
-         * True when [callId]/[sessionId] are a different call from the one that
-         * already owns the window. The same id is a tag refresh and must update
-         * the first window.
-         */
-        fun anotherCallOwnsChrome(callId: String, sessionId: String, extra: String = ""): Boolean {
-            if (!hasStickyVoiceChrome()) return false
-            val incoming = listOf(callId, sessionId, extra)
-                .map { it.trim() }
-                .filter { it.isNotEmpty() }
-                .toSet()
-            val primary = primaryVoiceCallKeys()
-            if (incoming.isEmpty() || primary.isEmpty()) return true
-            return incoming.none { primary.contains(it) }
-        }
-
-        /**
          * Second incoming while the first window or an active call is up.
          * Does not present, ring, arm a timeout, or open the encryption WebView.
          */
@@ -1056,7 +1098,7 @@ class BeamioTelecomService : ConnectionService() {
                 }
             }
             // Same glass gate as hasLiveVoiceChrome: RINGING without a window
-            // must not poison anotherCallOwnsChrome for the next browser dial.
+            // must not poison the shared busy function (BeamioNativeBusy) for the next browser dial.
             activeConnections.values.forEach { connection ->
                 if (connection.hasVisibleOrConnectedChrome()) {
                     keys.addAll(connection.identityKeys())
@@ -1260,7 +1302,7 @@ class BeamioTelecomService : ConnectionService() {
                     Log.i(TAG, "ignore late push for a call already busy-rejected")
                     return
                 }
-                if (anotherCallOwnsChrome(callId, sessionId, nativeCallId)) {
+                if (BeamioNativeBusy.isBusyExcluding(listOf(callId, sessionId, nativeCallId))) {
                     handleSecondaryWhileBusy(context, callId, sessionId, peerAddress) {
                         reportIncoming(
                             context, callId, peerAddress, displayName, sessionId,
@@ -1579,7 +1621,8 @@ class BeamioTelecomService : ConnectionService() {
                 telecom.placeCall(Uri.parse("$PHONE_SCHEME:$callId"), extras)
                 BeamioCallTiming.mark("telecom-placeCall-returned")
             } catch (_: SecurityException) {
-                MainActivity.dispatchSystemCallAction("callFailed", callId)
+                if (!MainActivity.onVoiceV4SystemAction(context, "callEnded", callId, sessionId))
+                    MainActivity.dispatchSystemCallAction("callFailed", callId)
             }
         }
 
@@ -1626,6 +1669,7 @@ class BeamioTelecomService : ConnectionService() {
          */
         fun endNativeHangup(context: Context, callId: String, sessionId: String) {
             val id = callId.ifBlank { sessionId }
+            if (MainActivity.onVoiceV4SystemAction(context, "callEnded", id, sessionId)) return
             Log.i(TAG, "endNativeHangup (no uplink; page event nativeCallHangup) idPresent=${id.isNotBlank()}")
             completeIncomingUserAction(context, "callEnded", id, sessionId, fromTelecom = false, uplink = false)
             MainActivity.emitNativeCallHangup(id, sessionId)
@@ -1639,6 +1683,40 @@ class BeamioTelecomService : ConnectionService() {
             val id = callId.ifBlank { sessionId }
             Log.i(TAG, "endLocalSystemCall (no uplink) idPresent=${id.isNotBlank()}")
             completeIncomingUserAction(context, "callEnded", id, sessionId, fromTelecom = false, uplink = false)
+        }
+
+        internal fun wasVoiceV4Ended(context: Context, callId: String, sessionId: String): Boolean {
+            if (!VoiceV4Wire.id.matches(callId) || !VoiceV4Wire.id.matches(sessionId)) return false
+            restoreSettledIncoming(context)
+            return settledCallActions.contains(settleKey("voiceV4Ended", "$callId/$sessionId"))
+        }
+
+        /** Quiet V4 terminal cleanup. Every connection and UI removal is scoped to this call. */
+        internal fun endVoiceV4(context: Context, callId: String, sessionId: String) {
+            val ids = listOf(callId, sessionId).filter { it.isNotBlank() }.distinct()
+            val keys = ids.flatMap { listOf(settleKey("callEnded", it), settleKey("voiceV4Ended", "$it/$sessionId")) }
+            settledCallActions.addAll(keys)
+            persistSettled(context, keys)
+            BeamioIncomingRingtone.stopFor(ids, "voiceV4Ended")
+            cancelIncomingRingTimeout(callId, sessionId)
+            cancelPendingSetActive(callId, sessionId)
+            ids.forEach { id ->
+                val connection = activeConnections.remove(id)
+                connection?.acknowledgeQuietDisconnect()
+                connection?.let { runCatching { it.setDisconnected(DisconnectCause(DisconnectCause.LOCAL)); it.destroy() } }
+                shownCallers.remove(id)
+                submittedIncomingCalls.remove(id)
+                incomingPairs.remove(id)
+            }
+            releaseChromeOwner(callId, sessionId)
+            cancelIncomingNotifications(context, callId, sessionId)
+            IncomingCallActivity.finishIfMatching(callId, sessionId)
+            if (InCallScreenModel.matches(callId, sessionId)) {
+                InCallScreenModel.end()
+                InCallActivity.finishIfMatching(callId, sessionId)
+                MainActivity.hideInCallReturnPill()
+            }
+            if (activeConnections.isEmpty()) BeamioCallForegroundService.stop(context)
         }
 
         fun end(context: Context, callId: String, sessionId: String = "") {
@@ -1877,6 +1955,10 @@ class BeamioTelecomService : ConnectionService() {
         fun isIncomingAnsweredAny(vararg ids: String): Boolean =
             settledAny(listOf("callAnswered"), ids)
 
+        /** This device holds an incoming registration for exactly this callId and sessionId together. */
+        fun isRegisteredIncomingPair(callId: String, sessionId: String): Boolean =
+            incomingPairs.matches(callId, sessionId)
+
         /**
          * The caller's signed end arrived before this call rang (late push: the
          * mailbox replayed the cancel while the ring waited). Settle it as ended so
@@ -2004,6 +2086,24 @@ class BeamioTelecomService : ConnectionService() {
             releaseChromeOwner(callId, sessionId)
         }
 
+        /**
+         * E1-1: whether the incoming window of the ringing call [callId]/[sessionId] is residual, read as its ring window ends:
+         * the window is on screen for this call, and no Telecom connection and no claimed chrome key still holds it
+         * ([BeamioNativeBusy.isResidualWindow]). Read before the timeout path releases anything, so a window it holds is left alone.
+         */
+        private fun isResidualIncomingWindow(callId: String, sessionId: String): Boolean {
+            if (!IncomingCallActivity.isShowing()) return false
+            val ringIds = incomingRingKeys(callId, sessionId).toSet()
+            val shown = IncomingCallActivity.shownCallKeys()
+            if (ringIds.none { shown.contains(it) }) return false
+            val ids = ringIds + shown
+            val heldByTelecom = activeConnections.values.any { conn ->
+                conn.isIncomingCall() && conn.identityKeys().any { ids.contains(it) }
+            }
+            val claimed = ids.any { claimedChromeKeys.contains(it) }
+            return BeamioNativeBusy.isResidualWindow(heldByTelecom = heldByTelecom, claimed = claimed)
+        }
+
         private fun armIncomingRingTimeout(context: Context, callId: String, sessionId: String) {
             val keys = incomingRingKeys(callId, sessionId)
             if (keys.isEmpty() || incomingRingClock(callId, sessionId) != null) return
@@ -2011,6 +2111,8 @@ class BeamioTelecomService : ConnectionService() {
             val startedAt = SystemClock.elapsedRealtime()
             val runnable = Runnable {
                 keys.forEach { incomingRingClocks.remove(it) }
+                // E1-1: decided before the timeout path releases the window.
+                val residual = isResidualIncomingWindow(callId, sessionId)
                 completeIncomingUserAction(
                     context,
                     "callTimedOut",
@@ -2018,6 +2120,11 @@ class BeamioTelecomService : ConnectionService() {
                     sessionId.ifBlank { callId },
                     fromTelecom = false,
                 )
+                // E1-1: a residual window the timeout path left on screen is closed, so it stops counting as busy.
+                if (residual && IncomingCallActivity.isShowing()) {
+                    Log.i(TAG, "residual incoming window closed at ring timeout callId=${callId.take(12)}")
+                    IncomingCallActivity.finishIfMatching(callId, sessionId)
+                }
             }
             val clock = IncomingRingClock(startedAt, runnable, callId, sessionId)
             keys.forEach { incomingRingClocks[it] = clock }
@@ -2112,9 +2219,13 @@ class BeamioTelecomService : ConnectionService() {
             )
             val app = context.applicationContext
             incomingRingHandler.post {
-                BeamioNativeVoiceSignaling.peerDidEnd(app, primary.callId, primary.sessionId)
-                // peerDidEnd posts the end to the main thread; this runs after it.
-                incomingRingHandler.post(present)
+                if (BeamioNativeVoiceSignaling.peerDidEnd(app, primary.callId, primary.sessionId)) {
+                    // peerDidEnd posts the end to the main thread; this runs after it.
+                    incomingRingHandler.post(present)
+                } else {
+                    // The earlier ring is not held here under its identifiers: the new call is busy, not re-presented.
+                    synchronized(chromeGate) { rejectSecondaryWhileBusy(app, callId, sessionId) }
+                }
             }
         }
 
@@ -2174,6 +2285,21 @@ class BeamioTelecomService : ConnectionService() {
                 dropAnswerForClosedCall(context, endedId, sessionId)
                 return
             }
+            val v4Handled = MainActivity.onVoiceV4SystemAction(context, action, callId, sessionId) {
+                cancelIncomingRingTimeout(callId, sessionId)
+                BeamioIncomingRingtone.stopFor(listOf(callId, sessionId), action)
+                val keys = listOf(callId, sessionId).filter { it.isNotBlank() }.distinct()
+                val settled = keys.map { settleKey(action, it) }
+                settledCallActions.addAll(settled)
+                persistSettled(context, settled)
+                IncomingCallActivity.finishIfMatching(callId, sessionId)
+                BeamioCallForegroundService.handoffAnsweredCall(context, callId, sessionId)
+                cancelIncomingNotifications(context, callId, sessionId)
+                // The system Answer ends RINGING. The page is marked active only on four verified channels.
+                val connection = activeConnections[callId] ?: activeConnections[sessionId]
+                if (connection?.state == Connection.STATE_RINGING) runCatching { connection.setActive() }
+            }
+            if (v4Handled) return
             // Peer signaling BEFORE settle short-circuit (iOS parity).
             // Telecom REJECTED + glass Decline can race: first attempt may lack
             // v3 offer; a second completeIncomingUserAction must still send.
@@ -2607,7 +2733,7 @@ class BeamioTelecomService : ConnectionService() {
             }
             synchronized(chromeGate) {
                 if (wasBusyRejected(callId, sessionId)) return
-                if (anotherCallOwnsChrome(callId, sessionId, aliasCallId)) {
+                if (BeamioNativeBusy.isBusyExcluding(listOf(callId, sessionId, aliasCallId))) {
                     handleSecondaryWhileBusy(context, callId, sessionId, peerAddress) {
                         reportIncoming(
                             context, callId.ifBlank { aliasCallId }, peerAddress, displayName, sessionId,

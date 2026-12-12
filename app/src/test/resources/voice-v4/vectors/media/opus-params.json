@@ -1,0 +1,149 @@
+{
+  "source": "CONTRACT-V4 §3A.1; Peter 题 A「四项一起批准」、题 B「三端都用 libopus」; c9 实施细则",
+  "encode": {
+    "codec": "opus",
+    "library": "libopus",
+    "libraryVersion": "1.6.1",
+    "libraryTarballSha256": "6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1",
+    "license": "BSD-3-Clause",
+    "application": "Voip",
+    "sampleRateHz": 48000,
+    "channels": 1,
+    "bitrateBps": 20000,
+    "bitrateMinBps": 16000,
+    "bitrateMaxBps": 24000,
+    "bitrateRangeBps": [
+      16000,
+      24000
+    ],
+    "cbr": true,
+    "vbr": false,
+    "maxDataBytes": 200,
+    "packetLossPerc": 10,
+    "snrDelayCompensation": "OPUS_GET_LOOKAHEAD",
+    "expectedCbrPacketBytes": {
+      "16000": 120,
+      "20000": 150,
+      "24000": 180
+    },
+    "dtx": false,
+    "complexity": 5,
+    "frameMsDefault": 60,
+    "frameMsAllowed": [
+      20,
+      40,
+      60
+    ],
+    "inBandFec": true,
+    "plc": true,
+    "forbiddenProductionPath": [
+      "browser_AudioEncoder_opus",
+      "android_MediaCodec_opus"
+    ]
+  },
+  "decode": {
+    "fecThenPlc": true,
+    "seqGapFill": "fec_then_plc",
+    "note": "丢包时下一包已到且带 FEC 用 decode_fec=1，否则用 libopus PLC"
+  },
+  "buildArithmetic": {
+    "mode": "fixed_point",
+    "cmakeOptions": {
+      "OPUS_FIXED_POINT": "ON",
+      "OPUS_ENABLE_FLOAT_API": "ON",
+      "OPUS_FLOAT_APPROX": "OFF",
+      "OPUS_DRED": "OFF",
+      "OPUS_OSCE": "OFF",
+      "OPUS_DEEP_PLC": "OFF",
+      "OPUS_CUSTOM_MODES": "OFF",
+      "OPUS_FAST_MATH": "OFF",
+      "OPUS_ASSERTIONS": "OFF",
+      "OPUS_FIXED_POINT_DEBUG": "OFF",
+      "OPUS_DNN_FLOAT_DEBUG": "OFF",
+      "OPUS_CHECK_ASM": "OFF",
+      "OPUS_FUZZING": "OFF",
+      "OPUS_HARDENING": "ON",
+      "OPUS_DISABLE_INTRINSICS": "OFF",
+      "OPUS_VAR_ARRAYS": "OFF",
+      "OPUS_USE_ALLOCA": "ON",
+      "OPUS_NONTHREADSAFE_PSEUDOSTACK": "OFF",
+      "CMAKE_BUILD_TYPE": "Release"
+    },
+    "noFastMath": true,
+    "mixedArithmeticForbidden": true,
+    "versionStringSuffix": "-fixed",
+    "knownCmakeGap": "libopus 1.6.1 CMake on ARM/AArch64 defines OPUS_ARM_MAY_HAVE_NEON/OPUS_ARM_PRESUME_NEON but does not compile 32-bit celt/arm/celt_pitch_xcorr_arm.s (that assembly is not for AArch64); ARM builds need a shim trampoline to celt_pitch_xcorr_c (do not patch upstream sources)",
+    "attribution": "c9 implementation ruling (filed with Peter); independent-review wording"
+  },
+  "crossDecode": {
+    "arithmetic": "fixed_point",
+    "paths": [
+      "normal",
+      "fec_decode_fec1_on_next",
+      "plc_null_data"
+    ],
+    "layer64": {
+      "platforms": [
+        "ios_arm64",
+        "android_arm64_v8a",
+        "x86_64"
+      ],
+      "maxAbsDiffLsb": 0,
+      "stopCondition": true
+    },
+    "layer32VsRef32": {
+      "platforms": [
+        "wasm32",
+        "android_armeabi_v7a"
+      ],
+      "refDecoder": "opus-ref32",
+      "refPatchPath": "qa-tools/opus-ref32/fast-int64-0.patch",
+      "refPatchSha256": "f7322c2cd05e6c7b0dda31c87ee28226a0cbfc03e7e381986ab986b7f138416a",
+      "maxAbsDiffLsb": 0
+    },
+    "crossLayer": {
+      "maxAbsDiffLsb": 102,
+      "nonSilenceErrorEnergyRatioMax": 2e-7,
+      "coveredModes": [
+        "SILK_WB",
+        "SILK_MB",
+        "Hybrid"
+      ],
+      "encodeProfile": {
+        "application": "Voip",
+        "frameMs": 60,
+        "cbrBitrateBps": [
+          16000,
+          20000,
+          24000
+        ]
+      },
+      "retestWhen": [
+        "encode_profile_change",
+        "SILK_NB",
+        "CELT_only"
+      ],
+      "stopCondition": false
+    },
+    "wordSizeCause": {
+      "macro": "OPUS_FAST_INT64",
+      "header": "celt/arch.h",
+      "lp64": 1,
+      "ilp32": 0,
+      "shipping": "do_not_patch_upstream_keep_simd",
+      "refDecoderName": "opus-ref32",
+      "refPatchPath": "qa-tools/opus-ref32/fast-int64-0.patch",
+      "refPatchSha256": "f7322c2cd05e6c7b0dda31c87ee28226a0cbfc03e7e381986ab986b7f138416a"
+    },
+    "encodedBytesCrossPlatformIdentical": false
+  },
+  "libraryGitCommit": "22244de5a79bd1d6d623c32e72bf1954b56235be",
+  "libraryTarballBytes": 10472813,
+  "copyingSha256": "01e1167d54a096d123cf6dfbbeb19587278845c6481d2d66d545669846079551",
+  "patentNoticeUrl": "https://www.xiph.org/press/2013/opus-patent/",
+  "platforms": {
+    "web": "libopus_wasm",
+    "ios": "libopus_native_or_binding",
+    "android": "libopus_native_or_binding"
+  }
+}

@@ -1,0 +1,6 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<testsuite name="com.beamio.app.VoiceV4AnswerIntentTest" tests="2" skipped="0" failures="0" errors="0" timestamp="2026-12-03T05:29:11.900Z" time="0.018">
+  <properties />
+  <testcase name="originalOfferAndOsAnswerPrecedeUnlockAckAndResume" classname="com.beamio.app.VoiceV4AnswerIntentTest" time="0.013" />
+  <testcase name="expiredOrReloadedIntentCannotAuthorize" classname="com.beamio.app.VoiceV4AnswerIntentTest" time="0.005" />
+</testsuite>

@@ -8,7 +8,9 @@ import java.io.File
 
 /**: the chat SDK is pinned in app/chat-sdk.lock and the build checks the resolved AAR against it. */
 class ChatSdkLockTest {
-    private val lock = File("chat-sdk.lock").readLines()
+    private val lockFile = File("chat-sdk.lock")
+    private val lockText = lockFile.readText()
+    private val lock = lockText.lineSequence()
         .filter { it.isNotBlank() && !it.startsWith("#") && it.contains("=") }
         .associate { it.substringBefore("=") to it.substringAfter("=") }
 
@@ -18,9 +20,28 @@ class ChatSdkLockTest {
         assertTrue(Regex("^[0-9a-f]{64}$").matches(lock["chat_sdk_aar_sha256"]!!))
         assertTrue(Regex("^[0-9a-f]{40}$").matches(lock["chat_sdk_source_commit"]!!))
         assertTrue(Regex("^[0-9a-f]{40}$").matches(lock["chat_sdk_code_commit"]!!))
-        assertTrue(lock["chat_sdk_qa"] == "true" || lock["chat_sdk_qa"] == "false")
-        // no private path in the lock
-        assertFalse(File("chat-sdk.lock").readText().contains("/Users/"))
+        // The formal SDK lock must omit the non-formal channel key.
+        assertFalse("chat_sdk_qa must be absent from a formal lock", lock.containsKey("chat_sdk_qa"))
+        assertFalse("chat-sdk.lock must not contain absolute filesystem paths", containsAbsolutePath(lockText))
+    }
+
+    @Test
+    fun lockRejectsAbsoluteFilesystemPaths() {
+        assertFalse(containsAbsolutePath("chat_sdk_local_repo=../relative/path"))
+        assertTrue(containsAbsolutePath("chat_sdk_local_repo=/x"))
+        assertTrue(containsAbsolutePath("chat_sdk_local_repo=C:\\x"))
+    }
+
+    private fun containsAbsolutePath(text: String): Boolean =
+        Regex("""(?:^|[\s=])/(?:[^\s#]*)|(?:^|[\s=])[A-Za-z]:[\\/](?:[^\s#]*)""", RegexOption.MULTILINE)
+            .containsMatchIn(text)
+
+    /** The README's declared formal SDK version is the locked version; a README/lock mismatch fails here. */
+    @Test
+    fun readmeDeclaresTheLockedSdkVersion() {
+        val declared = Regex("pins the formal public chat SDK `network\\.conet:chat:([0-9.]+)`")
+            .find(File("../README.md").readText())?.groupValues?.get(1)
+        assertEquals(lock["chat_sdk_version"], declared)
     }
 
     @Test
@@ -36,6 +57,20 @@ class ChatSdkLockTest {
     @Test
     fun theBuiltSdkIsThePinnedOne() {
         // The SDK on the test classpath reports its own version; it must be the locked one.
-        assertEquals(lock["chat_sdk_version"], network.conet.chat.BeamioConetChatProtocol.SDK_VERSION)
+        assertEquals(lock["chat_sdk_version"]!!.substringBefore('-'), network.conet.chat.BeamioConetChatProtocol.SDK_VERSION)
+    }
+
+    /**
+     * Pins the AAR of SDK 0.2.44 (formal chat-sdk-android source commit 072fcfa7, code commit
+     * 4a6dc2e7 = git rev-parse SOURCE:chat), as committed in app/chat-sdk.lock. The method name is
+     * kept from the earlier pin so the history stays searchable; the values follow the lock.
+     */
+    @Test
+    fun lockPinsLocalVoiceV4Candidate() {
+        assertEquals("0.2.44", lock["chat_sdk_version"])
+        assertEquals("3d8bf8d1ec6ec32928d4d23e929e558170b4c0b3015b70b016612fdeedba6c40", lock["chat_sdk_aar_sha256"])
+        assertEquals("072fcfa76415e82c2bc33946d5adff1ec9992d16", lock["chat_sdk_source_commit"])
+        assertEquals("4a6dc2e73a1557267efdfc24d0326f45529a9024", lock["chat_sdk_code_commit"])
+        assertFalse("chat_sdk_qa must be absent", lock.containsKey("chat_sdk_qa"))
     }
 }

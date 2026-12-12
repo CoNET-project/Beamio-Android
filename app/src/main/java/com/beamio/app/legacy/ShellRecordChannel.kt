@@ -13,6 +13,7 @@ import androidx.webkit.WebViewFeature
 import com.beamio.app.BuildConfig
 import android.os.SystemClock
 import com.beamio.app.BridgeReqId
+import com.beamio.app.ChatStartTrigger
 import com.beamio.app.ReqCorrelation
 import com.beamio.app.credential.PageSyncRoute
 import com.beamio.app.credential.ShellCredentialTrust
@@ -148,6 +149,14 @@ object ShellRecordChannel {
                             ReqCorrelation.replyText("bridge", t, r, SystemClock.elapsedRealtime() - tStart, answer?.toString())
                                 ?.let { Log.i(ReqCorrelation.TAG, it) }
                         }
+                        // Protocol 2/3 on this channel too: a trusted bare ack starts the SDK once per (command, reqId), the same as the
+                        // chat channel. Only the window's own bare answer is read here. The trust verdict is checked inside
+                        // ChatStartTrigger: an untrusted request starts nothing.
+                        answer?.let { a ->
+                            ChatStartTrigger.onWindowAnswer(
+                                appContext, trusted, commandType, a, BridgeReqId.valid(pageSync.opt("reqId"))?.toString(),
+                            )
+                        }
                         answer?.let { a -> main.post { runCatching { reply.postMessage(a.toString()) } } }
                     }
                     return@addWebMessageListener
@@ -187,7 +196,7 @@ object ShellRecordChannel {
                     w.logs.forEach { log(it) }
                     w.reply
                 }
-                else shellRecordAnswer(QaReadFaults.current, body?.optString("type").orEmpty(), data) {
+                else {
                     try { handler.handle(embedded, data, size) } catch (e: Exception) { ShellRecordReplies.fallback(data) }
                 }
                 val hits = LegacyRecord.pgpPrivateHits(out.toCharArray())
@@ -252,10 +261,3 @@ internal object ShellRecordReplies {
 
     private fun envelope(reqId: Any?, error: String): String = ack(reqId).put("ok", false).put("error", error).toString()
 }
-
-/**
- * The answer on the shellRecordRead / other-type path (2026-11-22). With no QA hook ([hook] null) this is
- * exactly [normal]; the hook is consulted first only when installed (debugqa, -PchatQaHooks).
- */
-internal fun shellRecordAnswer(hook: QaReadFault?, type: String, data: String, normal: () -> String): String =
-    hook?.replyFor(type, data) ?: normal()

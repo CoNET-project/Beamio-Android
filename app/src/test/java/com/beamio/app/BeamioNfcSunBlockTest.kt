@@ -62,8 +62,8 @@ class BeamioNfcSunBlockTest {
         val main = File("src/main/java/com/beamio/app/MainActivity.kt").readText()
         assertTrue(main.contains("return BeamioNfcSunBlock.isBlockedSunUrl(u.host, u.path, names)"))
         assertTrue("embedded page and remote page navigation", Regex("""shouldBlockBeamioNdefTopLevelNavigation\(""").findAll(main).count() >= 5)
-        assertTrue("in-app browser intercept", main.contains("sunBlockedMainFrameResponse(request) ?: QaWriteGuard.intercept(request, \"browser\")"))
-        assertTrue("remote page intercept", main.contains("sunBlockedMainFrameResponse(request) ?: QaWriteGuard.intercept(request, \"remote\")"))
+        assertEquals("in-app browser and remote page intercept", 2, Regex("""return sunBlockedMainFrameResponse\(request\)$""", RegexOption.MULTILINE).findAll(main).count())
+        assertTrue("no test-only write guard in the product", !main.contains("QaWriteGuard"))
         assertTrue("embedded page intercept", main.contains("sunBlockedMainFrameResponse(request)?.let { return it }"))
         assertEquals("in-app browser overrides and popup route", 3, Regex("""isBlockedSunUri\(next\)""").findAll(main).count())
         // external launches. Bridge openURL refuses SUN; every startActivity passes the SUN gate first.

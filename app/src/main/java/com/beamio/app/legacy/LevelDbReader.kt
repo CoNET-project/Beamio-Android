@@ -3,7 +3,7 @@ package com.beamio.app.legacy
 import java.io.File
 
 /**
- * Read-only LevelDB reader for a copied Chromium IndexedDB directory. Never writes. Reads only the live files named by
+ * Read-only LevelDB reader for a Chromium IndexedDB directory, read in place. Never writes. Reads only the live files named by
  * CURRENT → MANIFEST (tables) plus the current and previous write-ahead logs, and returns the newest live value per
  * user key (deletions applied). Comparator order is not needed because every live file is read in full.
  */

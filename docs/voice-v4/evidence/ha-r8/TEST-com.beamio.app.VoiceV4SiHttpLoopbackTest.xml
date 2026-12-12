@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.beamio.app.VoiceV4SiHttpLoopbackTest" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-12-03T04:38:41.052Z" hostname="Peters-Mac-Mini.local" time="0.117">
+  <properties/>
+  <testcase name="twoDirectionsTraverseRealLocalHttpSseAndOriginalSiFunctions" classname="com.beamio.app.VoiceV4SiHttpLoopbackTest" time="0.117"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

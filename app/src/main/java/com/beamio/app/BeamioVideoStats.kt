@@ -5,7 +5,7 @@ import kotlin.math.abs
 
 /**
  * Call media counters, logged every 2 s as one `[VideoStats]` line while video
- * moves (QA: before/after comparisons). Same fields as iOS `BeamioVideoStats`.
+ * moves (diagnostic before/after comparisons). Same fields as iOS `BeamioVideoStats`.
  * Thread-safe.
  */
 class BeamioVideoStats {

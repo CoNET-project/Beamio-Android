@@ -20,7 +20,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Killed-app path: encrypt `voice_offer_fetch` to mailbox route PGP →
- * `POST http://{entryIp}/post` (shell picks an IP ≠ mailbox B) → decrypt
+ * `POST /post` on the selected SI entry's validated HTTPS origin → decrypt
  * `offerArmor` with stored user PGP → EIP-191 recover caller →
  * exact-address BeamioTag → update Incoming UI.
  *
@@ -103,7 +103,8 @@ object BeamioVoiceOfferIdentity {
                     Log.w(TAG, "no mailbox route public; skip resolve")
                     return@execute
                 }
-                val roster = rosterOf(secrets)
+                BeamioVoiceV3.RelayNodes.attach(app)
+                val roster = BeamioNativeVoiceSignaling.rosterOf(secrets)
                 if (roster.isEmpty()) {
                     Log.w(TAG, "no SI IP roster; skip resolve")
                     return@execute
@@ -186,11 +187,20 @@ object BeamioVoiceOfferIdentity {
                     callerRouteArmored = verified.optString("callerRouteArmored", ""),
                     verified = true,
                 )
-                identity = resolved
-                if (resolved.answerable) {
-                    BeamioNativeVoiceSignaling.rememberOffer(resolved)
-                    // The push already rang this device: wake receipt to the caller.
-                    BeamioNativeVoiceSignaling.sendRingingIfNeeded(app, resolved)
+                when (offerRouteFor(resolved.proto)) {
+                    OfferRoute.DECLINE_DIRECTLY -> {
+                        // A protocol 3 offer is declined with its own keys. It is not cached, does not ring,
+                        // and identity stays null, so no waiter receives it.
+                        BeamioNativeVoiceSignaling.declineOfferDirectly(app, resolved)
+                    }
+                    OfferRoute.CONTINUE -> {
+                        identity = resolved
+                        if (resolved.answerable) {
+                            BeamioNativeVoiceSignaling.rememberOffer(resolved)
+                            // The push already rang this device: wake receipt to the caller.
+                            BeamioNativeVoiceSignaling.sendRingingIfNeeded(app, resolved)
+                        }
+                    }
                 }
                 Log.i(
                     TAG,
@@ -266,7 +276,7 @@ object BeamioVoiceOfferIdentity {
         when (res) {
             is VoiceOfferDecrypt.Result.Fail -> callback(Result.failure(IllegalStateException(res.code)))
             is VoiceOfferDecrypt.Result.Ok -> {
-                // Outer envelope (qa.5 gives from and signMessage only, not the signed text):
+                // Outer envelope (an SDK build that gives from and signMessage only, not the signed text):
                 // the envelope signature cannot be checked without that text, so refuse
                 // envelope-form offers (fail closed; 29 v30 §33, chat interface spec 29 §50(3)).
                 // Envelope required (29 v30 §33; v49 §55): a bare signal is refused; the outer envelope
@@ -377,14 +387,6 @@ object BeamioVoiceOfferIdentity {
                     "recipientIsLocal=$match localMatchesPublished=${local.toSet() == published.toSet()}",
             )
         }.onFailure { Log.w(TAG, "offer key check failed: ${it.message}") }
-    }
-
-    private fun rosterOf(secrets: BeamioChatPgpStore.Secrets): List<BeamioChatPgpStore.SiNode> {
-        if (secrets.siNodes.isNotEmpty()) return secrets.siNodes
-        return secrets.entryDomains.mapNotNull { raw ->
-            val ip = BeamioSiCipherPost.normalizeIp(raw) ?: return@mapNotNull null
-            BeamioChatPgpStore.SiNode(ip)
-        }
     }
 
     private fun extractOfferArmor(raw: String): String? {

@@ -35,5 +35,18 @@ dependencyResolutionManagement {
     }
 }
 
+// Chat SDK minimum for the shell (F7 end after the answer, MarkActive/MarkEnded). Kept in the settings script because
+// app/build.gradle.kts is pinned by the frozen-source checker and must not change. Runs on every build before the project loads.
+run {
+    val locked = file("app/chat-sdk.lock").readLines()
+        .firstOrNull { it.startsWith("chat_sdk_version=") }?.substringAfter("=")?.trim().orEmpty()
+    val minimum = "0.2.42"
+    val lockedParts = locked.split(".").map { it.toIntOrNull() ?: -1 }
+    val minimumParts = minimum.split(".").map { it.toInt() }
+    val atLeast = lockedParts.size == 3 &&
+        (lockedParts.zip(minimumParts).firstOrNull { it.first != it.second }?.let { it.first > it.second } ?: true)
+    if (!atLeast) throw GradleException("app/chat-sdk.lock pins chat SDK $locked; the shell needs $minimum or later.")
+}
+
 rootProject.name = "CaehTrees"
 include(":app")

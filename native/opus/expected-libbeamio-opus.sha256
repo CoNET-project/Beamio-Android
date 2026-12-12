@@ -1,0 +1,6 @@
+# Single source of truth for pinned libbeamio_opus.so bytes (jniLibs + freeze checker + build recipe).
+# Each line: <sha256> <repo-relative path under app/src/main/jniLibs/<abi>/>.
+# Rebuilds must match these digests byte-for-byte; do not maintain a second copy of the hashes.
+8bd1d652259ff52cc0cba771d4f8e8cc707a85f2946647034b0a90613cfb4346  app/src/main/jniLibs/arm64-v8a/libbeamio_opus.so
+d4479cf57a0a03b52218b78657e9d7ce64646bff8c770520138240afdec5c647  app/src/main/jniLibs/armeabi-v7a/libbeamio_opus.so
+47164272ceeb3ff3587aacd89e4fe43211183df0b3a8bef581bce5902724e255  app/src/main/jniLibs/x86_64/libbeamio_opus.so

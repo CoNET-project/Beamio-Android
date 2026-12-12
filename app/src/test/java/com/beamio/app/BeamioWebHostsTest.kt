@@ -36,11 +36,8 @@ class BeamioWebHostsTest {
             assertTrue("$f search-users through SearchUsersLookup (beamio.ca only)", s.contains("SearchUsersLookup.fetchBody("))
         }
         assertTrue(File("src/main/java/com/beamio/app/embedded/EmbeddedPwaConstants.kt").readText().contains("REMOTE_FALLBACK_URL = \"https://beamio.ca/app/\""))
-        for (f in listOf("src/ota/java/com/beamio/app/embedded/EmbeddedPwaOtaConstants.kt", "build.gradle.kts")) {
-            val s = File(f).readText()
-            assertTrue("$f uses beamio.ca", s.contains("https://beamio.ca/app/update.json"))
-            assertFalse("$f has no beamio.app OTA URL", s.contains("https://beamio.app/app/update.json"))
-        }
+        // The OTA update URL is not in the shell (remote PWA update removed from main); the gradle file must not name the old domain.
+        assertFalse("build.gradle.kts has no beamio.app OTA URL", File("build.gradle.kts").readText().contains("https://beamio.app/app/update.json"))
         assertTrue(File("src/main/res/values/strings.xml").readText().contains("https://beamio.ca&#34;"))
     }
 
@@ -86,18 +83,18 @@ class BeamioWebHostsTest {
         assertTrue(h.indexOf("chatApiBaseFor(") < h.indexOf("BeamioConetChatModule.handleCommand(applicationContext, body, sdkDeliver(deliver))"))
     }
 
-    /**: the legacy chatModuleSignResponse never accepts a signing reply, even in a legacy QA probe. */
+    /** The JS-facing chatModuleSignResponse is not a JavascriptInterface entry, so a page cannot inject a signing reply. */
     @Test
-    fun legacySignResponseIsAlwaysRefused() {
+    fun signResponseIsNotAJavascriptEntry() {
         val main = File("src/main/java/com/beamio/app/MainActivity.kt").readText()
-        val legacy = main.substringAfter("@JavascriptInterface override fun chatModuleSignResponse(json: String) {").substringBefore("\n        }")
-        assertTrue(legacy.contains("legacy chatModuleSignResponse refused"))
-        assertFalse(legacy.contains("super.chatModuleSignResponse"))
-        assertFalse(legacy.contains("fulfillSign"))
+        val decl = main.indexOf("open fun chatModuleSignResponse(json: String) {")
+        assertTrue("base chatModuleSignResponse exists", decl > 0)
+        val above = main.substring(0, decl).trimEnd().lines().takeLast(4)
+        assertFalse("no JavascriptInterface on chatModuleSignResponse", above.any { it.contains("@JavascriptInterface") })
         // BeamioChat still delivers signing replies (main frame + appassets, decided in BeamioChatChannel)
         assertTrue(main.contains("onSignResponse = { json -> deliverChatSignResponse(json) }"))
         assertFalse(main.contains("onSignResponse = { json -> jsBridge.chatModuleSignResponse(json) }"))
-        // README states that the QA lock blocks store packaging until a non-QA SDK and lock replace it.
-        assertTrue(File("../README.md").readText().contains("chat_sdk_qa=false"))
+        // README declares the formal public chat SDK pin; the lock file itself is checked by ChatSdkLockTest.
+        assertTrue(File("../README.md").readText().contains("pins the formal public chat SDK `network.conet:chat:0.2.44`"))
     }
 }

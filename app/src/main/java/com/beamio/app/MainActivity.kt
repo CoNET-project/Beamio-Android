@@ -65,7 +65,6 @@ import com.beamio.app.credential.ShellCredentialTrust
 import com.beamio.app.credential.WalletCredentialGate
 import com.beamio.app.embedded.EmbeddedPwaConstants
 import com.beamio.app.embedded.EmbeddedPwaHost
-import com.beamio.app.embedded.EmbeddedPwaOtaFactory
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.io.File
@@ -75,15 +74,11 @@ import com.beamio.app.nativekey.NativeKeyImportActivity
 import com.beamio.app.nativekey.NativeKeyImportRoute
 import com.beamio.app.nativekey.NativeAccountCreateBackends
 import com.beamio.app.nativekey.ShellAccountCreateAction
-import com.beamio.app.qa.QaWriteGuard
 import com.beamio.app.legacy.ShellRecordChannel
 import com.beamio.app.legacy.PgpMigrationRunner
 import com.beamio.app.nativekey.NativeAccountCreateRoute
-import com.beamio.app.nativekey.NativeRecoveryHeadless
-import com.beamio.app.nativekey.NativeRecoveryShellAction
 import com.beamio.app.nativekey.NativeKeyBackends
 import com.beamio.app.nativekey.OnboardingScreenGuard
-import com.beamio.app.nativekey.NativeRecoveryRoute
 import com.beamio.app.nativekey.NativeKeySdkBinding
 import com.beamio.app.nativekey.ShellNoKeyGate
 
@@ -127,9 +122,121 @@ class MainActivity : ComponentActivity() {
         private const val CREDENTIAL_TAG = "BeamioCredential"
         /** Longest the dial screen waits for the page's offer before it shows anyway. */
         private const val PREPARED_SCREEN_MAX_WAIT_MS = 600L
+        private val voiceV4TerminalWorker = java.util.concurrent.Executors.newCachedThreadPool { task ->
+            Thread(task, "voice-v4-terminal").apply { isDaemon = true }
+        }
 
         @Volatile
         private var activeInstance: MainActivity? = null
+        internal fun ownsVoiceV4(callId: String, sessionId: String): Boolean =
+            managesVoiceV4(callId, sessionId) || VoiceV4ColdOffer.owns(callId, sessionId)
+
+        internal fun managesVoiceV4(callId: String, sessionId: String): Boolean =
+            activeInstance?.voiceV4?.owns(callId, sessionId) == true
+
+        /** The V4 call this device holds, for the shell busy function ([BeamioNativeBusy]). */
+        internal fun busyVoiceV4Call(): VoiceV4BridgeLedger.Call? = activeInstance?.voiceV4?.busyCall()
+
+        /**
+         * C3: the one place the live event is sent. Runs on the UI thread after a call-state dispatch and sends only a changed value.
+         */
+        private fun publishNativeCallLiveIfChanged(activity: MainActivity) {
+            val live = BeamioNativeBusy.isBusy()
+            if (BeamioNativeCallLive.changed(live)) {
+                activity.dispatchAndroidBridgeJsonToWeb(BeamioNativeCallLive.eventPayload(live))
+            }
+        }
+
+        /** The verified caller of the incoming call the host holds for this exact pair (read-only). */
+        internal fun peerForVoiceV4(callId: String, sessionId: String): String? =
+            activeInstance?.voiceV4?.peerFor(callId, sessionId)
+
+        internal fun outgoingVoiceV4Session(callId: String): String? = activeInstance?.voiceV4?.outgoingSession(callId)
+
+        internal fun adoptColdVoiceV4() {
+            val activity = activeInstance ?: return
+            activity.runOnUiThread {
+                if (activeInstance === activity && activity.embeddedTopOrigin == ChatOriginGate.TRUSTED)
+                    activity.adoptVoiceV4ColdOffer()
+            }
+        }
+
+        internal fun onVoiceV4SystemAction(
+            context: Context, action: String, callId: String, sessionId: String, answerAccepted: () -> Unit = {},
+        ): Boolean {
+            val activity = activeInstance
+            if (activity?.voiceV4?.hasTerminated(callId, sessionId) == true ||
+                BeamioTelecomService.wasVoiceV4Ended(context, callId, sessionId)) return true
+            if (!ownsVoiceV4(callId, sessionId)) return false
+            when (action) {
+                "callAnswered" -> {
+                    val handled = when (VoiceV4ColdOffer.answer(context, callId, sessionId)) {
+                        VoiceV4ColdOfferSlot.Answer.ACCEPTED -> {
+                            adoptColdVoiceV4()
+                            true
+                        }
+                        VoiceV4ColdOfferSlot.Answer.NOT_PENDING -> activity?.voiceV4?.systemAnswer(callId, sessionId) == true
+                        VoiceV4ColdOfferSlot.Answer.DUPLICATE -> false
+                        VoiceV4ColdOfferSlot.Answer.STALE -> {
+                            val managed = activity?.voiceV4?.localEnd(callId, sessionId, false) == true
+                            VoiceV4ColdOffer.clear(callId, sessionId)
+                            if (!managed) BeamioTelecomService.endVoiceV4(context, callId, sessionId)
+                            false
+                        }
+                    }
+                    if (handled) {
+                        bringAppTaskForward(context)
+                        answerAccepted()
+                    }
+                }
+                "callEnded" -> {
+                    if (activity?.voiceV4?.isActive(callId, sessionId) == true) {
+                        activity.voiceV4HangupIntent(callId, sessionId)
+                    } else {
+                        val handled = activity?.voiceV4?.localEnd(callId, sessionId, false) == true
+                        VoiceV4ColdOffer.clear(callId, sessionId)
+                        if (!handled) BeamioTelecomService.endVoiceV4(context, callId, sessionId)
+                    }
+                }
+                "callRejected", "callTimedOut" -> {
+                    val epoch = activity?.voiceV4PageEpoch
+                    val eventAccount = activity?.voiceV4?.identity(callId, sessionId)?.eoa
+                        ?: activity?.voiceV4Account()?.takeIf { account ->
+                            VoiceV4ColdOffer.snapshot(account)?.first?.opt("sessionId") == sessionId
+                        }
+                    // A user decline before connect sends the reject once; a timeout (callTimedOut) sends nothing.
+                    if (action == "callRejected") declineHeldBeforeConnect(context, activity, callId, sessionId)
+                    val handled = activity?.voiceV4?.localEnd(callId, sessionId, true) == true
+                    VoiceV4ColdOffer.clear(callId, sessionId)
+                    if (!handled) BeamioTelecomService.endVoiceV4(context, callId, sessionId)
+                    if (activity != null && eventAccount != null) activity.runOnUiThread {
+                        if (activeInstance === activity && activity.voiceV4PageEpoch == epoch &&
+                            activity.embeddedTopOrigin == ChatOriginGate.TRUSTED && activity.voiceV4Account() == eventAccount)
+                            activity.dispatchAndroidBridgeJsonToWeb(JSONObject().put("action", action)
+                                .put("callId", callId).put("sessionId", sessionId))
+                    }
+                }
+            }
+            return true
+        }
+
+        /** The held, not yet answered offer of this call, from the page host or the cold slot. Sends via the shell only. */
+        private fun declineHeldBeforeConnect(context: Context, activity: MainActivity?, callId: String, sessionId: String) {
+            val held = activity?.voiceV4?.heldOffer(callId, sessionId)
+                ?: VoiceV4ColdOffer.heldOffer(context, callId, sessionId)
+            if (held != null) VoiceV4PreconnectRejects.declineByUser(context, held)
+        }
+
+        internal fun sendVoiceV4Video(callId: String, sessionId: String, jpeg: ByteArray, w: Int, h: Int): Boolean? =
+            activeInstance?.takeIf { it.voiceV4.owns(callId, sessionId) }?.let {
+                it.mediaFor(it.voiceV4.identity(callId, sessionId))?.video(jpeg, w, h) == true
+            }
+
+        internal fun retryVoiceV4Mic(callId: String, sessionId: String): Boolean {
+            val activity = activeInstance?.takeIf { it.voiceV4.owns(callId, sessionId) } ?: return false
+            activity.mediaFor(activity.voiceV4.identity(callId, sessionId))?.capture()
+            return true
+        }
 
         /** v66 §73: nativeCallHangup event to the page (chat-module event channel). No-op when no page is running. */
         /** Running PWA: deliver the unlock request (same field set as the cold-start parameter). False when no page runs. */
@@ -146,7 +253,7 @@ class MainActivity : ComponentActivity() {
             val activity = activeInstance ?: return
             val event = NativeCallHangupEvent.build(callId, sessionId, System.currentTimeMillis())
             activity.runOnUiThread {
-                activity.dispatchAndroidBridgeJsonToWeb(JSONObject().put("action", "chatModuleEvent").put("event", event))
+                activity.dispatchAndroidBridgeJsonToWeb(NativeCallHangupEvent.chatEvent(event))
             }
         }
 
@@ -251,6 +358,8 @@ class MainActivity : ComponentActivity() {
             callId: String,
             sessionId: String = "",
             context: Context? = null,
+            /** C2: the dialer replies to `prepareSystemCall` carry the page's prepareId; other actions pass null. */
+            prepareId: String? = null,
         ) {
             // Persist user actions until the PWA listener is ready. Caller
             // identity is never requested from or supplied by the native side;
@@ -282,11 +391,13 @@ class MainActivity : ComponentActivity() {
                 // accepted the event. Cold starts and an uninitialised
                 // WebView must be retried by the pending-action dispatcher.
                 if (!activity::webView.isInitialized) return@runOnUiThread
+                publishNativeCallLiveIfChanged(activity)
                 activity.dispatchAndroidBridgeJsonToWeb(
                     JSONObject()
                         .put("action", action)
                         .put("callId", callId)
-                        .put("sessionId", sessionId),
+                        .put("sessionId", sessionId)
+                        .apply { if (prepareId != null) put("prepareId", prepareId) },
                 ) {
                     context?.let { BeamioTelecomService.clearPendingSystemCallAction(it) }
                 }
@@ -356,6 +467,149 @@ class MainActivity : ComponentActivity() {
         private const val EXTRA_SHOW_IN_CALL_RETURN_PILL = "beamio.show_in_call_return_pill"
     }
 
+    private val voiceV4Admission by lazy { (application as BeamioGuardApplication).voiceV4Admission }
+    private val voiceV4Ledger by lazy { VoiceV4BridgeLedger(voiceV4Admission) }
+    private val voiceV4CallerOffer by lazy { VoiceV4CallerOffer(voiceV4Admission, voiceV4Ledger) }
+    private val voiceV4Worker = java.util.concurrent.Executors.newFixedThreadPool(3) { task ->
+        Thread(task, "voice-v4-host").apply { isDaemon = true }
+    }
+    private data class CallMedia(val call: VoiceV4BridgeLedger.Call, val media: VoiceV4AndroidMedia)
+    @Volatile private var voiceV4Media: CallMedia? = null
+    private fun mediaFor(call: VoiceV4BridgeLedger.Call?) = voiceV4Media?.takeIf { it.call == call }?.media
+    @Volatile private var voiceV4PageEpoch = 0L
+
+    private fun voiceV4Account(): String? =
+        BeamioChatPgpStore.load(applicationContext)?.eoa?.trim()?.lowercase()
+
+    private fun voiceV4Event(event: JSONObject) {
+        val epoch = voiceV4PageEpoch
+        runOnUiThread {
+            if (epoch == voiceV4PageEpoch && activeInstance === this && embeddedTopOrigin == ChatOriginGate.TRUSTED &&
+                event.optString("eoa") == voiceV4Account()) dispatchAndroidBridgeJsonToWeb(event)
+        }
+    }
+
+    private fun voiceV4HangupIntent(callId: String, sessionId: String) {
+        val call = voiceV4.identity(callId, sessionId) ?: return
+        val epoch = voiceV4PageEpoch
+        runOnUiThread {
+            voiceV4.requestSystemHangup(call) { event ->
+                if (activeInstance === this && voiceV4PageEpoch == epoch &&
+                    embeddedTopOrigin == ChatOriginGate.TRUSTED && voiceV4Account() == call.eoa)
+                    dispatchAndroidBridgeJsonToWeb(NativeCallHangupEvent.chatEvent(event))
+            }
+        }
+    }
+
+    private val voiceV4: VoiceV4HostSession by lazy { VoiceV4HostSession(voiceV4Admission, voiceV4Ledger, voiceV4CallerOffer,
+        VoiceV4CalleeAccept(voiceV4Admission, voiceV4Ledger, relays = { offer -> VoiceV4CalleeRelays.forOffer(applicationContext, offer) }),
+        VoiceV4AnswerIntent(voiceV4Ledger,
+            BeamioConetChatModule::incomingCallBind, BeamioConetChatModule::incomingCallAuthorizeAnswer,
+            BeamioConetChatModule::incomingCallUnbind),
+        object : VoiceV4HostSession.Platform {
+            override fun account() = voiceV4Account()
+            override fun event(body: JSONObject) = voiceV4Event(body)
+            override fun markActive(call: VoiceV4BridgeLedger.Call) =
+                BeamioConetChatModule.voiceV4MarkActive(call.callId, call.sessionId)
+            override fun markEnded(call: VoiceV4BridgeLedger.Call) =
+                BeamioConetChatModule.voiceV4MarkEnded(call.callId, call.sessionId)
+            override fun ring(call: VoiceV4BridgeLedger.Call, peer: String) {
+                mainHandler.post {
+                    if (voiceV4.identity(call.callId, call.sessionId) == call && voiceV4Account() == call.eoa &&
+                        !VoiceV4ColdOffer.owns(call.callId, call.sessionId))
+                        BeamioTelecomService.reportIncoming(this@MainActivity, call.callId, peer, "", call.sessionId)
+                }
+            }
+            override fun dial(call: VoiceV4BridgeLedger.Call, peer: String, prepareId: String) {
+                mainHandler.post {
+                    if (voiceV4.identity(call.callId, call.sessionId) != call || voiceV4Account() != call.eoa) return@post
+                    InCallScreenModel.cancelPrepared(prepareId)
+                    InCallScreenModel.beginOutgoing(call.callId, call.sessionId, peer)
+                    BeamioTelecomService.startOutgoing(this@MainActivity, call.callId, "Beamio", call.sessionId)
+                    InCallActivity.present(this@MainActivity, call.callId, call.sessionId, "", peer)
+                }
+            }
+            override fun promote(call: VoiceV4BridgeLedger.Call, peer: String, runtime: VoiceV4CallRuntime) {
+                mainHandler.post {
+                    if (!voiceV4.owns(call.callId, call.sessionId)) return@post
+                    BeamioTelecomService.notifyVoiceMicReady(call.callId, call.sessionId)
+                    if (!InCallScreenModel.matches(call.callId, call.sessionId)) {
+                        InCallScreenModel.begin(call.callId, call.sessionId, "", peer)
+                        InCallActivity.present(this@MainActivity, call.callId, call.sessionId, "", peer)
+                    }
+                    InCallScreenModel.markConnected(call.callId)
+                    InCallActivity.refreshStateIfShowing()
+                    val media = VoiceV4AndroidMedia(runtime) { bitmap ->
+                        mainHandler.post {
+                            if (voiceV4.owns(call.callId, call.sessionId))
+                                InCallActivity.applyPeerVideoFrameIfShowing(bitmap)
+                            else bitmap?.recycle()
+                        }
+                    }
+                    voiceV4Media = CallMedia(call, media)
+                    media.start()
+                }
+            }
+            override fun onDeviceThread(action: () -> Unit) { runOnUiThread { action() } }
+            override fun stopMedia(call: VoiceV4BridgeLedger.Call) {
+                mediaFor(call)?.let {
+                    voiceV4Media = null
+                    it.close()
+                }
+            }
+            override fun stopCamera(call: VoiceV4BridgeLedger.Call) {
+                InCallActivity.stopVoiceV4Devices(call.callId, call.sessionId)
+            }
+            override fun disconnectTelecom(call: VoiceV4BridgeLedger.Call) {
+                VoiceV4ColdOffer.clear(call.callId, call.sessionId)
+                BeamioTelecomService.endVoiceV4(this@MainActivity, call.callId, call.sessionId)
+            }
+            override fun later(delayMs: Long, action: () -> Unit) { mainHandler.postDelayed(action, delayMs) }
+            override fun work(action: () -> Unit) {
+                if (!voiceV4Worker.isShutdown) runCatching { voiceV4Worker.execute(action) }
+            }
+            override fun finishWork(action: () -> Unit) { voiceV4TerminalWorker.execute(action) }
+            override fun transport(call: VoiceV4BridgeLedger.Call, peer: String, payer: String, active: () -> Unit,
+                                   terminal: (String) -> Unit) = VoiceV4HttpPort(applicationContext, call.eoa, peer, payer,
+                { kind: Int, payload: ByteArray, seq: Long ->
+                    if (voiceV4.owns(call.callId, call.sessionId)) mediaFor(call)?.receive(kind, payload, seq)
+                }, active, terminal,
+                { seq: Long -> if (voiceV4.owns(call.callId, call.sessionId)) mediaFor(call)?.markControlSeq(seq) })
+            override fun sign(account: String, text: String) =
+                network.conet.chat.BeamioConetChatSignBroker.signVoiceV4ForAccount(account, text)
+            override fun endPeerMailbox(call: VoiceV4BridgeLedger.Call, peer: String, offer: org.json.JSONObject) {
+                BeamioNativeVoiceSignaling.endPeerMailboxAfterRelayLoss(applicationContext, call.eoa, peer,
+                    offer.getString("callId"), offer.getString("sessionId"))
+            }
+            override fun declineRelayCheckFailed(offer: org.json.JSONObject) {
+                VoiceV4PreconnectRejects.declineByUser(applicationContext, offer)
+                BeamioTelecomService.endVoiceV4(
+                    this@MainActivity,
+                    offer.optString("callId"),
+                    offer.optString("sessionId"),
+                )
+            }
+        },
+        callerRelays = { eoa, to -> VoiceV4CalleeRelays.forCaller(applicationContext, eoa, to) }) }
+
+    private fun voiceV4BridgeReady(epoch: Long) {
+        if (epoch != voiceV4PageEpoch || !::embeddedPwaHost.isInitialized || !shellTrusted()) return
+        runOnUiThread {
+            if (epoch != voiceV4PageEpoch || activeInstance !== this || embeddedTopOrigin != ChatOriginGate.TRUSTED)
+                return@runOnUiThread
+            val account = voiceV4Account() ?: return@runOnUiThread
+            if (voiceV4.ready(account)) adoptVoiceV4ColdOffer()
+        }
+    }
+
+    private fun adoptVoiceV4ColdOffer() {
+        val account = voiceV4Account() ?: return
+        VoiceV4ColdOffer.snapshot(account)?.let { (body, answered) ->
+            if (voiceV4.incoming(body) == null && answered)
+                voiceV4.systemAnswer(body.getString("callId"), body.getString("sessionId"))
+        }
+    }
+
     private lateinit var webView: WebView
     private var nativeVoiceMic: BeamioNativeVoiceMic? = null
     private lateinit var embeddedPwaHost: EmbeddedPwaHost
@@ -422,33 +676,6 @@ class MainActivity : ComponentActivity() {
     }
     private val pendingSystemCallHandler = Handler(Looper.getMainLooper())
     private var pendingSystemCallDispatchAttempt = 0
-    private var embeddedPwaUpdateReplayAttempt = 0
-    private val embeddedPwaUpdateReplayRunnable = object : Runnable {
-        override fun run() {
-            if (!useEmbeddedPwa || !::webView.isInitialized || !::embeddedPwaHost.isInitialized) {
-                embeddedPwaUpdateReplayAttempt = 0
-                return
-            }
-            val pending = embeddedPwaHost.bundleStore.pendingUpdateVersion()
-            if (pending.isNullOrBlank() || embeddedPwaUpdateReplayAttempt >= 8) {
-                embeddedPwaUpdateReplayAttempt = 0
-                return
-            }
-            embeddedPwaUpdateReplayAttempt += 1
-            Log.i(
-                "BeamioEmbeddedPwa",
-                "replaying pending OTA event attempt=$embeddedPwaUpdateReplayAttempt pending=$pending",
-            )
-            dispatchEmbeddedPwaUpdateAvailable(
-                embeddedPwaHost.bundleStore.activeVersion() ?: "",
-                pending,
-            )
-            pendingSystemCallHandler.postDelayed(
-                this,
-                minOf(2000L, 250L + embeddedPwaUpdateReplayAttempt * 250L),
-            )
-        }
-    }
     private var mailboxWakeDispatchAttempt = 0
     private val mailboxWakeDispatchRunnable = object : Runnable {
         override fun run() {
@@ -818,7 +1045,7 @@ class MainActivity : ComponentActivity() {
 
     private fun shellNoKey(entry: String): Boolean {
         val code = ShellNoKeyGate.answer(entry) ?: return false
-        // Debug and QA builds only (audit, review): names and codes, never payloads.
+        // Debug builds only (audit, review): names and codes, never payloads.
         if (BuildConfig.DEBUG) android.util.Log.i("BeamioShellGate", "entry=$entry code=$code")
         runOnUiThread {
             dispatchAndroidBridgeJsonToWeb(JSONObject().put("action", entry).put("ok", false).put("error", code))
@@ -869,14 +1096,14 @@ class MainActivity : ComponentActivity() {
             }
         }.toTypedArray()
         if (allow.isEmpty()) {
-            CashTreesWebConsoleRelay.logNative(
+            CashTreesAppLog.logNative(
                 "PermissionRequest deny resources=${request.resources.joinToString()} " +
                     "camera=${hasOsPermission(Manifest.permission.CAMERA)} " +
                     "mic=${hasOsPermission(Manifest.permission.RECORD_AUDIO)}",
             )
             request.deny()
         } else {
-            CashTreesWebConsoleRelay.logNative(
+            CashTreesAppLog.logNative(
                 "PermissionRequest grant=${allow.joinToString()} " +
                     "requested=${request.resources.joinToString()}",
             )
@@ -930,7 +1157,7 @@ class MainActivity : ComponentActivity() {
                     ),
                 )
                 if (BeamioWebMicGate.refusesMicrophone(request.resources, resources)) {
-                    CashTreesWebConsoleRelay.logNative(
+                    CashTreesAppLog.logNative(
                         "PermissionRequest mic refused; no PWA-owned call resources=${request.resources.joinToString()}",
                     )
                 }
@@ -940,7 +1167,7 @@ class MainActivity : ComponentActivity() {
                 }
                 val needed = androidPermissionsForWebMedia(resources)
                 if (needed.isEmpty()) {
-                    CashTreesWebConsoleRelay.logNative(
+                    CashTreesAppLog.logNative(
                         "PermissionRequest deny empty-needed resources=${request.resources.joinToString()}",
                     )
                     request.deny()
@@ -950,7 +1177,7 @@ class MainActivity : ComponentActivity() {
                 if (missing.isEmpty()) {
                     grantWebViewMediaRequest(request, resources)
                 } else {
-                    CashTreesWebConsoleRelay.logNative(
+                    CashTreesAppLog.logNative(
                         "PermissionRequest requesting OS perms missing=${missing.joinToString()} " +
                             "resources=${request.resources.joinToString()}",
                     )
@@ -961,17 +1188,11 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        /** Fallback: Chromium-native console lines (subframes / pre-bridge). */
+        /** Fallback: Chromium-native console lines. No JavaScript console relay. */
         override fun onConsoleMessage(consoleMessage: android.webkit.ConsoleMessage?): Boolean {
             consoleMessage ?: return false
-            CashTreesWebConsoleRelay.handleWebViewConsoleMessage(
-                line = consoleMessage.message() ?: "",
-                level = consoleMessage.messageLevel(),
-                source = consoleMessage.sourceId(),
-                lineNumber = consoleMessage.lineNumber(),
-            )
             // Defence in depth (log hygiene): release and store consume the message, so the WebView's default
-            // handler never writes page console text to logcat (chromium tag). DEBUG builds (debug, debugqa) keep the default.
+            // handler never writes page console text to logcat (chromium tag). DEBUG builds keep the default.
             return ReleaseLogPolicy.consumeConsoleMessage(BuildConfig.DEBUG)
         }
     }
@@ -1210,17 +1431,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private open inner class CashTreesJsBridge {
-        /**
-         * Old update path (ota-integrity-plan N4): in the store build it answers "disabled" and does nothing else.
-         * There is no download, staging or unzip code behind it and no capability bit is declared. Internal OTA test builds
-         * (REMOTE_PWA_UPDATE, never store) promote the staged bundle instead; the result arrives as a `cashtreesandroid` event.
-         */
+        /** Old update path (ota-integrity-plan N4): answers "ota_disabled" and does nothing else. No download, staging or unzip code is behind it. */
         @JavascriptInterface
         fun applyEmbeddedPwaUpdate(): String {
-            if (BuildConfig.REMOTE_PWA_UPDATE) {
-                runOnUiThread { applyEmbeddedPwaUpdateFromBridge() }
-                return JSONObject().put("action", "applyEmbeddedPwaUpdate").put("ok", true).put("async", true).toString()
-            }
             val result = JSONObject().put("action", "applyEmbeddedPwaUpdate").put("ok", false).put("reason", "ota_disabled")
             runOnUiThread { dispatchAndroidBridgeJsonToWeb(result) }
             return result.toString()
@@ -1268,7 +1481,7 @@ class MainActivity : ComponentActivity() {
          * sends `startSystemCall` with the same `prepareId`.
          */
         open fun prepareSystemCall(json: String) {
-            if (shellNoKey("prepareSystemCall")) return
+            if (preparedDialRefused(json)) return
             runCatching { JSONObject(json) }.getOrNull()?.let {
                 BeamioCallTiming.begin(it.optString("dialId"), it.optLong("tapAt", 0L))
             }
@@ -1278,8 +1491,10 @@ class MainActivity : ComponentActivity() {
                 val body = runCatching { JSONObject(json) }.getOrNull() ?: return@runOnUiThread
                 val prepareId = body.optString("prepareId").trim()
                 val peerAddress = body.optString("peerAddress").trim()
-                if (InCallScreenModel.isLive() && !InCallScreenModel.isPrepared()) {
-                    Log.i("BeamioVoiceCall", "prepareSystemCall skipped; a call is live")
+                // C1: the shared busy function, the same one the page's live event and the SDK provider read.
+                if (BeamioNativeBusy.isBusy()) {
+                    Log.i("BeamioVoiceCall", "prepareSystemCall refused; another call is live")
+                    if (prepareId.isNotEmpty()) MainActivity.dispatchSystemCallAction("callDialerFailed", "", "", prepareId = prepareId)
                     return@runOnUiThread
                 }
                 InCallScreenModel.beginPrepared(prepareId, peerAddress)
@@ -1289,6 +1504,8 @@ class MainActivity : ComponentActivity() {
                 // 0.6 s: covering the WebView at once slowed the page's offer work
                 // (RC3b V5: dial → mailbox 5.6 s median, 1.4 s when it finished first).
                 schedulePreparedScreen(prepareId, peerAddress)
+                // C2 (contract): the accept reply to a prepareId. Without a prepareId nothing is sent here (legacy flow).
+                if (prepareId.isNotEmpty()) MainActivity.dispatchSystemCallAction("callDialerStarted", "", "", prepareId = prepareId)
                 if (peerAddress.isNotBlank()) {
                     Thread {
                         val tag = BeamioCallerAvatarStore.tagFor(applicationContext, peerAddress)
@@ -1301,6 +1518,19 @@ class MainActivity : ComponentActivity() {
                     }.start()
                 }
             }
+        }
+
+        /**
+         * The gate runs first, as for the other shell entries (C1). With a prepareId a refused dial gets `callDialerFailed` back,
+         * so the page can fail the dial at once; without one the old no-key ack stands.
+         */
+        private fun preparedDialRefused(json: String): Boolean {
+            val prepareId = runCatching { JSONObject(json) }.getOrNull()?.optString("prepareId")?.trim().orEmpty()
+            if (prepareId.isEmpty()) return shellNoKey("prepareSystemCall")
+            val code = ShellNoKeyGate.answer("prepareSystemCall") ?: return false
+            if (BuildConfig.DEBUG) android.util.Log.i("BeamioShellGate", "entry=prepareSystemCall code=$code")
+            MainActivity.dispatchSystemCallAction("callDialerFailed", "", "", prepareId = prepareId)
+            return true
         }
 
         /** The PWA could not start the prepared dial: close the prepared screen. */
@@ -1342,6 +1572,20 @@ class MainActivity : ComponentActivity() {
                 val sessionId = body.optString("sessionId")
                 val peerAddress = body.optString("peerAddress")
                 val prepareId = body.optString("prepareId").trim()
+                if (VoiceSystemCallHandoff.isV4Outgoing(body)) {
+                    val localEoa = network.conet.chat.BeamioChatPgpStore.load(applicationContext)?.eoa?.trim()?.lowercase()
+                    val error = if (localEoa == null) "local_account_unavailable" else
+                        VoiceSystemCallHandoff.v4DialError(body, localEoa, System.currentTimeMillis(), voiceV4Admission)
+                    // The current P handoff has no complete offer or V4 native runtime. End the
+                    // prepared UI even for an invalid payload; never leave a Telecom row ringing.
+                    Log.i("BeamioVoiceCall", "V4 start refused: ${error ?: "runtime_unavailable"}")
+                    if (callId.isNotBlank() && sessionId.isNotBlank()) {
+                        MainActivity.dispatchSystemCallAction("callEnded", callId, sessionId, applicationContext)
+                    }
+                    dropPreparedScreen(prepareId, reason = "v4_pending")
+                    if (InCallScreenModel.cancelPrepared(prepareId)) InCallActivity.finishIfShowing()
+                    return@runOnUiThread
+                }
                 // A dial (voice v3) carries dialerProto; the dialer opens no channel
                 // until the callee's accept arrives on our mailbox.
                 if (body.optInt("dialerProto", 0) != 3) {
@@ -1430,6 +1674,16 @@ class MainActivity : ComponentActivity() {
                 val peerAddress = body.optString("peerAddress").trim()
                 val to = body.optString("to").trim()
                 val offerProto = body.optInt("proto", 0)
+                if (VoiceSystemCallHandoff.isV4Incoming(body)) {
+                    val localEoa = network.conet.chat.BeamioChatPgpStore.load(applicationContext)?.eoa?.trim()?.lowercase()
+                        ?: return@runOnUiThread
+                    if (VoiceSystemCallHandoff.v4IncomingError(body, localEoa, System.currentTimeMillis(), voiceV4Admission) != null) return@runOnUiThread
+                    // Verified V4 still cannot ring until the PWA/SDK runtime handoff is integrated.
+                    return@runOnUiThread
+                }
+                // The V4 path must carry an SDK-authenticated full offer before Telecom rings.
+                // Until the candidate SDK/PWA handoff is integrated, only the existing V3 route is live.
+                if (offerProto != 3 || !VoiceSystemCallHandoff.hasV3CallerMaterial(body)) return@runOnUiThread
                 Log.i(
                     "BeamioVoiceCall",
                     "WebView incoming call payload parsed callIdPresent=" +
@@ -1446,9 +1700,8 @@ class MainActivity : ComponentActivity() {
                         " claimedTagPresent=" +
                         body.optString("claimedTag").isNotBlank(),
                 )
-                // The PWA already verified the v3 offer: cache the caller's keys, so
-                // Telecom Answer / Decline need not wait for the mailbox fetch.
-                if (callId.isNotBlank() && offerProto == 3) {
+                // The page reports the verified protocol 3 offer and this shell declines it directly.
+                if (callId.isNotBlank() && offerRouteFor(offerProto) == OfferRoute.DECLINE_DIRECTLY) {
                     val tag = body.optString("claimedTag").trim()
                         .ifBlank { body.optString("displayName").trim() }
                         .takeIf { it.isNotBlank() && !it.equals("Beamio", ignoreCase = true) }
@@ -1467,20 +1720,10 @@ class MainActivity : ComponentActivity() {
                         callerPgpArmored = BeamioVoiceOfferIdentity.decodeArmor(body.optString("callerPgp", "")),
                         callerRouteArmored = BeamioVoiceOfferIdentity.decodeArmor(body.optString("callerRoute", "")),
                     )
-                    BeamioNativeVoiceSignaling.rememberOffer(pageOffer)
-                    // The page reports only offers that still ring: wake receipt to the caller.
-                    BeamioNativeVoiceSignaling.sendRingingIfNeeded(applicationContext, pageOffer)
+                    // The page-reported protocol 3 offer is declined with its own keys. It is not cached,
+                    // does not ring, and never reaches Telecom.
+                    BeamioNativeVoiceSignaling.declineOfferDirectly(applicationContext, pageOffer)
                 }
-                BeamioTelecomService.reportIncoming(
-                    this@MainActivity,
-                    callId,
-                    peerAddress,
-                    body.optString("displayName").ifBlank { peerAddress },
-                    sessionId,
-                    body.optString("claimedTag"),
-                    body.optString("claimedAddress"),
-                    body.optString("identityWarning"),
-                )
             }
         }
 
@@ -1514,6 +1757,7 @@ class MainActivity : ComponentActivity() {
                 val body = runCatching { JSONObject(json) }.getOrNull() ?: return@runOnUiThread
                 val callId = body.optString("callId")
                 val sessionId = body.optString("sessionId")
+                if (voiceV4.localEnd(callId, sessionId, beforeConnectOnly = true)) return@runOnUiThread
                 Log.i(
                     "BeamioVoiceCall",
                     "endSystemCall bridge callIdPresent=${callId.isNotBlank()} " +
@@ -1542,6 +1786,7 @@ class MainActivity : ComponentActivity() {
             val sessionId = body.optString("sessionId").trim()
             if (!VoiceDismissInput.valid(callId, sessionId)) return "bad_request"
             runOnUiThread {
+                if (voiceV4.localEnd(callId, sessionId, beforeConnectOnly = true)) return@runOnUiThread
                 BeamioTelecomService.dismissIncomingLocal(this@MainActivity, callId, sessionId)
             }
             return "ok"
@@ -1685,7 +1930,7 @@ class MainActivity : ComponentActivity() {
         }
 
         /**
-         * PWA ciphertext delivery. The shell picks `http://{ip}/post`.
+         * PWA ciphertext delivery. The SDK selects a validated SI HTTPS origin.
          * Payload: `{ requestId, data, excludeIps? }`. Reply via `cashtreesandroid`.
          */
         open fun postPgpCiphertext(json: String) {
@@ -1733,12 +1978,6 @@ class MainActivity : ComponentActivity() {
                     Log.w(TAG, "postPgpCiphertext failed: ${ReleaseLogPolicy.exceptionDetail(error, BuildConfig.DEBUG)}")
                 }
             }.start()
-        }
-
-        /** PWA debug log → logcat (`PWA-JS` tag); mirrors iOS `CashTreesIOS.debugLog`. */
-        @JavascriptInterface
-        fun debugLog(level: String, message: String) {
-            CashTreesWebConsoleRelay.handleBridgeConsoleLog(level, message)
         }
 
         /**
@@ -1797,8 +2036,8 @@ class MainActivity : ComponentActivity() {
          * `{ action: "chatModuleEvent", event }` and `{ action: "chatModuleSignRequest", … }`.
          */
         open fun chatModuleCommand(json: String) {
-            // r3se R4(b) (RN-01): the recovery shell actions are window.BeamioShell only; on this interface they are origin_refused.
-            NativeRecoveryShellAction.jsInterfaceRefusal(json)?.let { refused ->
+            // r3se R4(b) (RN-01): the window.BeamioShell-only actions are origin_refused on this interface.
+            ShellAccountCreateAction.jsInterfaceRefusal(json)?.let { refused ->
                 runOnUiThread { dispatchAndroidBridgeJsonToWeb(JSONObject().put("action", "chatModuleEvent").put("event", refused)) }
                 return
             }
@@ -1884,11 +2123,33 @@ class MainActivity : ComponentActivity() {
             "cacheCallerAvatars" -> bridge.cacheCallerAvatars(c.arg)
             "prepareSystemCall" -> bridge.prepareSystemCall(c.arg)
             "cancelPreparedSystemCall" -> bridge.cancelPreparedSystemCall(c.arg)
-            "startSystemCall" -> bridge.startSystemCall(c.arg)
-            "reportIncomingSystemCall" -> bridge.reportIncomingSystemCall(c.arg)
+            "startSystemCall" -> {
+                if (VoiceSystemCallHandoff.isV4Outgoing(c.args)) {
+                    val id = c.args.optString("prepareId")
+                    val error = if (InCallScreenModel.wasPrepareCancelled(id)) "cancelled" else voiceV4.dial(c.args)
+                    if (error == null) return ack.put("ok", true)
+                    if (InCallScreenModel.cancelPrepared(id)) InCallActivity.finishIfShowing()
+                    return ack.put("ok", false).put("error", error)
+                }
+                bridge.startSystemCall(c.arg)
+            }
+            "reportIncomingSystemCall" -> {
+                if (VoiceSystemCallHandoff.isV4Incoming(c.args)) {
+                    val error = voiceV4.incoming(c.args)
+                    // Ringing starts on a retained offer: prepare its decline ahead. A second call while busy gets one busy reject.
+                    if (error == null) {
+                        voiceV4.heldOffer(c.args.optString("callId"), c.args.optString("sessionId"))
+                            ?.let { VoiceV4PreconnectRejects.presealRinging(applicationContext, it) }
+                    } else if (error == "busy") {
+                        c.args.optJSONObject("offer")?.let { VoiceV4PreconnectRejects.rejectBusy(applicationContext, it) }
+                    }
+                    return if (error == null) ack.put("ok", true) else ack.put("ok", false).put("error", error)
+                }
+                bridge.reportIncomingSystemCall(c.arg)
+            }
             "endSystemCall" -> bridge.endSystemCall(c.arg)
             "nativeIdentityCheck" -> {
-                // qa.8 public entry (in-process). Only type, reqId and eoa are allowed (SDK NativeIdentityCheck).
+                // Public entry (in-process). Only type, reqId and eoa are allowed (SDK NativeIdentityCheck).
                 val body = runCatching { JSONObject(c.arg) }.getOrNull()
                     ?: return ack.put("ok", false).put("error", "bad_request")
                 if (body.keys().asSequence().any { it !in setOf("type", "reqId", "eoa") }) {
@@ -1897,6 +2158,10 @@ class MainActivity : ComponentActivity() {
                 return BeamioConetChatModule.nativeIdentityCheck(body.optString("eoa"))
             }
             "incomingCallUnlockShown" -> {
+                if (c.args.has("generation")) {
+                    return if (voiceV4.shown(c.args)) ack.put("ok", true).put("generation", c.args.getString("generation"))
+                    else ack.put("ok", false).put("error", "stale_generation")
+                }
                 // PWA: the unlock entry is interactive (v114 §133.4). Only a matching, still-loading call changes phase.
                 val shownCallId = runCatching { JSONObject(c.arg).optString("callId") }.getOrDefault("")
                 if (shownCallId.isNotBlank()) IncomingUnlockFlow.shown(shownCallId)
@@ -1913,7 +2178,14 @@ class MainActivity : ComponentActivity() {
                 val r = bridge.dismissIncomingSystemCall(c.arg)
                 return if (r == "ok") ack.put("ok", true) else ack.put("ok", false).put("error", r)
             }
-            "shellCapabilities" -> return ack.put("ok", true).put("result", NativeRecoveryShellAction.capabilities())
+            // C7: the account-create token, plus voice.dial-reserve.v1 (appended here).
+            "shellCapabilities" -> return ack.put("ok", true).put("result", ShellVoiceCapabilities.withVoiceTokens(ShellAccountCreateAction.capabilities()))
+            "voiceV4NativeCallLiveQuery" -> {
+                // C4: answers the same value the C3 event carries; a query is not gated and needs no key.
+                val live = BeamioNativeBusy.isBusy()
+                BeamioNativeCallLive.record(live)
+                return ack.put("ok", true).put("result", BeamioNativeCallLive.queryResult(live))
+            }
             "startNativeVoiceMic" -> return ack.put("ok", true).put("result", bridge.startNativeVoiceMic())
             "stopNativeVoiceMic" -> bridge.stopNativeVoiceMic()
             else -> return ack.put("ok", false).put("error", "unknown_command")
@@ -1936,14 +2208,27 @@ class MainActivity : ComponentActivity() {
 
     private fun handleChatCommand(json: String, channel: WalletCredentialGate.Channel, deliver: (JSONObject) -> Unit) {
         // r3si item 63 (2) (CN-02): window.BeamioShell-only names (account create, recovery) are origin_refused on the chat channels.
-        NativeRecoveryShellAction.jsInterfaceRefusal(json)?.let { refused -> deliver(chatEvent(refused)); return }
+        ShellAccountCreateAction.jsInterfaceRefusal(json)?.let { refused -> deliver(chatEvent(refused)); return }
+        val decoded = runCatching { JSONObject(json) }.getOrNull()
+        val bound = decoded?.optJSONObject("command") ?: decoded
+        if (bound != null && VoiceV4UnlockBridge.isBound(bound)) {
+            val epoch = voiceV4PageEpoch
+            credentialWorker.execute {
+                val trusted = channel == WalletCredentialGate.Channel.WEB_MESSAGE && epoch == voiceV4PageEpoch &&
+                    embeddedTopOrigin == ChatOriginGate.TRUSTED && shellTrusted()
+                val response = VoiceV4UnlockBridge.answer(bound, trusted, voiceV4,
+                    BeamioConetChatModule::nativeIdentityCheck)
+                if (epoch == voiceV4PageEpoch) deliver(chatEvent(response))
+            }
+            return
+        }
         // E1/E3 (v3.3.1) and the iOS review: a page-sync request, flat or nested, passes the trust gate before anything else.
         PageSyncRoute.normalize(json)?.let { pageSync ->
             handlePageSyncCommand(pageSync, channel, deliver)
             return
         }
         val body = try {
-            JSONObject(json)
+            decoded ?: JSONObject(json)
         } catch (_: Exception) {
             // Spec r3cv §25.52AX.1 (r3cu §25.52AW.1): the shell parses first, so a request it cannot parse gets exactly one
             // answer, with a null reqId, and nothing reaches the SDK.
@@ -1953,8 +2238,6 @@ class MainActivity : ComponentActivity() {
             return
         }
         // A send keeps the process running until the module answers it (see BeamioChatSendHold).
-        // QA DIAG (debug only): command type and reqId only; never other fields.
-        if (BuildConfig.DEBUG) android.util.Log.i("BeamioQaBridge", "cmd type=${body.optString("type")} reqId=${body.opt("reqId")}")
         // Spec r3np §25.52Y.38: walletCredential has its own path (trust gate, request and reply checks, redacted logs).
         if (body.optString("type") in WalletCredentialGate.GATED_COMMANDS) {
             handleWalletCredential(body, channel, deliver)
@@ -1966,16 +2249,7 @@ class MainActivity : ComponentActivity() {
             deliver(chatEvent(WalletCredentialGate.refusal(BridgeReqId.valid(body.opt("reqId")), WalletCredentialGate.KEY_OVER_BRIDGE_REFUSED)))
             return
         }
-        if (!QaWriteGuard.sdkCommandAllowed(body.optString("type"))) {
-            QaWriteGuard.log("guard blocked-sdk-command ${body.optString("type").take(40)}")
-            if (body.has("reqId")) {
-                val ack = JSONObject().put("type", "ack").put("reqId", body.opt("reqId")).put("ok", false).put("error", "qa_write_blocked")
-                val payload = JSONObject().put("action", "chatModuleEvent").put("event", ack)
-                deliver(payload)
-            }
-            return
-        }
-        // an init without apiBaseUrl (or with one on beamio.app) would leave the SDK on its old-domain default;
+        // an init without apiBaseUrl (or with one still on the retired legacy domain) would leave the SDK on its old default instead of beamio.ca;
         // the shell fills in the live base. Logged without the value.
         if (body.optString("type") == "init") {
             BeamioWebHosts.chatApiBaseFor(if (body.has("apiBaseUrl")) body.optString("apiBaseUrl") else null)?.let {
@@ -1988,7 +2262,20 @@ class MainActivity : ComponentActivity() {
         PageSyncRoute.stripPageTrustedOrigin(body)
         com.beamio.app.chatapi.ChatApiBase.pin(body)
         BeamioChatSendHold.onCommand(applicationContext, body)
-        BeamioConetChatModule.handleCommand(applicationContext, body, sdkDeliver(deliver))
+        val reply = sdkDeliver(deliver)
+        val command = body.optString("type")
+        if (command == "destroy" && channel == WalletCredentialGate.Channel.WEB_MESSAGE) voiceV4.invalidate()
+        if (channel == WalletCredentialGate.Channel.WEB_MESSAGE && command in setOf("hello", "init")) {
+            val epoch = voiceV4PageEpoch
+            val id = body.opt("reqId")
+            BeamioConetChatModule.handleCommand(applicationContext, body) { raw ->
+                reply(raw)
+                val event = raw.optJSONObject("event") ?: raw
+                if (event.opt("type") == "ack" && event.opt("reqId") == id && event.opt("ok") == true) {
+                    runCatching { voiceV4Worker.execute { voiceV4BridgeReady(epoch) } }
+                }
+            }
+        } else BeamioConetChatModule.handleCommand(applicationContext, body, reply)
     }
 
     /**
@@ -2007,7 +2294,6 @@ class MainActivity : ComponentActivity() {
         val r = sdkPayloadFilter.filter(raw)
         r.logLine?.let { Log.i(CREDENTIAL_TAG, it) } // log point 2 for walletCredential replies
         r.payload?.let { payload ->
-            if (!r.credentialReply) debugSdkEvent(payload)
             BeamioChatSendHold.onModuleEvent(payload)
             deliver(payload)
         }
@@ -2018,8 +2304,9 @@ class MainActivity : ComponentActivity() {
     /**
      * pwaWalletSync / nativeMnemonicPreread (contract v3.3.1, errata E1): the page's own `trustedOrigin` is removed first and set
      * again only from the shell's verdict. Order: untrusted_source (nothing read, nothing forwarded), then key_over_bridge_refused
-     * for any credential field (pwaWalletSync allows `phrase` only; nativeMnemonicPreread allows none). Everything else goes to the SDK,
-     * which owns the format, stale_seq and overwrite rules; the SDK's answer passes through unchanged.
+     * for a credential field on nativeMnemonicPreread and the passcode commands only (decision 9, 2026-12-01: pwaWalletSync is
+     * forwarded whatever it carries; the shell checks the source only). Everything else goes to the SDK, which owns the format,
+     * stale_seq and overwrite rules; the SDK's answer passes through unchanged.
      */
     private fun handlePageSyncCommand(body: JSONObject, channel: WalletCredentialGate.Channel, deliver: (JSONObject) -> Unit) {
         val command = body.optString("type")
@@ -2040,24 +2327,15 @@ class MainActivity : ComponentActivity() {
                     deliver(chatEvent(refusal))
                     return@execute
                 }
+                // Decision 13 (2026-12-01): a plaintext phrase beside a cipher is dropped; only the cipher goes on to the SDK.
+                PageSyncRoute.dropPlaintextBesideCipher(body)
                 body.put("trustedOrigin", true)
                 val sdkOut = sdkDeliver(deliver)
-                val unlockCallId = if (command == PageSyncRoute.PASSCODE_UNLOCK) body.optString("callId").trim() else ""
-                val unlockEoa = body.optString("eoa").trim().lowercase()
                 val watched: (JSONObject) -> Unit = { payload ->
-                    // v114 §133.5 / v100 §104.2(b): passcodeUnlock ok with the same callId triggers the single authorize.
-                    // Success reply (SDK): {type:"ack", reqId, ok:true, result:{unlocked:true, eoa}}.
-                    if (unlockCallId.isNotBlank() && payload.optString("type") == "ack" &&
-                        payload.optString("reqId") == rid?.toString() && payload.optBoolean("ok", false)
-                    ) {
-                        val result = payload.optJSONObject("result")
-                        if (result?.optBoolean("unlocked", false) == true &&
-                            result.optString("eoa").trim().lowercase() == unlockEoa
-                        ) {
-                            IncomingUnlockFlow.unlockOk(unlockCallId, unlockEoa)
-                        }
-                    }
                     sdkOut(payload)
+                    // Protocol 2/3: an ok ack starts the SDK once per (command, reqId). It is in ChatStartTrigger.onChatAck, which
+                    // unwraps the SDK envelope {action:"chatModuleEvent", event:{...}}; the window channel calls the same entry point.
+                    ChatStartTrigger.onChatAck(applicationContext, command, payload, rid?.toString())
                 }
                 BeamioConetChatModule.handleCommand(applicationContext, body, watched)
             } catch (e: Exception) {
@@ -2092,10 +2370,6 @@ class MainActivity : ComponentActivity() {
                         deliver(chatEvent(refused))
                     }
                     WalletCredentialGate.RequestCheck.Pass -> {
-                        if (!QaWriteGuard.sdkCommandAllowed(command)) {
-                            deliver(chatEvent(WalletCredentialGate.refusal(rid, "qa_write_blocked")))
-                            return@execute
-                        }
                         sdkPayloadFilter.expectCredentialReply(rid!!, command)
                         PageSyncRoute.stripPageTrustedOrigin(body) // defence in depth: never the page's own trustedOrigin
                         BeamioConetChatModule.handleCommand(applicationContext, body, sdkDeliver(deliver))
@@ -2113,40 +2387,8 @@ class MainActivity : ComponentActivity() {
     private fun chatEvent(event: JSONObject): JSONObject = SdkPayloadFilter.event(event)
     private fun logSafeType(t: String): String = t.takeIf { it.matches(Regex("^[A-Za-z]{1,40}$")) } ?: "<other>"
 
-    /** QA DIAG (debug only): summary of one SDK event; never called for a walletCredential reply. */
-    private fun debugSdkEvent(payload: JSONObject) {
-        if (BuildConfig.DEBUG) payload.optJSONObject("event")?.let { e ->
-            val t = e.optString("type")
-            if (t == "ack" || t == "ready" || t.startsWith("native") || t.startsWith("recovery")) {
-                val eoa = e.optString("eoa").let { a -> if (a.length == 42) a.take(6) + "…" + a.takeLast(4) else "" } // public address, short form
-                android.util.Log.i("BeamioQaBridge", "evt type=$t reqId=${e.opt("reqId")} ok=${e.opt("ok")} error=${e.optString("error")} code=${e.optString("code")} eoa=$eoa")
-                e.optJSONObject("result")?.let { r ->
-                    // Key names, plus values of a few public status fields only; addresses in short form.
-                    // notReadyReason (spec §25.52Y.39 items 9-10): only g1_uninitialized | unreadable are printed, else <unknown>.
-                    val keys = r.keys().asSequence().toList().sorted()
-                    val pub = listOf("state", "status", "notReadyReason", "ready", "hasKey", "code", "kind").filter { r.has(it) }.joinToString(" ") { "$it=${QaBridgeLogFields.value(it, r.opt(it))}" }
-                    val addr = listOf("eoa", "address").firstOrNull { r.optString(it).length == 42 }?.let { k -> r.optString(k).let { a -> "$k=" + a.take(6) + "…" + a.takeLast(4) } } ?: ""
-                    android.util.Log.i("BeamioQaBridge", "   result keys=$keys $pub $addr")
-                    r.optJSONArray("capabilities")?.let { c -> android.util.Log.i("BeamioQaBridge", "   capabilities=" + (0 until c.length()).joinToString(",") { c.optString(it) } + " sdkVersion=" + r.optString("sdkVersion")) }
-                }
-            }
-        }
-    }
-
-    private var qaEvalReceiver: android.content.BroadcastReceiver? = null
-
     /** Origin of the embedded WebView's top-level page, set on onPageStarted/onPageFinished (ChatOriginGate). */
     @Volatile private var embeddedTopOrigin: String? = null
-
-    /**
-     * QA write-guard builds only: service worker requests go through the same native backstop, and a controlled probe
-     * receiver (`<applicationId>.QA_EVAL`, extra `js`) runs a probe script in the page so the refusal can be shown
-     * without any real outside write. The probe result is logged redacted under the guard tag.
-     */
-    private fun installQaWriteGuardNativeHooks() {
-        // Debug QA builds only (src/debug QaWriteGuard); release and store compile a no-op stub .
-        qaEvalReceiver = QaWriteGuard.installNativeHooks(this) { if (::webView.isInitialized) webView else null }
-    }
 
     /**
      * The SDK's NativeAccountCreateHost.launcher (spec r3si item 63 (3) step 1): headless. It starts the SDK create on a background thread
@@ -2160,30 +2402,44 @@ class MainActivity : ComponentActivity() {
         }.getOrDefault(false)
     }
 
-    /**
-     * The SDK's NativeRecoveryHost.launcher (spec r3sc R3): opens a headless recovery session, never a page. The page then submits on
-     * window.BeamioShell (`nativeRecoverySubmit`, [answerRecoveryAction]).
-     */
-    private val nativeRecoveryOpener: () -> Boolean = { !isFinishing && !isDestroyed && NativeRecoveryHeadless.open() }
-
-    /**
-     * `nativeRecoverySubmit` / `nativeRecoveryCancel` on window.BeamioShell (off the main thread). The channel has already checked
-     * the trusted origin and the main frame; ShellCredentialTrust adds the verified single ZIP. The log holds the action and the
-     * answer code only, never an argument.
-     */
-    private fun answerRecoveryAction(call: BeamioShellChannel.Decision.Call): JSONObject {
-        val ack = NativeRecoveryShellAction.answer(call.action, call.reqId, call.args, trusted = {
-            ShellCredentialTrust.verdict(
-                WalletCredentialGate.Channel.WEB_MESSAGE, isMainFrame = true, sourceOrigin = ChatOriginGate.TRUSTED, requireCapability = false,
-            ) == WalletCredentialGate.Verdict.TRUSTED
-        })
-        Log.i(CREDENTIAL_TAG, "${call.action} reqId=${call.reqId} ok=${ack.optBoolean("ok")} error=${ack.optString("error").ifEmpty { "none" }}")
-        return ack
-    }
-
     private fun shellTrusted(): Boolean = ShellCredentialTrust.verdict(
         WalletCredentialGate.Channel.WEB_MESSAGE, isMainFrame = true, sourceOrigin = ChatOriginGate.TRUSTED, requireCapability = false,
     ) == WalletCredentialGate.Verdict.TRUSTED
+
+    /** V4 page bridge: only public channel material returns; the SDK retains every private key. */
+    private fun answerVoiceEphemeral(call: BeamioShellChannel.Decision.Call): JSONObject {
+        val ack = BeamioShellChannel.ack(call.action, call.reqId)
+        if (!shellTrusted()) return ack.put("ok", false).put("error", "not_ready")
+        val args = call.args
+        val allowed = if (call.action == "voiceEphemeralPrepare") setOf("role", "sid", "needPgp") else setOf("sid")
+        if (args.keys().asSequence().any { it !in allowed }) return ack.put("ok", false).put("error", "bad_request")
+        val sid = args.opt("sid") as? String ?: return ack.put("ok", false).put("error", "bad_request")
+        val result = if (call.action == "voiceEphemeralPrepare") {
+            val role = args.opt("role") as? String ?: return ack.put("ok", false).put("error", "bad_request")
+            val needPgp = args.opt("needPgp") as? Boolean ?: return ack.put("ok", false).put("error", "bad_request")
+            VoiceV4Keys.shared.prepare(role, sid, needPgp)
+        } else VoiceV4Keys.shared.forget(sid)
+        val pageResult = VoiceV4BridgeReply.result(call.action, result)
+        if (pageResult != null) {
+            ack.put("ok", true).put("result", pageResult)
+        } else {
+            ack.put("ok", false).put("error", if (result.opt("ok") == true) "not_ready" else result.optString("error", "not_ready"))
+        }
+        return ack
+    }
+
+    private fun answerVoiceV4R6(call: BeamioShellChannel.Decision.Call): JSONObject {
+        val ack = BeamioShellChannel.ack(call.action, call.reqId)
+        if (!shellTrusted()) return ack.put("ok", false).put("error", "not_ready")
+        ShellNoKeyGate.answer(call.action)?.let { return ack.put("ok", false).put("error", it) }
+        return when (call.action) {
+            "voiceV4CreateOffer" -> voiceV4.createOffer(call.reqId, call.args)
+            "voiceV4DecryptInner" -> voiceV4.decrypt(call.reqId, call.args)
+            "voiceV4AcceptReceived", "voiceV4ResumeAnswer", "voiceV4Hangup" ->
+                voiceV4.command(call.action, call.reqId, call.args)
+            else -> ack.put("ok", false).put("error", "unknown_command")
+        }
+    }
 
     /**
      * `accountCreateRegister` on window.BeamioShell (r3si item 63 (3) step 2). The SDK's answer for this reqId comes back only in the
@@ -2208,6 +2464,8 @@ class MainActivity : ComponentActivity() {
             answer.get()
         }
         Log.i(CREDENTIAL_TAG, "${call.action} reqId=${call.reqId} ok=${ack.optBoolean("ok")} error=${ack.optString("error").ifEmpty { "none" }}")
+        // Protocol 2/3 (shell A): a successful native register starts the account's SDK initialisation once per reqId.
+        ChatStartTrigger.onAccountRegisterAck(applicationContext, call.reqId, ack)
         return ack
     }
 
@@ -2896,7 +3154,7 @@ class MainActivity : ComponentActivity() {
             webViewClient = object : WebViewClient() {
                 override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): android.webkit.WebResourceResponse? {
                     legacyHostBlockedResponse(request)?.let { return it }
-                    return sunBlockedMainFrameResponse(request) ?: QaWriteGuard.intercept(request, "browser")
+                    return sunBlockedMainFrameResponse(request)
                 }
 
                 override fun shouldOverrideUrlLoading(
@@ -3461,109 +3719,6 @@ class MainActivity : ComponentActivity() {
         Log.i("BeamioOverlayAccess", "Overlay settings opened=${opened.isSuccess}")
     }
 
-    /**
- * (spec §25.22.1, §25.52CT.4, §25.52CV.2): the sensitive methods are not @JavascriptInterface on
-     * [CashTreesJsBridge]; the page reaches them through window.BeamioShell ([BeamioShellChannel], appassets main frame
-     * only) and window.BeamioChat. This subclass re-exposes them on CashTreesAndroid for pages that have not switched yet
-     * (QA transition only). It is injected only when BuildConfig.LEGACY_SENSITIVE_BRIDGE is true; a build with it is not
- * a release package . chatModuleCommand keeps the scheme 2 top-level origin gate.
-     */
-    private inner class CashTreesJsBridgeLegacy : CashTreesJsBridge() {
-        @JavascriptInterface override fun openURL(url: String) = super.openURL(url)
-        @JavascriptInterface override fun openInAppBrowser(urlOrJson: String) = super.openInAppBrowser(urlOrJson)
-        @JavascriptInterface override fun saveFile(json: String) = super.saveFile(json)
-        @JavascriptInterface override fun queryInstalledApps(json: String): String = super.queryInstalledApps(json)
-        @JavascriptInterface override fun listInstalledWalletApps(): String = super.listInstalledWalletApps()
-        @JavascriptInterface override fun listInstalledWalletApps(json: String): String = super.listInstalledWalletApps(json)
-        @JavascriptInterface override fun scanQr(requestId: String) = super.scanQr(requestId)
-        @JavascriptInterface override fun queryIncomingCallOutcome(json: String) = super.queryIncomingCallOutcome(json)
-        @JavascriptInterface override fun notifyVoiceMicReady(json: String) = super.notifyVoiceMicReady(json)
-        @JavascriptInterface override fun requestCameraCapture(json: String) = super.requestCameraCapture(json)
-        @JavascriptInterface override fun bindPushIdentity(json: String) = super.bindPushIdentity(json)
-        @JavascriptInterface override fun postPgpCiphertext(json: String) = super.postPgpCiphertext(json)
-        @JavascriptInterface override fun setNativeSiNodeRoster(json: String) = super.setNativeSiNodeRoster(json)
-        @JavascriptInterface override fun setNativeVoiceRelayNodes(json: String) = super.setNativeVoiceRelayNodes(json)
-        @JavascriptInterface override fun cacheCallerAvatars(json: String) = super.cacheCallerAvatars(json)
-        @JavascriptInterface override fun prepareSystemCall(json: String) = super.prepareSystemCall(json)
-        @JavascriptInterface override fun cancelPreparedSystemCall(json: String) = super.cancelPreparedSystemCall(json)
-        @JavascriptInterface override fun startSystemCall(json: String) = super.startSystemCall(json)
-        @JavascriptInterface override fun reportIncomingSystemCall(json: String) = super.reportIncomingSystemCall(json)
-        @JavascriptInterface override fun endSystemCall(json: String) = super.endSystemCall(json)
-        @JavascriptInterface override fun dismissIncomingSystemCall(json: String): String = super.dismissIncomingSystemCall(json)
-        @JavascriptInterface override fun startNativeVoiceMic(): Boolean = super.startNativeVoiceMic()
-        @JavascriptInterface override fun stopNativeVoiceMic() = super.stopNativeVoiceMic()
-        @JavascriptInterface override fun chatModuleCommand(json: String) {
-            // Page-sync and passcode commands never take this channel (no frame/origin check here): refused before the SDK.
-            PageSyncRoute.refusalOnJsInterface(json)?.let { refusal ->
-                runOnUiThread { dispatchAndroidBridgeJsonToWeb(JSONObject().put("action", "chatModuleEvent").put("event", refusal)) }
-                return
-            }
-            super.chatModuleCommand(json)
-        }
-        // a JavascriptInterface call carries no frame, so the main-frame + appassets rule of window.BeamioChat
-        // cannot be checked here. Even in an explicit -PlegacySensitiveBridge=true QA probe, a signing reply on this
-        // interface is therefore always refused; signing replies go only through window.BeamioChat (BeamioChatChannel).
-        @JavascriptInterface override fun chatModuleSignResponse(json: String) {
-            Log.i(TAG, "legacy chatModuleSignResponse refused: signing replies only on window.BeamioChat")
-        }
-    }
-
-    private fun applyEmbeddedPwaUpdateFromBridge() {
-        if (::embeddedPwaHost.isInitialized && !embeddedPwaHost.remotePwaUpdate) {
-            // Defensive: store builds do not expose the bridge function at all.
-            Log.i("BeamioEmbeddedPwa", "applyEmbeddedPwaUpdate disabled (store build)")
-            dispatchAndroidBridgeJsonToWeb(
-                JSONObject()
-                    .put("action", "applyEmbeddedPwaUpdate")
-                    .put("ok", false)
-                    .put("reason", "ota_disabled"),
-            )
-            return
-        }
-        if (!useEmbeddedPwa || !::webView.isInitialized || !::embeddedPwaHost.isInitialized) {
-            dispatchAndroidBridgeJsonToWeb(
-                JSONObject()
-                    .put("action", "applyEmbeddedPwaUpdate")
-                    .put("ok", false)
-                    .put("error", "embedded_pwa_unavailable"),
-            )
-            return
-        }
-        try {
-            embeddedPwaHost.bundleStore.promoteStagingToActive()
-            embeddedPwaHost.rebuildAssetLoader()
-            val ver = embeddedPwaHost.bundleStore.activeVersion() ?: ""
-            embeddedPwaHost.injectVersionGlobals(webView)
-            webView.loadUrl(EmbeddedPwaConstants.entryUrl, HOME_DOCUMENT_REQUEST_HEADERS)
-            dispatchAndroidBridgeJsonToWeb(
-                JSONObject()
-                    .put("action", "applyEmbeddedPwaUpdate")
-                    .put("ok", true)
-                    .put("ver", ver),
-            )
-        } catch (e: Exception) {
-            dispatchAndroidBridgeJsonToWeb(
-                JSONObject()
-                    .put("action", "applyEmbeddedPwaUpdate")
-                    .put("ok", false)
-                    .put("error", e.message ?: "Update failed"),
-            )
-        }
-    }
-
-    private fun dispatchEmbeddedPwaUpdateAvailable(currentVer: String, pendingVer: String) {
-        Log.i(
-            "BeamioEmbeddedPwa",
-            "dispatching OTA event current=$currentVer pending=$pendingVer",
-        )
-        // Event text lives in the `ota` source set; the store build type returns null and sends nothing.
-        val event = EmbeddedPwaOtaFactory.updateAvailableEvent(currentVer, pendingVer) ?: return
-        dispatchAndroidBridgeJsonToWeb(event)
-        if (::webView.isInitialized && ::embeddedPwaHost.isInitialized) {
-            embeddedPwaHost.injectVersionGlobals(webView)
-        }
-    }
-
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         val wakeForCall = intent?.getBooleanExtra(BeamioTelecomService.EXTRA_WAKE_FOR_CALL, false) == true
@@ -3610,9 +3765,8 @@ class MainActivity : ComponentActivity() {
             },
         )
 
-        val jsBridge: CashTreesJsBridge =
-            if (BuildConfig.LEGACY_SENSITIVE_BRIDGE) CashTreesJsBridgeLegacy() else CashTreesJsBridge()
-        CashTreesWebConsoleRelay.logAppBoot()
+        val jsBridge: CashTreesJsBridge = CashTreesJsBridge()
+        CashTreesAppLog.logNative("CashTrees Android app boot")
         CashTreesPushRegistration.hydrateFromPrefs(this)
         CashTreesPushRegistration.onTokenForWeb = { token ->
             runOnUiThread {
@@ -3630,10 +3784,7 @@ class MainActivity : ComponentActivity() {
         }
         NativeKeySdkBinding.install(this)
         NativeKeyImportRoute.register(nativeKeyImportOpener)
-        NativeRecoveryRoute.register(nativeRecoveryOpener)
-        NativeRecoveryHeadless.onOutcome = { applyOnboardingScreenGuard() }
         applyOnboardingScreenGuard()
-        if (QaWriteGuard.isActive) installQaWriteGuardNativeHooks()
         NativeAccountCreateRoute.register(nativeAccountCreateOpener)
         rootLayout = FrameLayout(this).apply {
             if (!wakeForCall) {
@@ -3700,7 +3851,7 @@ class MainActivity : ComponentActivity() {
             })();
             """.trimIndent()
         webView.evaluateJavascript(js, null)
-        CashTreesWebConsoleRelay.logNative("injected beamioReceiveUsdcAuth (${trimmed.length} chars)")
+        CashTreesAppLog.logNative("injected beamioReceiveUsdcAuth (${trimmed.length} chars)")
     }
 
     /**
@@ -3729,7 +3880,7 @@ class MainActivity : ComponentActivity() {
             })();
             """.trimIndent()
         webView.evaluateJavascript(js, null)
-        CashTreesWebConsoleRelay.logNative("injected beamioReceiveUsdcTx (${trimmed.length} chars)")
+        CashTreesAppLog.logNative("injected beamioReceiveUsdcTx (${trimmed.length} chars)")
     }
 
     private fun applyPendingDeepLinkIfReady() {
@@ -3783,7 +3934,7 @@ class MainActivity : ComponentActivity() {
                 if (receiveTx.isNotEmpty()) injectReceiveUsdcTxToPwa(receiveTx)
                 return
             }
-            CashTreesWebConsoleRelay.logNative(
+            CashTreesAppLog.logNative(
                 "ignored remote deep link while embedded PWA is active: $https",
             )
         } catch (_: Exception) {
@@ -3801,14 +3952,6 @@ class MainActivity : ComponentActivity() {
         webView = wv
         rootLayout.addView(wv)
         applyPendingDeepLinkIfReady()
-        // Store builds: BuildConfig.REMOTE_PWA_UPDATE is a compile-time false, so this branch and
-        // the update-available event are not compiled in (ota-pwa-protocol.md section 1).
-        if (BuildConfig.REMOTE_PWA_UPDATE) {
-            embeddedPwaHost.startUpdateDaemon { currentVer, pendingVer ->
-                dispatchEmbeddedPwaUpdateAvailable(currentVer, pendingVer)
-            }
-            embeddedPwaHost.checkForUpdatesNow()
-        }
     }
 
     /**
@@ -3903,10 +4046,12 @@ class MainActivity : ComponentActivity() {
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun createEmbeddedWebView(jsBridge: CashTreesJsBridge, host: EmbeddedPwaHost): WebView {
+        voiceV4PageEpoch++
+        ChatStartTrigger.newPageGeneration() // same page-generation sites as voiceV4PageEpoch: start keys are per generation
+        voiceV4.invalidate()
         val loader = host.assetLoader
             ?: throw IllegalStateException("Embedded PWA asset loader not ready")
         return createBaseWebView(jsBridge).apply {
-            host.installCapabilityScript(this)
             ShellRecordChannel.attach(this)
             BeamioChatChannel.attach(
                 this,
@@ -3918,12 +4063,18 @@ class MainActivity : ComponentActivity() {
             BeamioShellChannel.gateFor = { action -> ShellNoKeyGate.answer(action) }
             BeamioShellChannel.offMainCall = { call ->
                 when (call.action) {
+                    "voiceEphemeralPrepare", "voiceEphemeralForget" -> answerVoiceEphemeral(call)
+                    "voiceV4CreateOffer", "voiceV4DecryptInner", "voiceV4AcceptReceived",
+                    "voiceV4ResumeAnswer", "voiceV4Hangup" -> answerVoiceV4R6(call)
                     ShellAccountCreateAction.REGISTER -> answerAccountRegister(call)
                     ShellAccountCreateAction.SECURE_SCREEN -> answerSecureScreen(call)
-                    else -> answerRecoveryAction(call)
+                    else -> BeamioShellChannel.ack(call.action, call.reqId).put("ok", false).put("error", "unknown_command")
                 }
             }
-            BeamioShellChannel.attach(this) { call, gate -> handleShellCall(jsBridge, call, gate) }
+            BeamioShellChannel.attach(this, pageEpoch = { voiceV4PageEpoch }, afterReply = { call, ack ->
+                if (::webView.isInitialized && webView === this && embeddedTopOrigin == ChatOriginGate.TRUSTED)
+                    voiceV4.afterAck(call.action, call.args, ack)
+            }) { call, gate -> handleShellCall(jsBridge, call, gate) }
             webViewClient = object : WebViewClient() {
                 override fun shouldInterceptRequest(
                     view: WebView,
@@ -3931,12 +4082,6 @@ class MainActivity : ComponentActivity() {
                 ): android.webkit.WebResourceResponse? {
                     val u = request.url ?: return null
                     sunBlockedMainFrameResponse(request)?.let { return it }
-                    QaWriteGuard.intercept(request, "page")?.let { return it }
-                    // QA DIAG (debug only, never in the release branch): method, host and path of non-asset requests;
-                    // no query string, no headers, no body.
-                    if (BuildConfig.DEBUG && u.host != "appassets.androidplatform.net") {
-                        android.util.Log.i("BeamioQaNet", "req ${request.method} ${u.scheme}://${u.host}${u.path ?: ""}")
-                    }
                     // 2026-11-17: no page request to the legacy parking host beamio.app (its own local asset mapping still applies).
                     if (host.mapBeamioAppUrlToLocal(u) == null && com.beamio.app.net.LegacyBeamioHostGuard.isLegacyHost(u.host)) {
                         com.beamio.app.net.LegacyBeamioHostGuard.logSink(com.beamio.app.net.LegacyBeamioHostGuard.logLine(u.host, u.path))
@@ -3946,11 +4091,11 @@ class MainActivity : ComponentActivity() {
                         return null
                     }
                     host.mapBeamioAppUrlToLocal(u)?.let { local ->
-                        return QaWriteGuard.decorateScript(local.path, loader.shouldInterceptRequest(local))
+                        return loader.shouldInterceptRequest(local)
                     }
                     if (u.host?.lowercase() == EmbeddedPwaConstants.ASSET_LOADER_DOMAIN) {
                         val local = host.mapEmbeddedAssetUrlToLocal(u)
-                        return QaWriteGuard.decorateScript(local.path, loader.shouldInterceptRequest(local))
+                        return loader.shouldInterceptRequest(local)
                     }
                     return null
                 }
@@ -3985,9 +4130,10 @@ class MainActivity : ComponentActivity() {
                 }
 
                 override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
+                    voiceV4PageEpoch++
+                    ChatStartTrigger.newPageGeneration()
+                    voiceV4.invalidate()
                     embeddedTopOrigin = ChatOriginGate.originOf(url) // chat channel origin gate
-                    // a reload or navigation ends an open headless recovery session (the SDK sends cancelled to the old page once)
-                    NativeRecoveryHeadless.cancel()
                     injectWebBridgeScripts(view, "onPageStarted")
                 }
 
@@ -3996,12 +4142,6 @@ class MainActivity : ComponentActivity() {
                     host.injectVersionGlobals(view)
                     injectWebBridgeScripts(view, "onPageFinished")
                     applyTransparentStatusBar()
-                    embeddedPwaUpdateReplayAttempt = 0
-                    pendingSystemCallHandler.removeCallbacks(embeddedPwaUpdateReplayRunnable)
-                    pendingSystemCallHandler.postDelayed(
-                        embeddedPwaUpdateReplayRunnable,
-                        350L,
-                    )
                     dispatchPendingSystemCallAction()
                     if (intent.getBooleanExtra(BeamioTelecomService.EXTRA_WAKE_FOR_CALL, false)) {
                         mailboxWakeDispatchAttempt = 0
@@ -4023,25 +4163,9 @@ class MainActivity : ComponentActivity() {
                     error: android.webkit.WebResourceError,
                 ) {
                     if (request.isForMainFrame) {
-                        CashTreesWebConsoleRelay.logNative(
+                        CashTreesAppLog.logNative(
                             "embedded main frame error url=${request.url} code=${error.errorCode} ${error.description}",
                         )
-                    }
-                    if (BuildConfig.DEBUG && !request.isForMainFrame) {
-                        val u = request.url
-                        android.util.Log.w("BeamioQaNet", "neterr ${request.method} ${u.scheme}://${u.host}${u.path ?: ""} code=${error.errorCode} ${error.description}")
-                    }
-                }
-
-                // QA DIAG (debug only): HTTP status >= 400 for any request (path only, no query or body).
-                override fun onReceivedHttpError(
-                    view: WebView,
-                    request: WebResourceRequest,
-                    errorResponse: android.webkit.WebResourceResponse,
-                ) {
-                    if (BuildConfig.DEBUG) {
-                        val u = request.url
-                        android.util.Log.w("BeamioQaNet", "http ${errorResponse.statusCode} ${request.method} ${u.scheme}://${u.host}${u.path ?: ""} ${errorResponse.reasonPhrase ?: ""}")
                     }
                 }
 
@@ -4050,7 +4174,7 @@ class MainActivity : ComponentActivity() {
                     return true
                 }
             }
-            CashTreesWebConsoleRelay.logNative("loading embedded PWA ${EmbeddedPwaConstants.entryUrl}")
+            CashTreesAppLog.logNative("loading embedded PWA ${EmbeddedPwaConstants.entryUrl}")
             loadUrl(EmbeddedPwaConstants.entryUrl, HOME_DOCUMENT_REQUEST_HEADERS)
         }
     }
@@ -4061,7 +4185,7 @@ class MainActivity : ComponentActivity() {
             webViewClient = object : WebViewClient() {
                 override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): android.webkit.WebResourceResponse? {
                     legacyHostBlockedResponse(request)?.let { return it }
-                    return sunBlockedMainFrameResponse(request) ?: QaWriteGuard.intercept(request, "remote")
+                    return sunBlockedMainFrameResponse(request)
                 }
 
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
@@ -4122,14 +4246,11 @@ class MainActivity : ComponentActivity() {
             isHorizontalScrollBarEnabled = false
             setBackgroundColor(Color.parseColor("#f8f9fa"))
             addJavascriptInterface(jsBridge, "CashTreesAndroid")
-            addJavascriptInterface(CashTreesWebConsoleRelay.JsRelay(), CashTreesWebConsoleRelay.BRIDGE_NAME)
-            CashTreesWebConsoleRelay.registerDocumentStartScript(this)
-            QaWriteGuard.installWebViewHooks(this) // debug QA builds only; no-op stub in release and store
         }
     }
 
     private fun injectWebBridgeScripts(webView: WebView, reason: String) {
-        CashTreesWebConsoleRelay.reinject(webView, reason)
+        // Intentionally empty: the page console JavaScript bridge was removed.
     }
 
     private fun dispatchPendingSystemCallAction() {
@@ -4153,11 +4274,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** r3se R4(e): an open headless recovery session ends after [NativeRecoveryShellAction.BACKGROUND_TIMEOUT_MS] in the background. */
-    private val recoveryBackgroundCancel = Runnable { NativeRecoveryHeadless.cancel() }
-
     override fun onStart() {
-        mainHandler.removeCallbacks(recoveryBackgroundCancel)
         super.onStart()
         uiVisible = true
     }
@@ -4282,9 +4399,6 @@ class MainActivity : ComponentActivity() {
         // Launcher badge follows active notifications: drop stale offline alerts so the
         // PWA unread count (publishAppState) is the only badge source once we are visible.
         CashTreesNativeAppStateBridge.clearOfflineChatAlerts(this)
-        if (useEmbeddedPwa && ::embeddedPwaHost.isInitialized) {
-            embeddedPwaHost.checkForUpdatesNow()
-        }
         if (InCallScreenModel.isLive() && !InCallScreenModel.isPresented() && !InCallActivity.isShowing()) {
             showInCallReturnPill()
         } else if (!InCallScreenModel.isLive()) {
@@ -4460,7 +4574,6 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
-        if (NativeRecoveryHeadless.isOpen()) mainHandler.postDelayed(recoveryBackgroundCancel, NativeRecoveryShellAction.BACKGROUND_TIMEOUT_MS)
         uiVisible = false
         showCallCoverSnapshot()
         dispatchAndroidBridgeJsonToWeb(
@@ -4470,6 +4583,9 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        voiceV4PageEpoch++
+        voiceV4.invalidate()
+        voiceV4Worker.shutdown()
         if (activeInstance === this) activeInstance = null
         dropCallCoverSnapshot()
         inCallReturnPillHandler.removeCallbacks(inCallReturnPillTick)
@@ -4478,20 +4594,11 @@ class MainActivity : ComponentActivity() {
         mainHandler.removeCallbacks(enableNfcForegroundDispatchRunnable)
         CashTreesPushRegistration.onTokenForWeb = null
         dismissInAppBrowser(animated = false)
-        if (::embeddedPwaHost.isInitialized) {
-            embeddedPwaHost.stopUpdateDaemon()
-        }
         nativeVoiceMic?.stop()
         nativeVoiceMic = null
         NativeKeyImportRoute.unregister(nativeKeyImportOpener)
-        NativeRecoveryRoute.unregister(nativeRecoveryOpener)
-        NativeRecoveryHeadless.onOutcome = null
-        mainHandler.removeCallbacks(recoveryBackgroundCancel)
         mainHandler.removeCallbacks(secureScreenTimeout)
-        NativeRecoveryHeadless.cancel()
         screenGuardExecutor.shutdownNow()
-        qaEvalReceiver?.let { runCatching { unregisterReceiver(it) } }
-        qaEvalReceiver = null
         NativeAccountCreateRoute.unregister(nativeAccountCreateOpener)
         bootstrapExecutor.shutdownNow()
         super.onDestroy()

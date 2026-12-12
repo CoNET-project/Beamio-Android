@@ -20,6 +20,7 @@ import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.attribute.FileTime
 import java.security.MessageDigest
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -74,19 +75,17 @@ class EmbeddedPwaColdStartTest {
         return Pkg(zip, sha256(zip), content, ver)
     }
 
-    private fun store(p: Pkg, release: Boolean, build: Long = 190, opener: (() -> java.io.InputStream)? = null, install: String? = "fit:1000") =
+    private fun store(p: Pkg, build: Long = 190, opener: (() -> java.io.InputStream)? = null, install: String? = "fit:1000") =
         EmbeddedPwaBundleStore(
             rootDir = root,
             openBundledZip = opener ?: { ByteArrayInputStream(p.zip) },
             activatedAssetHash = hashStore,
-            remotePwaUpdate = release,
             expectedZipSha256 = p.sha,
             expectedContentSha256 = p.content,
             embeddedZipVer = p.ver,
             shellBuild = build,
             statter = jvmStatter,
             installId = install,
-            otaKeys = OtaTestSigner.keys,
         )
 
     private fun recordFile() = File(root, ColdStartRecord.FILE_NAME)
@@ -95,123 +94,80 @@ class EmbeddedPwaColdStartTest {
     // 1 fresh install → full (unpack 1, record); second cold start → fast with all counters 0, record bytes unchanged.
     @Test
     fun freshInstallThenSecondColdStartIsFastWithZeroCounters() {
-        for (release in listOf(false, true)) {
-            root.deleteRecursively(); root.mkdirs()
-            val p = pkg("0.53.48")
-            val first = store(p, release)
-            first.bootstrapIfNeeded()
-            assertEquals("full", first.lastPath)
-            assertEquals("no-record", first.lastReason)
-            assertEquals(1, first.counters.unpack)
-            assertTrue(recordFile().isFile)
-            val bytes = recordFile().readBytes()
+        root.deleteRecursively(); root.mkdirs()
+        val p = pkg("0.53.48")
+        val first = store(p)
+        first.bootstrapIfNeeded()
+        assertEquals("full", first.lastPath)
+        assertEquals("no-record", first.lastReason)
+        assertEquals(1, first.counters.unpack)
+        assertTrue(recordFile().isFile)
+        val bytes = recordFile().readBytes()
 
-            val second = store(p, release)
-            second.bootstrapIfNeeded()
-            assertEquals("release=$release", "fast", second.lastPath)
-            assertEquals(listOf(0, 0, 0, 0), counts(second))
-            assertArrayEquals(bytes, recordFile().readBytes())
-            // Trust is still established only by a full digest of active/ (constants seed the expectation).
-            assertEquals(p.sha, second.verifiedActiveZipSha256())
-            assertEquals(1, second.counters.fullDigest)
-        }
+        val second = store(p)
+        second.bootstrapIfNeeded()
+        assertEquals("fast", second.lastPath)
+        assertEquals(listOf(0, 0, 0, 0), counts(second))
+        assertArrayEquals(bytes, recordFile().readBytes())
+        // Trust is still established only by a full digest of active/ (constants seed the expectation).
+        assertEquals(p.sha, second.verifiedActiveZipSha256())
+        assertEquals(1, second.counters.fullDigest)
     }
 
     // 2 no record, identical active → full without unpacking, record rewritten; next start fast.
     @Test
     fun missingRecordWithIdenticalActiveIsAFullPassWithoutUnpack() {
-        for (release in listOf(false, true)) {
-            root.deleteRecursively(); root.mkdirs()
-            val p = pkg("0.53.48")
-            store(p, release).bootstrapIfNeeded()
-            recordFile().delete()
-            val s = store(p, release)
-            s.bootstrapIfNeeded()
-            assertEquals("full", s.lastPath)
-            assertEquals(0, s.counters.unpack)
-            assertEquals(1, s.counters.zipRead)
-            assertTrue(recordFile().isFile)
-            val next = store(p, release)
-            next.bootstrapIfNeeded()
-            assertEquals("fast", next.lastPath)
-        }
+        root.deleteRecursively(); root.mkdirs()
+        val p = pkg("0.53.48")
+        store(p).bootstrapIfNeeded()
+        recordFile().delete()
+        val s = store(p)
+        s.bootstrapIfNeeded()
+        assertEquals("full", s.lastPath)
+        assertEquals(0, s.counters.unpack)
+        assertEquals(1, s.counters.zipRead)
+        assertTrue(recordFile().isFile)
+        val next = store(p)
+        next.bootstrapIfNeeded()
+        assertEquals("fast", next.lastPath)
     }
 
     // 3 embedded update (new ZIP, pin, content, build) → miss, install, record; then fast.
     @Test
     fun embeddedUpdateInstallsAndThenRunsFast() {
-        for (release in listOf(false, true)) {
-            root.deleteRecursively(); root.mkdirs()
-            val old = pkg("0.53.47")
-            store(old, release, build = 189).bootstrapIfNeeded()
-            val new = pkg("0.53.48")
-            val s = store(new, release, build = 190)
-            s.bootstrapIfNeeded()
-            assertEquals("zip-changed", s.lastReason)
-            assertEquals("0.53.48", s.activeVersion())
-            assertEquals(1, s.counters.unpack)
-            val next = store(new, release, build = 190)
-            next.bootstrapIfNeeded()
-            assertEquals("fast", next.lastPath)
-        }
+        root.deleteRecursively(); root.mkdirs()
+        val old = pkg("0.53.47")
+        store(old, build = 189).bootstrapIfNeeded()
+        val new = pkg("0.53.48")
+        val s = store(new, build = 190)
+        s.bootstrapIfNeeded()
+        assertEquals("zip-changed", s.lastReason)
+        assertEquals("0.53.48", s.activeVersion())
+        assertEquals(1, s.counters.unpack)
+        val next = store(new, build = 190)
+        next.bootstrapIfNeeded()
+        assertEquals("fast", next.lastPath)
     }
 
-    // 4 same version, different bytes, same build (QA) → pin change → repaired.
+    // 4 same version, different bytes, same build → pin change → repaired.
     @Test
     fun sameVersionDifferentBytesSameBuildIsRepaired() {
-        for (release in listOf(false, true)) {
-            root.deleteRecursively(); root.mkdirs()
-            val a = pkg("0.53.48", extra = "a")
-            store(a, release).bootstrapIfNeeded()
-            val b = pkg("0.53.48", extra = "b")
-            val s = store(b, release)
-            s.bootstrapIfNeeded()
-            assertEquals("zip-changed", s.lastReason)
-            assertEquals(b.content, s.contentDigest(s.activeDir))
-            assertEquals(b.sha, s.verifiedActiveZipSha256())
-        }
-    }
-
-    // 5 embedded older: store repairs; release keeps a verified OTA active (record present).
-    @Test
-    fun olderEmbeddedRepairsStoreButKeepsVerifiedOtaOnRelease() {
-        val newer = pkg("0.53.48")
-        store(newer, release = false).bootstrapIfNeeded()
-        val older = pkg("0.53.40")
-        val s = store(older, release = false)
-        s.bootstrapIfNeeded()
-        assertEquals("0.53.40", s.activeVersion())
-
         root.deleteRecursively(); root.mkdirs()
-        val r = store(older, release = true)
-        r.bootstrapIfNeeded()
-        val otaZip = tmp.newFile("ota.zip").apply { writeBytes(zipOf("0.53.50", "ota")) }
-        OtaTestSigner.stage(r, otaZip, "0.53.50")
-        val afterOta = store(older, release = true)
-        afterOta.bootstrapIfNeeded() // staging promoted after the comparison
-        assertEquals("0.53.50", afterOta.activeVersion())
-        // Order: embedded-vs-active needs no comparison (identical), then one staging comparison. Promoting staging
-        // first would classify the result as OTA and add an embedded-vs-OTA comparison (compare=2, kept-verified-newer-ota).
-        assertEquals(1, afterOta.counters.compare)
-        assertEquals("promoted-ota", ColdStartRecordFile(root).read()?.decision)
-        val again = store(older, release = true)
-        again.bootstrapIfNeeded()
-        assertEquals("fast", again.lastPath)
-        assertEquals("0.53.50", again.activeVersion())
-        assertEquals(sha256(otaZip.readBytes()), again.verifiedActiveZipSha256())
-        recordFile().delete()
-        val full = store(older, release = true)
-        full.bootstrapIfNeeded()
-        assertEquals("0.53.50", full.activeVersion()) // same-or-older embedded: verified OTA kept
-        assertEquals(1, full.counters.compare)
-        assertEquals("embedded-older-ignored", ColdStartRecordFile(root).read()?.decision)
+        val a = pkg("0.53.48", extra = "a")
+        store(a).bootstrapIfNeeded()
+        val b = pkg("0.53.48", extra = "b")
+        val s = store(b)
+        s.bootstrapIfNeeded()
+        assertEquals("zip-changed", s.lastReason)
+        assertEquals(b.content, s.contentDigest(s.activeDir))
+        assertEquals(b.sha, s.verifiedActiveZipSha256())
     }
 
     // 6 fingerprint sensitivity: same-size rewrite with mtime restored, delete, add, replace all change it.
     @Test
     fun fingerprintChangesOnSameSizeRewriteWithRestoredMtimeAndOnDeleteAddReplace() {
         val p = pkg("0.53.48")
-        store(p, release = false).bootstrapIfNeeded()
+        store(p).bootstrapIfNeeded()
         val active = File(root, "active")
         val ex = setOf(EmbeddedPwaBundleStore.LOADED_SHA_MARKER, EmbeddedPwaBundleStore.LOADED_CONTENT_MARKER)
         val f0 = bundleFingerprint(active, jvmStatter, ex)
@@ -233,7 +189,7 @@ class EmbeddedPwaColdStartTest {
         File(active, EmbeddedPwaBundleStore.LOADED_SHA_MARKER).writeText("x")
         assertEquals(f3, bundleFingerprint(active, jvmStatter, ex))
         // and a changed active is a fast-path miss
-        val s = store(p, release = false)
+        val s = store(p)
         s.bootstrapIfNeeded()
         assertEquals("fingerprint-changed", s.lastReason)
     }
@@ -242,7 +198,7 @@ class EmbeddedPwaColdStartTest {
     @Test
     fun damagedRecordsAreMissesAndAreRewritten() {
         val p = pkg("0.53.48")
-        store(p, release = false).bootstrapIfNeeded()
+        store(p).bootstrapIfNeeded()
         val good = recordFile().readText()
         val cases = listOf(
             good.substring(0, good.length / 2) to "parse-error",
@@ -251,98 +207,65 @@ class EmbeddedPwaColdStartTest {
         )
         for ((text, reason) in cases) {
             recordFile().writeText(text)
-            val s = store(p, release = false)
+            val s = store(p)
             s.bootstrapIfNeeded()
             assertEquals(reason, s.lastReason)
             assertNotNull(ColdStartRecordFile(root).read())
         }
         File(root, ColdStartRecord.TMP_NAME).writeText("stale")
-        val s = store(p, release = false)
+        val s = store(p)
         s.bootstrapIfNeeded()
         assertEquals("residue", s.lastReason)
         assertFalse(File(root, ColdStartRecord.TMP_NAME).exists())
-        assertEquals("fast", store(p, release = false).also { it.bootstrapIfNeeded() }.lastPath)
+        assertEquals("fast", store(p).also { it.bootstrapIfNeeded() }.lastPath)
     }
 
     // 8 delete-before-change: while active/ is being replaced, no record exists.
     @Test
     fun noRecordExistsWhileActiveIsReplaced() {
         val a = pkg("0.53.47")
-        store(a, release = false).bootstrapIfNeeded()
+        store(a).bootstrapIfNeeded()
         assertTrue(recordFile().isFile)
         val b = pkg("0.53.48")
         var recordSeenDuringReplace: Boolean? = null
-        val s = object : EmbeddedPwaBundleStore(root, { ByteArrayInputStream(b.zip) }, hashStore, false, b.sha, b.content, b.ver, 190, jvmStatter, "fit:1000", OtaTestSigner.keys) {
+        val s = object : EmbeddedPwaBundleStore(root, { ByteArrayInputStream(b.zip) }, hashStore, b.sha, b.content, b.ver, 190, jvmStatter, "fit:1000") {
             override fun onStoreReplaced(activeDir: File) { recordSeenDuringReplace = recordFile().exists() }
         }
         s.bootstrapIfNeeded()
         assertEquals(false, recordSeenDuringReplace)
         assertTrue(recordFile().isFile) // written after verification
-        // interrupted mid-swap on release: active gone, backup complete → full pass recovers and rewrites
-        root.deleteRecursively(); root.mkdirs()
-        store(b, release = true).bootstrapIfNeeded()
-        File(root, "active").renameTo(File(root, "backup"))
-        val r = store(b, release = true)
-        r.bootstrapIfNeeded()
-        assertEquals("full", r.lastPath)
-        assertEquals("0.53.48", r.activeVersion())
-        assertNotNull(ColdStartRecordFile(root).read())
     }
 
-    // 9 G5: active incomplete (missing script) with a complete backup is recovered before classification.
+    // 9 active incomplete (missing script): the store build replaces it from the bundled zip; no backup is used.
     @Test
-    fun interruptedSwapRecoversCompleteBackup() {
+    fun incompleteActiveIsReplacedFromTheBundledZip() {
         val p = pkg("0.53.48")
-        store(p, release = true).bootstrapIfNeeded()
+        store(p).bootstrapIfNeeded()
         val active = File(root, "active")
-        active.copyRecursively(File(root, "backup"))
         File(active, "static/js/main.js").delete()
-        val s = store(p, release = true)
+        val s = store(p)
         s.bootstrapIfNeeded()
         assertEquals("active-incomplete", s.lastReason)
         assertTrue(File(active, "static/js/main.js").isFile)
-        assertEquals(0, s.counters.unpack) // the recovered backup is the embedded package: kept
+        assertEquals(1, s.counters.unpack) // the bundled zip is unpacked and checked against the pin and the content constant
     }
 
-    // 10 release with staging present → full; a staged bundle not newer is deleted.
+    // 10 staging residue forces a full pass and is discarded: it is never a candidate.
     @Test
-    fun releaseStagingForcesFullPassAndStaleStagingIsDeleted() {
+    fun stagingResidueForcesFullPassAndIsDiscarded() {
         val p = pkg("0.53.48")
-        val s0 = store(p, release = true)
+        val s0 = store(p)
         s0.bootstrapIfNeeded()
-        // A leftover staging without a valid signed object (e.g. an old hash-only download) is never a candidate.
         EmbeddedPwaZip.unzip(ByteArrayInputStream(zipOf("0.53.60", "stale")), File(root, "staging"))
-        val s = store(p, release = true)
+        val s = store(p)
         s.bootstrapIfNeeded()
-        assertEquals("staging-present", s.lastReason)
+        assertEquals("residue", s.lastReason)
         assertFalse(File(root, "staging").exists())
         assertEquals(p.content, s.contentDigest(s.activeDir))
-        assertEquals("fast", store(p, release = true).also { it.bootstrapIfNeeded() }.lastPath)
+        assertEquals("fast", store(p).also { it.bootstrapIfNeeded() }.lastPath)
     }
 
-    // 11 promote: not strictly newer → refused; promotion deletes the record first.
-    @Test
-    fun promoteRequiresStrictlyNewerAndDeletesTheRecord() {
-        val p = pkg("0.53.48")
-        val s = store(p, release = true)
-        s.bootstrapIfNeeded()
-        val same = tmp.newFile("same.zip").apply { writeBytes(zipOf("0.53.48", "same")) }
-        val e = assertThrows(EmbeddedPwaBundleStore.OtaRejected::class.java) { OtaTestSigner.stage(s, same, "0.53.48") }
-        assertEquals(OtaVerdict.DOWNGRADE, e.verdict) // same version is never staged
-        assertTrue(recordFile().isFile)
-        val newer = tmp.newFile("newer.zip").apply { writeBytes(zipOf("0.53.49", "n")) }
-        OtaTestSigner.stage(s, newer, "0.53.49")
-        s.promoteStagingToActive()
-        assertFalse(recordFile().exists())
-        assertEquals("0.53.49", s.activeVersion())
-        val next = store(p, release = true)
-        next.bootstrapIfNeeded()
-        assertEquals("full", next.lastPath)
-        assertEquals("0.53.49", next.activeVersion())
-        assertEquals("fast", store(p, release = true).also { it.bootstrapIfNeeded() }.lastPath)
-    }
-
-    // 12 strict version parsing.
+    // 12 strict version parsing (PwaVersion is the only version rule left in the shell).
     @Test
     fun strictVersionParsing() {
         assertEquals(PwaVersion(0, 53, 48), PwaVersion.parse("0.53.48"))
@@ -351,21 +274,14 @@ class EmbeddedPwaColdStartTest {
             assertNull(bad, PwaVersion.parse(bad))
         }
         assertNull(PwaVersion.parse(null))
-        assertTrue(EmbeddedPwaBundleStore.isSemverNewer("0.53.47", "0.53.48"))
-        assertFalse(EmbeddedPwaBundleStore.isSemverNewer("0.53.48", "0.53.48"))
-        assertFalse(EmbeddedPwaBundleStore.isSemverNewer("0.53.47", "0.53.48-rc"))
-        assertFalse(EmbeddedPwaBundleStore.isSemverNewer("0.53.47-rc", "0.53.48"))
-        assertEquals(OtaCheckDecision.SKIP_ACTIVE_UNKNOWN, decideOtaCheck("0.53.48x", "0.53.49"))
-        assertEquals(OtaCheckDecision.NO_NEWER, decideOtaCheck("0.53.48", "0.53.49-rc"))
-        assertEquals(OtaCheckDecision.STAGE, decideOtaCheck("0.53.48", "0.53.49"))
     }
 
     // 13 bridge independence: tampering after a fast start loses trust and deletes the record; a forged record grants nothing.
     @Test
     fun recordNeverGrantsTrust() {
         val p = pkg("0.53.48")
-        store(p, release = false).bootstrapIfNeeded()
-        val s = store(p, release = false)
+        store(p).bootstrapIfNeeded()
+        val s = store(p)
         s.bootstrapIfNeeded()
         assertEquals("fast", s.lastPath)
         File(root, "active/static/js/main.js").writeText("// tampered after the fast start")
@@ -374,18 +290,18 @@ class EmbeddedPwaColdStartTest {
 
         // forged record that matches the tampered active's fingerprint and claims it is the embedded content
         root.deleteRecursively(); root.mkdirs()
-        store(p, release = false).bootstrapIfNeeded()
+        store(p).bootstrapIfNeeded()
         val rec = checkNotNull(ColdStartRecordFile(root).read())
         File(root, "active/static/js/main.js").writeText("// tampered")
         File(root, "active/update.json").writeText("""{"ver":"9.9.9","filename":"SilentPassUI-9.9.9.zip"}""") // "higher version"
         val fp = checkNotNull(bundleFingerprint(File(root, "active"), jvmStatter, setOf(EmbeddedPwaBundleStore.LOADED_SHA_MARKER, EmbeddedPwaBundleStore.LOADED_CONTENT_MARKER)))
         ColdStartRecordFile(root).write(rec.copy(activeFingerprint = fp))
-        val forged = store(p, release = false)
+        val forged = store(p)
         forged.bootstrapIfNeeded()
         assertEquals("fast", forged.lastPath) // page selection trusts the record...
         assertNull(forged.verifiedActiveZipSha256()) // ...the bridge does not
         assertFalse(recordFile().exists())
-        val repaired = store(p, release = false)
+        val repaired = store(p)
         repaired.bootstrapIfNeeded()
         assertEquals(p.sha, repaired.verifiedActiveZipSha256())
     }
@@ -403,15 +319,15 @@ class EmbeddedPwaColdStartTest {
         assertNotNull(PwaVersion.parse(BuildConfig.PWA_ZIP_VER))
     }
 
-    // 15 release: OTA active without a verified record is repaired; with a record it is kept and trusted (see 5).
+    // 15 an unrecorded foreign active is repaired to the bundled zip (store build).
     @Test
-    fun releaseOtaActiveWithoutRecordIsRepaired() {
+    fun unrecordedForeignActiveIsRepaired() {
         val p = pkg("0.53.48")
-        store(p, release = true).bootstrapIfNeeded()
+        store(p).bootstrapIfNeeded()
         val active = File(root, "active")
         active.deleteRecursively()
         EmbeddedPwaZip.unzip(ByteArrayInputStream(zipOf("0.53.60", "unrecorded")), active)
-        val s = store(p, release = true)
+        val s = store(p)
         s.bootstrapIfNeeded()
         assertEquals("0.53.48", s.activeVersion())
         assertEquals("repaired-unverifiable", ColdStartRecordFile(root).read()?.decision)
@@ -422,10 +338,10 @@ class EmbeddedPwaColdStartTest {
     @Test
     fun storePinMismatchFailsClosedEvenWithRecord() {
         val p = pkg("0.53.48")
-        store(p, release = false).bootstrapIfNeeded()
+        store(p).bootstrapIfNeeded()
         val other = pkg("0.53.48", extra = "other")
         // APK ZIP bytes differ from the pin baked into this build.
-        val s = EmbeddedPwaBundleStore(root, { ByteArrayInputStream(other.zip) }, hashStore, false, p.sha, p.content, p.ver, 190, jvmStatter, "fit:1000", OtaTestSigner.keys)
+        val s = EmbeddedPwaBundleStore(root, { ByteArrayInputStream(other.zip) }, hashStore, p.sha, p.content, p.ver, 190, jvmStatter, "fit:1000")
         // A fast hit never reads the ZIP, so force the full pass: change the active.
         File(root, "active/extra.txt").writeText("x")
         assertThrows(EmbeddedPwaBundleStore.BundleIntegrityException::class.java) { s.bootstrapIfNeeded() }
@@ -437,11 +353,11 @@ class EmbeddedPwaColdStartTest {
     @Test
     fun recordLivesOnlyAtTheRoot() {
         val p = pkg("0.53.48")
-        store(p, release = false).bootstrapIfNeeded()
+        store(p).bootstrapIfNeeded()
         val good = recordFile().readText()
         recordFile().delete()
         File(root, "active/${ColdStartRecord.FILE_NAME}").writeText(good)
-        val s = store(p, release = false)
+        val s = store(p)
         s.bootstrapIfNeeded()
         assertEquals("no-record", s.lastReason)
         assertTrue(recordFile().isFile)
@@ -451,11 +367,11 @@ class EmbeddedPwaColdStartTest {
     @Test
     fun buildChangeWithSameZipReusesRecordAndFastPathNeverOpensTheZip() {
         val p = pkg("0.53.48")
-        store(p, release = false, build = 189).bootstrapIfNeeded()
-        val s = store(p, release = false, build = 190)
+        store(p, build = 189).bootstrapIfNeeded()
+        val s = store(p, build = 190)
         s.bootstrapIfNeeded()
         assertEquals("fast", s.lastPath)
-        val noZip = store(p, release = false, build = 190, opener = { throw AssertionError("fast path opened the APK ZIP") })
+        val noZip = store(p, build = 190, opener = { throw AssertionError("fast path opened the APK ZIP") })
         noZip.bootstrapIfNeeded()
         assertEquals("fast", noZip.lastPath)
     }
@@ -464,23 +380,21 @@ class EmbeddedPwaColdStartTest {
     // unpacking when the content is intact), never a refusal; afterwards fast again.
     @Test
     fun inodeChangeFromRestoreIsARecomputationNotARefusal() {
-        for (release in listOf(false, true)) {
-            root.deleteRecursively(); root.mkdirs()
-            val p = pkg("0.53.48")
-            store(p, release).bootstrapIfNeeded()
-            val active = File(root, "active")
-            val moved = File(root.parentFile, "restore-${'$'}release")
-            active.copyRecursively(moved, overwrite = true) // new files = new inodes/ctimes, same bytes
-            active.deleteRecursively()
-            moved.copyRecursively(active)
-            moved.deleteRecursively()
-            val s = store(p, release)
-            s.bootstrapIfNeeded()
-            assertEquals("fingerprint-changed", s.lastReason)
-            assertEquals(0, s.counters.unpack)
-            assertEquals(p.sha, s.verifiedActiveZipSha256())
-            assertEquals("fast", store(p, release).also { it.bootstrapIfNeeded() }.lastPath)
-        }
+        root.deleteRecursively(); root.mkdirs()
+        val p = pkg("0.53.48")
+        store(p).bootstrapIfNeeded()
+        val active = File(root, "active")
+        val moved = File(root.parentFile, "restore")
+        active.copyRecursively(moved, overwrite = true) // new files = new inodes/ctimes, same bytes
+        active.deleteRecursively()
+        moved.copyRecursively(active)
+        moved.deleteRecursively()
+        val s = store(p)
+        s.bootstrapIfNeeded()
+        assertEquals("fingerprint-changed", s.lastReason)
+        assertEquals(0, s.counters.unpack)
+        assertEquals(p.sha, s.verifiedActiveZipSha256())
+        assertEquals("fast", store(p).also { it.bootstrapIfNeeded() }.lastPath)
     }
 
     // the embedded ZIP unpack refuses path traversal (zip slip) before writing outside bundled/.
@@ -499,8 +413,8 @@ class EmbeddedPwaColdStartTest {
     @Test
     fun fastPathPerformsNoDigestEvenWhenCalledRepeatedly() {
         val p = pkg("0.53.48")
-        store(p, release = true).bootstrapIfNeeded()
-        val s = store(p, release = true)
+        store(p).bootstrapIfNeeded()
+        val s = store(p)
         repeat(3) { s.bootstrapIfNeeded() }
         assertEquals("fast", s.lastPath)
         assertEquals(listOf(0, 0, 0, 0), counts(s))
@@ -511,7 +425,7 @@ class EmbeddedPwaColdStartTest {
     @Test
     fun trustCacheMissesOnSameSizeRewriteWithRestoredMtime() {
         val p = pkg("0.53.48")
-        val s = store(p, release = false)
+        val s = store(p)
         s.bootstrapIfNeeded()
         assertEquals(p.sha, s.verifiedActiveZipSha256())
         val before = s.counters.fullDigest
@@ -531,11 +445,11 @@ class EmbeddedPwaColdStartTest {
     @Test
     fun trustMismatchNotifiesShellOnceAndRetryRepairs() {
         val p = pkg("0.53.48")
-        store(p, release = false).bootstrapIfNeeded()
+        store(p).bootstrapIfNeeded()
         var notified = 0
         EmbeddedPwaBundleStore.trustMismatchListener = { notified++ }
         try {
-            val s = store(p, release = false)
+            val s = store(p)
             s.bootstrapIfNeeded()
             assertEquals("fast", s.lastPath)
             File(root, "active/static/js/main.js").writeText("// changed after start")
@@ -543,7 +457,7 @@ class EmbeddedPwaColdStartTest {
             assertNull(s.verifiedActiveZipSha256())
             assertEquals(1, notified)
             assertFalse(recordFile().exists())
-            val retry = store(p, release = false) // MainActivity.retryEmbeddedBootstrap → bootstrapIfNeeded
+            val retry = store(p) // MainActivity.retryEmbeddedBootstrap → bootstrapIfNeeded
             retry.bootstrapIfNeeded()
             assertEquals("full", retry.lastPath)
             assertEquals(1, retry.counters.unpack)
@@ -554,17 +468,17 @@ class EmbeddedPwaColdStartTest {
         }
     }
 
-    // an active kept without trust (e.g. APK ZIP unreadable) is not a mismatch: no page take-down loop.
+    // an unverified active with the APK ZIP unreadable is refused (nothing loaded) and is not a trust mismatch: no take-down loop.
     @Test
     fun untrustedKeptActiveDoesNotTriggerTakeDown() {
         val p = pkg("0.53.48")
-        store(p, release = true).bootstrapIfNeeded()
+        store(p).bootstrapIfNeeded()
         File(root, "active/static/extra.txt").writeText("not the embedded content")
         var notified = 0
         EmbeddedPwaBundleStore.trustMismatchListener = { notified++ }
         try {
-            val s = store(p, release = true, opener = { throw java.io.IOException("unreadable") })
-            s.bootstrapIfNeeded() // keeps the complete active, no record, no trust
+            val s = store(p, opener = { throw java.io.IOException("unreadable") })
+            assertThrows(EmbeddedPwaBundleStore.BundleIntegrityException::class.java) { s.bootstrapIfNeeded() } // store rule: unverified active is not loaded
             assertNull(s.verifiedActiveZipSha256())
             assertEquals(0, notified)
         } finally {
@@ -576,9 +490,9 @@ class EmbeddedPwaColdStartTest {
     @Test
     fun processWideDigestCountOnFastPathIsOne() {
         val p = pkg("0.53.48")
-        store(p, release = true).bootstrapIfNeeded()
+        store(p).bootstrapIfNeeded()
         val before = EmbeddedPwaBundleStore.processFullDigests
-        val s = store(p, release = true)
+        val s = store(p)
         s.bootstrapIfNeeded()
         assertEquals(before, EmbeddedPwaBundleStore.processFullDigests)
         s.verifiedActiveZipSha256()
@@ -606,4 +520,24 @@ class EmbeddedPwaColdStartTest {
 
     private fun sha256(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+    // ---- concurrency case C5 (bridge trust during a cold start; moved from the removed V2 suite) ----
+
+    @Test
+    fun c5BridgeCheckDuringColdStartWaitsAndNeverTrustsStale() {
+        repeat(10) { round ->
+            root.deleteRecursively(); root.mkdirs()
+            val p = pkg("0.53.48")
+            val s = store(p)
+            val start = CountDownLatch(1)
+            var seen: String? = "unset"
+            val t = Thread { start.await(); seen = s.verifiedActiveZipSha256() }
+            t.start()
+            start.countDown()
+            s.bootstrapIfNeeded()
+            t.join(10_000)
+            assertTrue("round $round: bridge saw $seen", seen == null || seen == p.sha)
+            assertEquals(p.sha, s.verifiedActiveZipSha256())
+        }
+    }
 }

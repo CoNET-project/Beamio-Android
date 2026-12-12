@@ -28,6 +28,7 @@ class NativeKeyImportTest {
 
     private val pmList = listOf(
         "prepareSystemCall", "cancelPreparedSystemCall", "startSystemCall", "reportIncomingSystemCall", "endSystemCall",
+        "voiceV4AcceptReceived", "voiceV4ResumeAnswer", "voiceV4Hangup", "voiceV4CreateOffer", "voiceV4DecryptInner",
         "clearOfflineChatAlerts", "notifyBackgroundChat", "postPgpCiphertext", // setNativeChatPgpSecrets removed
         "setNativeVoiceRelayNodes", "setNativeSiNodeRoster", "chatModuleSignResponse", "bindPushIdentity",
         "registerPushDeviceHttp", "saveRecoveryQrToPhotos", "scanRecoveryQr",
@@ -69,11 +70,22 @@ class NativeKeyImportTest {
     fun everyGatedEntryChecksTheGateFirst() {
         val src = File("src/main/java/com/beamio/app/MainActivity.kt").readText()
         for (e in ShellNoKeyGate.GATED) {
+            if (e in setOf("voiceV4CreateOffer", "voiceV4DecryptInner", "voiceV4AcceptReceived", "voiceV4ResumeAnswer", "voiceV4Hangup")) {
+                val handler = src.substringAfter("private fun answerVoiceV4R6(").substringBefore("\n    }")
+                assertTrue(e, handler.indexOf("ShellNoKeyGate.answer(call.action)") in 0 until handler.indexOf("\"$e\""))
+                continue
+            }
             // the sensitive entries are plain `open fun` on the base bridge (reached via window.BeamioShell / the legacy subclass).
             val m = Regex("(?:@JavascriptInterface\\s+fun|open fun) $e\\([^)]*\\)[^{\\n]*\\{\\n([^\\n]*)\\n").find(src)
             checkNotNull(m) { "no bridge entry $e" }
             // Boolean entries (startNativeVoiceMic) return false; the others return Unit.
             val first = m.groupValues[1].trim()
+            if (e == "prepareSystemCall") {
+                // C1: the gate still runs first, inside preparedDialRefused, which answers a dialer reply when the page sent a prepareId.
+                assertEquals(e, "if (preparedDialRefused(json)) return", first)
+                assertTrue(e, src.contains("private fun preparedDialRefused(") && src.contains("ShellNoKeyGate.answer(\"prepareSystemCall\")"))
+                continue
+            }
             assertTrue(e, first == "if (shellNoKey(\"$e\")) return" || first == "if (shellNoKey(\"$e\")) return false")
         }
         println("EVIDENCE gate-first-statement entries=${ShellNoKeyGate.GATED.size}")

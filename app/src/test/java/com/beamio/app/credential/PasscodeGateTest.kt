@@ -41,7 +41,7 @@ class PasscodeGateTest {
 
     @Test fun untrustedPasscodeRequestIsNotTrusted() {
         val b = body("passcodeUnlock", "passcode" to "123456")
-        assertEquals("not_trusted", refuseError(WalletCredentialGate.checkRequest(b, WalletCredentialGate.Verdict.NO_MANIFEST_CAPABILITY)))
+        assertEquals("not_trusted", refuseError(WalletCredentialGate.checkRequest(b, WalletCredentialGate.Verdict.SDK_NOT_DECLARED)))
     }
 
     @Test fun replyWithPasscodeFieldIsRefused() {

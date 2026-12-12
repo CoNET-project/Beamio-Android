@@ -18,8 +18,9 @@ class LegacyStoreReportShellTest {
         assertEquals(LegacyStoreReport.ABSENT, LegacyStoreReportShell.valueFor(root))
     }
 
+    /** An old-origin directory reports unreadable before the WebView at every start: nothing defers the report to a first run. */
     @Test
-    fun oldOriginDirectoryIsUnreadableNeverFound() {
+    fun oldOriginDirectoryReportsUnreadableBeforeTheWebView() {
         val root = tmp.newFolder("app_webview")
         File(root, "Default/IndexedDB/${LegacyStoreReportShell.OLD_ORIGIN_DIR}").mkdirs()
         assertEquals(LegacyStoreReport.UNREADABLE, LegacyStoreReportShell.valueFor(root))

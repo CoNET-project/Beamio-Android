@@ -1,0 +1,181 @@
+package com.beamio.app
+
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import com.beamio.app.embedded.EmbeddedPwaHost
+import network.conet.chat.BeamioChatPgpStore
+import network.conet.chat.BeamioConetChatCallSignal
+import org.json.JSONObject
+
+/**
+ * Cold-wake gate. The only check is the embedded proof: the active bundle must be the one this APK
+ * bootstrapped from its bundled zip, with its markers present. A missing proof returns null, and the caller falls back to legacy.
+ */
+internal object VoiceV4PwaCompatibility {
+    fun canWake(context: Context): Boolean =
+        EmbeddedPwaHost(context).bundleStore.verifyActiveEmbeddedForColdWake() != null
+}
+
+/** The call and its original system Answer are held in process memory until the PWA can adopt them. */
+internal class VoiceV4ColdOfferSlot {
+    enum class Answer { ACCEPTED, DUPLICATE, STALE, NOT_PENDING }
+
+    companion object {
+        fun body(offer: JSONObject, account: String): JSONObject = JSONObject().put("proto", 4)
+            .put("callId", offer.getString("callId")).put("sessionId", offer.getString("sessionId"))
+            .put("peerAddress", offer.getString("from")).put("to", account).put("offer", offer)
+    }
+
+    private data class Pending(val body: JSONObject, val deadline: Long, var answered: Boolean = false)
+    private var pending: Pending? = null
+
+    @Synchronized fun offer(body: JSONObject, deadline: Long, admit: () -> Boolean): Boolean {
+        if (pending != null || !admit()) return false
+        pending = Pending(body, deadline)
+        return true
+    }
+
+    @Synchronized fun owns(callId: String, sessionId: String): Boolean =
+        pending?.body?.let { it.opt("sessionId") == sessionId &&
+            (it.opt("callId") == callId || it.opt("sessionId") == callId) } == true
+
+    @Synchronized fun canRing(callId: String, sessionId: String, account: String?, now: Long): Boolean {
+        val item = pending ?: return false
+        return owns(callId, sessionId) && item.live(account, now) && !item.answered
+    }
+
+    @Synchronized fun answer(callId: String, sessionId: String, account: String?, now: Long, ended: Boolean): Answer {
+        val item = pending ?: return Answer.NOT_PENDING
+        if (!owns(callId, sessionId)) return Answer.NOT_PENDING
+        if (ended || !item.live(account, now)) return Answer.STALE
+        if (item.answered) return Answer.DUPLICATE
+        item.answered = true
+        return Answer.ACCEPTED
+    }
+
+    private fun Pending.live(account: String?, now: Long): Boolean =
+        account != null && body.opt("to") == account && now < deadline
+
+    @Synchronized fun snapshot(account: String, now: Long): Pair<JSONObject, Boolean>? = pending?.takeIf {
+        it.live(account, now)
+    }?.let { JSONObject(it.body.toString()) to it.answered }
+
+    @Synchronized fun clear(callId: String, sessionId: String): Boolean {
+        if (!owns(callId, sessionId)) return false
+        pending = null
+        return true
+    }
+
+    /** The caller of the held offer, only when both identifiers match exactly (read-only). */
+    @Synchronized fun peerFor(callId: String, sessionId: String): String? =
+        pending?.body?.takeIf { it.opt("callId") == callId && it.opt("sessionId") == sessionId }
+            ?.optString("peerAddress")?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+}
+
+internal object VoiceV4ColdOffer {
+    private val slot = VoiceV4ColdOfferSlot()
+    private var offers: VoiceOfferDedupeStore? = null
+    private val main = Handler(Looper.getMainLooper())
+    private val mailbox = java.util.concurrent.Executors.newSingleThreadExecutor { task ->
+        Thread(task, "voice-v4-inbox").apply { isDaemon = true }
+    }
+
+    fun observe(context: Context, payload: JSONObject, admission: VoiceV4Admission) {
+        val event = payload.optJSONObject("event") ?: return
+        if (event.opt("type") != "event:message") return
+        val message = event.optJSONObject("payload") ?: return
+        if (message.opt("plain") != false) return
+        val line = message.opt("line") as? String ?: return
+        val signal = BeamioConetChatCallSignal.classify(line) ?: return
+        if (signal.kind != "offer") return
+        val offer = signal.signalJson?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return
+        if (offer.opt("proto") != 4 || message.opt("from") != offer.opt("from")) return
+        observeFetched(context, offer, admission)
+    }
+
+    /** Second delivery path: the same armor recovered from the recipient's voice offer index. */
+    fun observeFetched(context: Context, verified: JSONObject, admission: VoiceV4Admission) {
+        val app = context.applicationContext
+        mailbox.execute { retain(app, verified, admission) }
+    }
+
+    private fun retain(app: Context, offer: JSONObject, admission: VoiceV4Admission) {
+        if (!VoiceV4PwaCompatibility.canWake(app)) return
+        val account = currentAccount(app) ?: return
+        val now = System.currentTimeMillis()
+        // Order: verify → busy → key (silent via other errors) → relay key check (A1-1).
+        val offerError = admission.offerError(offer, account, now)
+        if (offerError != null && offerError != RELAY_KEY_CHECK_FAILED) return
+        val callId = offer.getString("callId")
+        val sessionId = offer.getString("sessionId")
+        val signer = offer.getString("from")
+        val deadline = minOf(offer.getLong("expiresAt"), offer.getLong("createdAt") + 60_000L)
+        if (now >= deadline || MainActivity.ownsVoiceV4(callId, sessionId) ||
+            BeamioTelecomService.wasVoiceV4Ended(app, callId, sessionId) ||
+            BeamioIncomingPushGate.endPushSeen(callId, sessionId)) return
+        if (BeamioTelecomService.hasLiveCall() || BeamioTelecomService.hasRingingCall()) {
+            VoiceV4PreconnectRejects.rejectBusy(app, offer, now)
+            return
+        }
+        if (offerError == RELAY_KEY_CHECK_FAILED) {
+            // A1-1: no ring, no cache, host sends declined once (I-6), mark local ended.
+            VoiceV4PreconnectRejects.declineByUser(app, offer, now)
+            BeamioTelecomService.endVoiceV4(app, callId, sessionId)
+            return
+        }
+        if (!slot.offer(VoiceV4ColdOfferSlot.body(offer, account), deadline) {
+            if (BeamioTelecomService.hasLiveCall() || BeamioTelecomService.hasRingingCall()) return@offer false
+            val store = offers ?: VoiceOfferDedupeStore(java.io.File(app.filesDir, "voice_v4_offer_dedupe.json"),
+                System::currentTimeMillis).also { offers = it }
+            store.admitOffer(signer, signer, callId, sessionId, offer.getLong("createdAt"),
+                offer.getLong("expiresAt")) is VoiceOfferAdmission.Verdict.Admit
+        }) return
+        // The user's pre-connect decline is prepared now, kept in memory, and sent only on a user decline.
+        VoiceV4PreconnectRejects.presealRinging(app, offer)
+        main.post {
+            val activeAccount = currentAccount(app)
+            if (activeAccount != account) {
+                if (!MainActivity.managesVoiceV4(callId, sessionId) && clear(callId, sessionId))
+                    BeamioTelecomService.endVoiceV4(app, callId, sessionId)
+                return@post
+            }
+            if (slot.canRing(callId, sessionId, activeAccount, System.currentTimeMillis()) &&
+                !BeamioTelecomService.wasVoiceV4Ended(app, callId, sessionId) &&
+                !BeamioIncomingPushGate.endPushSeen(callId, sessionId)) {
+                BeamioTelecomService.reportIncoming(app, callId, signer, "", sessionId)
+                MainActivity.adoptColdVoiceV4()
+                MainActivity.requestMailboxWake()
+            }
+        }
+        main.postDelayed({
+            if (!MainActivity.managesVoiceV4(callId, sessionId) && clear(callId, sessionId))
+                BeamioTelecomService.endVoiceV4(app, callId, sessionId)
+        }, deadline - now)
+    }
+
+    fun owns(callId: String, sessionId: String) = slot.owns(callId, sessionId)
+    fun answer(context: Context, callId: String, sessionId: String) =
+        slot.answer(callId, sessionId, currentAccount(context), System.currentTimeMillis(),
+            BeamioIncomingPushGate.endPushSeen(callId, sessionId))
+
+    private fun currentAccount(context: Context) = BeamioChatPgpStore.load(context)?.eoa?.trim()?.lowercase()
+
+    fun snapshot(account: String) = slot.snapshot(account, System.currentTimeMillis())?.takeUnless { (body, _) ->
+        BeamioIncomingPushGate.endPushSeen(body.getString("callId"), body.getString("sessionId"))
+    }
+    fun clear(callId: String, sessionId: String): Boolean = slot.clear(callId, sessionId).also { cleared ->
+        if (cleared) VoiceV4PreconnectRejects.forget(callId, sessionId)
+    }
+
+    /** The verified caller of the cold offer for this exact call, or null. */
+    fun peerFor(callId: String, sessionId: String): String? = slot.peerFor(callId, sessionId)
+
+    /** The held cold offer of this exact call while it is not answered (read-only). */
+    fun heldOffer(context: Context, callId: String, sessionId: String): JSONObject? {
+        val account = currentAccount(context) ?: return null
+        val (body, answered) = slot.snapshot(account, System.currentTimeMillis()) ?: return null
+        if (answered || body.opt("callId") != callId || body.opt("sessionId") != sessionId) return null
+        return body.optJSONObject("offer")
+    }
+}

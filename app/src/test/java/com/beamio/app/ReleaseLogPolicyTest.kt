@@ -15,7 +15,7 @@ class ReleaseLogPolicyTest {
     @Test
     fun releaseConsumesConsoleMessagesAndDebugKeepsTheDefault() {
         assertTrue("release/store (BuildConfig.DEBUG=false) must consume", ReleaseLogPolicy.consumeConsoleMessage(debug = false))
-        assertFalse("debug/debugqa keep the WebView default", ReleaseLogPolicy.consumeConsoleMessage(debug = true))
+        assertFalse("debug keeps the WebView default", ReleaseLogPolicy.consumeConsoleMessage(debug = true))
     }
 
     @Test

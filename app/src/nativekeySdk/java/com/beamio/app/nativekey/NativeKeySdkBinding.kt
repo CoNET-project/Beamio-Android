@@ -3,8 +3,6 @@ package com.beamio.app.nativekey
 import android.content.Context
 import network.conet.chat.nativekey.NativeAccountCreate
 import network.conet.chat.nativekey.NativeAccountCreateHost
-import network.conet.chat.nativekey.NativeRecovery
-import network.conet.chat.nativekey.NativeRecoveryHost
 import network.conet.chat.nativekey.NativeWallet
 import network.conet.chat.nativekey.NativeWalletVault
 
@@ -30,10 +28,7 @@ object NativeKeySdkBinding {
             NativeKeyBackends.current = SdkBackend(app)
             // 0.2.27 has no native import page (spec r2.3 41(1): nativeImportOpen removed; the typed-input import is internal only).
             // The shell keeps its own import route; the SDK has no launcher to set (see SdkBackend).
-            // QA: recovery by recovery code (spec r3u 25.42, path A). Its own page; never the import page.
-            NativeRecoveryBackends.current = SdkRecoveryBackend(app)
-            NativeRecoveryHost.launcher = { NativeRecoveryRoute.open() }
-            // QA: native account create (SDK 0.2.15, spec r3w 25.46). Its own page.
+            // Native account create (SDK 0.2.15, spec r3w 25.46). Its own page.
             NativeAccountCreateBackends.current = SdkCreateBackend(app)
             NativeAccountCreateHost.launcher = { NativeAccountCreateRoute.open() }
             // Plan N (SDK 0.2.16 r3bh): first-run import from P and the page bridge handler.
@@ -53,50 +48,6 @@ object NativeKeySdkBinding {
         override fun importPrivateKey(raw: String): ImportCode = ImportCode.NOT_SUPPORTED
 
         override fun importMnemonic(raw: String): ImportCode = ImportCode.NOT_SUPPORTED
-    }
-
-    /** SDK 0.2.11 paths A and B. Secrets go to the SDK only; both copies are wiped. Waits for the SDK's callback. */
-    private class SdkRecoveryBackend(private val app: Context) : NativeRecoveryBackend {
-        override val supported = true
-
-        private fun await(start: ((network.conet.chat.nativekey.RecoveryOutcome) -> Unit) -> Unit): RecoveryOutcome {
-            val done = java.util.concurrent.CountDownLatch(1)
-            var out = RecoveryOutcome(RecoveryCode.NETWORK_ERROR)
-            start { o ->
-                out = RecoveryOutcome(RecoveryCode.fromWire(o.code), o.eoa, o.cooldownSec)
-                done.countDown()
-            }
-            if (!done.await(90, java.util.concurrent.TimeUnit.SECONDS)) return RecoveryOutcome(RecoveryCode.NETWORK_ERROR)
-            return out
-        }
-
-        override fun recover(recoveryCode: CharArray): RecoveryOutcome {
-            // UTF-8 of the typed text (the page may send any characters within the byte limit; the engine checks the format).
-            // An unpaired surrogate becomes U+FFFD. Both the encoder buffer and the copy are wiped.
-            val buf = java.nio.charset.StandardCharsets.UTF_8.newEncoder()
-                .onMalformedInput(java.nio.charset.CodingErrorAction.REPLACE)
-                .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPLACE)
-                .replaceWith(byteArrayOf(0xEF.toByte(), 0xBF.toByte(), 0xBD.toByte()))
-                .encode(java.nio.CharBuffer.wrap(recoveryCode))
-            val bytes = ByteArray(buf.remaining()).also { buf.get(it) }
-            if (buf.hasArray()) buf.array().fill(0)
-            return try {
-                await { cb -> NativeRecovery.restoreWithRecoveryCode(app, bytes, cb) }
-            } finally {
-                bytes.fill(0)
-            }
-        }
-
-        override fun recoverWithPassword(accountName: String, password: CharArray): RecoveryOutcome {
-            val pw = password.copyOf()
-            return try {
-                await { cb -> NativeRecovery.restoreWithAccountPassword(app, accountName, pw, cb) }
-            } finally {
-                pw.fill('\u0000')
-            }
-        }
-
-        override fun cancel() = NativeRecoveryHost.pageClosed()
     }
 
     /** SDK 0.2.15: the SDK generates, stores and reads back the key and sends the result to the web page itself. */

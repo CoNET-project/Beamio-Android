@@ -8,6 +8,7 @@ import network.conet.chat.BeamioChatWalletKeyStore
 import network.conet.chat.BeamioConetChatSignBroker
 import network.conet.chat.BeamioOpenPgpHost
 import network.conet.chat.BeamioSiCipherPost
+import network.conet.chat.BeamioSiEndpoint
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -245,13 +246,10 @@ object BeamioVoiceV3 {
         @Volatile private var cache: List<Relay>? = null
         @Volatile private var dir: File? = null
 
-        @Volatile private var qaDebuggable = false
-
         fun attach(context: Context) {
             val app = context.applicationContext
             appContext = app
             dir = app.filesDir
-            qaDebuggable = (app.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
         }
 
         private fun file(): File? = dir?.let { File(it, "beamio-voice-relays.json") }
@@ -263,10 +261,10 @@ object BeamioVoiceV3 {
             for (i in 0 until rows.length()) {
                 val n = rows.optJSONObject(i) ?: continue
                 val ip = BeamioSiCipherPost.normalizeIp(n.optString("ip")) ?: continue
-                val domain = n.optString("domain").trim().uppercase()
+                val domain = n.optString("domain")
                 val armor = n.optString("armor")
-                if (domain.isEmpty() || !armor.contains("BEGIN PGP PUBLIC KEY")) continue
-                out.add(Relay(domain, ip, armor))
+                if (BeamioSiEndpoint.host(domain) == null || !armor.contains("BEGIN PGP PUBLIC KEY")) continue
+                out.add(Relay(domain.uppercase(), ip, armor))
             }
             if (out.isEmpty()) return
             synchronized(lock) { cache = out }
@@ -284,7 +282,11 @@ object BeamioVoiceV3 {
                 val arr = runCatching { JSONArray(text) }.getOrNull() ?: return emptyList()
                 val loaded = (0 until arr.length()).mapNotNull { i ->
                     val o = arr.optJSONObject(i) ?: return@mapNotNull null
-                    Relay(o.optString("domain"), o.optString("ip"), o.optString("armor"))
+                    val domain = o.optString("domain")
+                    val ip = BeamioSiCipherPost.normalizeIp(o.optString("ip")) ?: return@mapNotNull null
+                    val armor = o.optString("armor")
+                    if (BeamioSiEndpoint.host(domain) == null || !armor.contains("BEGIN PGP PUBLIC KEY")) null
+                    else Relay(domain.uppercase(), ip, armor)
                 }
                 cache = loaded
                 return loaded
@@ -301,14 +303,7 @@ object BeamioVoiceV3 {
         /** A random relay that is none of [excludeIps] and serves none of [excludeArmors]. */
         fun pick(excludeIps: Set<String>, excludeArmors: List<String>): Relay? {
             val avoid = excludeArmors.map { norm(it) }.filter { it.isNotEmpty() }.toSet()
-            var pool = all().filter { it.ip !in excludeIps && norm(it.armor) !in avoid }
-            // Debuggable (QA) builds only: pin relays to canary nodes listed in
-            // files/beamio-qa-voice-relays (comma-separated route key IDs).
-            if (qaDebuggable) {
-                val allow = runCatching { dir?.let { File(it, "beamio-qa-voice-relays").readText() } }.getOrNull()
-                    ?.split(',', '\n')?.map { it.trim().uppercase() }?.filter { it.isNotEmpty() }?.toSet()
-                if (!allow.isNullOrEmpty()) pool = pool.filter { it.domain in allow }
-            }
+            val pool = all().filter { it.ip !in excludeIps && norm(it.armor) !in avoid }
             // Prefer a relay the SDK pool saw alive lately (answers at once); still random.
             val warm = network.conet.chat.BeamioEntryPool.warmIps()
             return pool.filter { it.ip in warm }.randomOrNull() ?: pool.randomOrNull()

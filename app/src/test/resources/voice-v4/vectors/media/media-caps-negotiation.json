@@ -1,0 +1,785 @@
+{
+  "source": "CONTRACT-V4 §3A.4",
+  "cases": [
+    {
+      "id": "both-full-capability",
+      "cite": "§3A.4 both full",
+      "local": {
+        "audioCodecs": [
+          {
+            "codec": "opus"
+          },
+          {
+            "codec": "bpcm"
+          }
+        ],
+        "videoCodecs": [
+          {
+            "codec": "h264"
+          },
+          {
+            "codec": "vp8"
+          },
+          {
+            "codec": "bjp2"
+          }
+        ],
+        "videoMaxFrag": 4,
+        "videoMaxEdge": 480,
+        "video": 3
+      },
+      "remote": {
+        "audioCodecs": [
+          {
+            "codec": "opus"
+          },
+          {
+            "codec": "bpcm"
+          }
+        ],
+        "videoCodecs": [
+          {
+            "codec": "h264"
+          },
+          {
+            "codec": "vp8"
+          },
+          {
+            "codec": "bjp2"
+          }
+        ],
+        "videoMaxFrag": 4,
+        "videoMaxEdge": 480,
+        "video": 3
+      },
+      "expect": {
+        "audioSend": "opus",
+        "videoSend": "h264",
+        "videoMaxFrag": 4,
+        "videoMaxEdge": 480
+      },
+      "result": {
+        "audioSend": "opus",
+        "videoSend": "h264",
+        "videoMaxFrag": 4,
+        "videoMaxEdge": 480,
+        "transitional": false,
+        "remoteVideoVersion": 3
+      }
+    },
+    {
+      "id": "caps-not-yet-bpcm-bjp2",
+      "cite": "§3A.4 remote null → BPCM/BJP2",
+      "local": {
+        "audioCodecs": [
+          {
+            "codec": "opus"
+          },
+          {
+            "codec": "bpcm"
+          }
+        ],
+        "videoCodecs": [
+          {
+            "codec": "h264"
+          },
+          {
+            "codec": "bjp2"
+          }
+        ],
+        "videoMaxFrag": 4,
+        "videoMaxEdge": 480,
+        "video": 3
+      },
+      "remote": null,
+      "expect": {
+        "audioSend": "bpcm",
+        "videoSend": "bjp2",
+        "transitional": true
+      },
+      "result": {
+        "audioSend": "bpcm",
+        "videoSend": "bjp2",
+        "videoMaxFrag": 4,
+        "videoMaxEdge": 480,
+        "transitional": true,
+        "reason": "remote_caps_null"
+      }
+    },
+    {
+      "id": "remote-bjp2-only",
+      "cite": "§3A.4 one side bjp2",
+      "local": {
+        "audioCodecs": [
+          {
+            "codec": "opus"
+          },
+          {
+            "codec": "bpcm"
+          }
+        ],
+        "videoCodecs": [
+          {
+            "codec": "h264"
+          },
+          {
+            "codec": "bjp2"
+          }
+        ],
+        "video": 3
+      },
+      "remote": {
+        "audioCodecs": [
+          {
+            "codec": "opus"
+          }
+        ],
+        "videoCodecs": [
+          {
+            "codec": "bjp2"
+          }
+        ],
+        "video": 3
+      },
+      "expect": {
+        "audioSend": "opus",
+        "videoSend": "bjp2"
+      },
+      "result": {
+        "audioSend": "opus",
+        "videoSend": "bjp2",
+        "videoMaxFrag": 4,
+        "videoMaxEdge": 480,
+        "transitional": true,
+        "remoteVideoVersion": 3
+      }
+    },
+    {
+      "id": "remote-video-v2-fallback-bjp2",
+      "cite": "§3A.4 video=2 → BJP2 not BV01",
+      "local": {
+        "audioCodecs": [
+          {
+            "codec": "opus"
+          }
+        ],
+        "videoCodecs": [
+          {
+            "codec": "h264"
+          },
+          {
+            "codec": "bjp2"
+          }
+        ],
+        "video": 3
+      },
+      "remote": {
+        "audioCodecs": [
+          {
+            "codec": "opus"
+          }
+        ],
+        "video": 2,
+        "videoCodecs": [
+          {
+            "codec": "h264"
+          },
+          {
+            "codec": "bjp2"
+          }
+        ]
+      },
+      "expect": {
+        "audioSend": "opus",
+        "videoSend": "bjp2",
+        "remoteVideoVersion": 2
+      },
+      "result": {
+        "audioSend": "opus",
+        "videoSend": "bjp2",
+        "videoMaxFrag": 4,
+        "videoMaxEdge": 480,
+        "transitional": true,
+        "remoteVideoVersion": 2
+      }
+    },
+    {
+      "id": "local-opus-bpcm-remote-missing-audio-codecs",
+      "cite": "§3A.3 missing audioCodecs → bpcm",
+      "local": {
+        "audioCodecs": [
+          {
+            "codec": "opus"
+          },
+          {
+            "codec": "bpcm"
+          }
+        ],
+        "videoCodecs": [
+          {
+            "codec": "bjp2"
+          }
+        ],
+        "video": 3
+      },
+      "remote": {
+        "videoCodecs": [
+          {
+            "codec": "bjp2"
+          }
+        ],
+        "video": 3
+      },
+      "expect": {
+        "audioSend": "bpcm",
+        "videoSend": "bjp2"
+      },
+      "result": {
+        "audioSend": "bpcm",
+        "videoSend": "bjp2",
+        "videoMaxFrag": 4,
+        "videoMaxEdge": 480,
+        "transitional": true,
+        "remoteVideoVersion": 3
+      }
+    },
+    {
+      "id": "ignore-legacy-audio-videoversion-keys",
+      "cite": "§3A.3 locked audioCodecs[]/videoCodecs[] only — ignore audio[] / videoVersion",
+      "local": {
+        "audioCodecs": [
+          {
+            "codec": "opus"
+          },
+          {
+            "codec": "bpcm"
+          }
+        ],
+        "videoCodecs": [
+          {
+            "codec": "h264"
+          },
+          {
+            "codec": "bjp2"
+          }
+        ],
+        "video": 3,
+        "audio": [
+          {
+            "codec": "bpcm"
+          }
+        ],
+        "videoVersion": 2
+      },
+      "remote": {
+        "audioCodecs": [
+          {
+            "codec": "opus"
+          }
+        ],
+        "videoCodecs": [
+          {
+            "codec": "h264"
+          }
+        ],
+        "video": 3,
+        "audio": [
+          {
+            "codec": "bpcm"
+          }
+        ],
+        "videoVersion": 2
+      },
+      "expect": {
+        "audioSend": "opus",
+        "videoSend": "h264"
+      },
+      "result": {
+        "audioSend": "opus",
+        "videoSend": "h264",
+        "videoMaxFrag": 4,
+        "videoMaxEdge": 480,
+        "transitional": false,
+        "remoteVideoVersion": 3
+      }
+    },
+    {
+      "id": "videoMaxFrag-min",
+      "cite": "§3A.4 take min frag",
+      "local": {
+        "audioCodecs": [
+          {
+            "codec": "opus"
+          }
+        ],
+        "videoCodecs": [
+          {
+            "codec": "h264"
+          }
+        ],
+        "videoMaxFrag": 4,
+        "video": 3
+      },
+      "remote": {
+        "audioCodecs": [
+          {
+            "codec": "opus"
+          }
+        ],
+        "videoCodecs": [
+          {
+            "codec": "h264"
+          }
+        ],
+        "videoMaxFrag": 2,
+        "video": 3
+      },
+      "expect": {
+        "audioSend": "opus",
+        "videoSend": "h264",
+        "videoMaxFrag": 2
+      },
+      "result": {
+        "audioSend": "opus",
+        "videoSend": "h264",
+        "videoMaxFrag": 2,
+        "videoMaxEdge": 480,
+        "transitional": false,
+        "remoteVideoVersion": 3
+      }
+    },
+    {
+      "id": "videoMaxEdge-min-320-vs-480",
+      "cite": "§3A.4 take min edge",
+      "local": {
+        "audioCodecs": [
+          {
+            "codec": "opus"
+          }
+        ],
+        "videoCodecs": [
+          {
+            "codec": "h264"
+          }
+        ],
+        "videoMaxEdge": 320,
+        "video": 3
+      },
+      "remote": {
+        "audioCodecs": [
+          {
+            "codec": "opus"
+          }
+        ],
+        "videoCodecs": [
+          {
+            "codec": "h264"
+          }
+        ],
+        "videoMaxEdge": 480,
+        "video": 3
+      },
+      "expect": {
+        "audioSend": "opus",
+        "videoSend": "h264",
+        "videoMaxEdge": 320
+      },
+      "result": {
+        "audioSend": "opus",
+        "videoSend": "h264",
+        "videoMaxFrag": 4,
+        "videoMaxEdge": 320,
+        "transitional": false,
+        "remoteVideoVersion": 3
+      }
+    },
+    {
+      "id": "remote-degraded-remove-h264",
+      "cite": "§3A.4 two-step degrade + keyframe from firstKeyframeRequiredAfterNegotiate",
+      "steps": [
+        {
+          "local": {
+            "audioCodecs": [
+              {
+                "codec": "opus"
+              }
+            ],
+            "videoCodecs": [
+              {
+                "codec": "h264"
+              },
+              {
+                "codec": "vp8"
+              }
+            ],
+            "video": 3
+          },
+          "remote": {
+            "audioCodecs": [
+              {
+                "codec": "opus"
+              }
+            ],
+            "videoCodecs": [
+              {
+                "codec": "h264"
+              },
+              {
+                "codec": "vp8"
+              }
+            ],
+            "video": 3
+          },
+          "expect": {
+            "audioSend": "opus",
+            "videoSend": "h264"
+          }
+        },
+        {
+          "local": {
+            "audioCodecs": [
+              {
+                "codec": "opus"
+              }
+            ],
+            "videoCodecs": [
+              {
+                "codec": "h264"
+              },
+              {
+                "codec": "vp8"
+              }
+            ],
+            "video": 3
+          },
+          "remote": {
+            "audioCodecs": [
+              {
+                "codec": "opus"
+              }
+            ],
+            "videoCodecs": [
+              {
+                "codec": "vp8"
+              }
+            ],
+            "video": 3
+          },
+          "expect": {
+            "audioSend": "opus",
+            "videoSend": "vp8",
+            "firstKeyframeRequired": true
+          }
+        }
+      ],
+      "result": [
+        {
+          "audioSend": "opus",
+          "videoSend": "h264",
+          "videoMaxFrag": 4,
+          "videoMaxEdge": 480,
+          "transitional": false,
+          "remoteVideoVersion": 3,
+          "firstKeyframeRequired": true
+        },
+        {
+          "audioSend": "opus",
+          "videoSend": "vp8",
+          "videoMaxFrag": 4,
+          "videoMaxEdge": 480,
+          "transitional": false,
+          "remoteVideoVersion": 3,
+          "firstKeyframeRequired": true
+        }
+      ]
+    },
+    {
+      "id": "ios-h264-only-vs-vp8-bjp2",
+      "cite": "§3A.4 iOS no libvpx → BJP2",
+      "local": {
+        "audioCodecs": [
+          {
+            "codec": "opus"
+          }
+        ],
+        "videoCodecs": [
+          {
+            "codec": "h264"
+          },
+          {
+            "codec": "bjp2"
+          }
+        ],
+        "video": 3,
+        "platform": "ios",
+        "noLibvpx": true
+      },
+      "remote": {
+        "audioCodecs": [
+          {
+            "codec": "opus"
+          }
+        ],
+        "videoCodecs": [
+          {
+            "codec": "vp8"
+          },
+          {
+            "codec": "bjp2"
+          }
+        ],
+        "video": 3
+      },
+      "expect": {
+        "audioSend": "opus",
+        "videoSend": "bjp2"
+      },
+      "result": {
+        "audioSend": "opus",
+        "videoSend": "bjp2",
+        "videoMaxFrag": 4,
+        "videoMaxEdge": 480,
+        "transitional": true,
+        "remoteVideoVersion": 3
+      }
+    },
+    {
+      "id": "both-opus-h264",
+      "cite": "§3A.4",
+      "local": {
+        "audioCodecs": [
+          {
+            "codec": "opus"
+          }
+        ],
+        "videoCodecs": [
+          {
+            "codec": "h264"
+          },
+          {
+            "codec": "vp8"
+          }
+        ],
+        "video": 3
+      },
+      "remote": {
+        "audioCodecs": [
+          {
+            "codec": "opus"
+          }
+        ],
+        "videoCodecs": [
+          {
+            "codec": "h264"
+          }
+        ],
+        "video": 3
+      },
+      "expect": {
+        "audioSend": "opus",
+        "videoSend": "h264"
+      },
+      "result": {
+        "audioSend": "opus",
+        "videoSend": "h264",
+        "videoMaxFrag": 4,
+        "videoMaxEdge": 480,
+        "transitional": false,
+        "remoteVideoVersion": 3
+      }
+    },
+    {
+      "id": "fallback-vp8",
+      "local": {
+        "audioCodecs": [
+          {
+            "codec": "opus"
+          }
+        ],
+        "videoCodecs": [
+          {
+            "codec": "h264"
+          },
+          {
+            "codec": "vp8"
+          }
+        ],
+        "video": 3
+      },
+      "remote": {
+        "audioCodecs": [
+          {
+            "codec": "opus"
+          }
+        ],
+        "videoCodecs": [
+          {
+            "codec": "vp8"
+          }
+        ],
+        "video": 3
+      },
+      "expect": {
+        "audioSend": "opus",
+        "videoSend": "vp8"
+      },
+      "result": {
+        "audioSend": "opus",
+        "videoSend": "vp8",
+        "videoMaxFrag": 4,
+        "videoMaxEdge": 480,
+        "transitional": false,
+        "remoteVideoVersion": 3
+      }
+    },
+    {
+      "id": "audio-only-intersection",
+      "local": {
+        "audioCodecs": [
+          {
+            "codec": "opus"
+          }
+        ],
+        "videoCodecs": [
+          {
+            "codec": "h264"
+          }
+        ],
+        "video": 3
+      },
+      "remote": {
+        "audioCodecs": [
+          {
+            "codec": "opus"
+          }
+        ],
+        "videoCodecs": [
+          {
+            "codec": "vp8"
+          }
+        ],
+        "video": 3
+      },
+      "expect": {
+        "audioSend": "opus",
+        "videoSend": null
+      },
+      "result": {
+        "audioSend": "opus",
+        "videoSend": null,
+        "videoMaxFrag": 4,
+        "videoMaxEdge": 480,
+        "transitional": false,
+        "remoteVideoVersion": 3
+      }
+    },
+    {
+      "id": "empty-audio-fail",
+      "local": {
+        "audioCodecs": [
+          {
+            "codec": "opus"
+          }
+        ],
+        "videoCodecs": [],
+        "video": 3
+      },
+      "remote": {
+        "audioCodecs": [],
+        "videoCodecs": [],
+        "video": 3
+      },
+      "expect": {
+        "audioSend": null,
+        "videoSend": null
+      },
+      "result": {
+        "audioSend": null,
+        "videoSend": null,
+        "videoMaxFrag": 4,
+        "videoMaxEdge": 480,
+        "transitional": false,
+        "remoteVideoVersion": 3
+      }
+    },
+    {
+      "id": "ignore-unknown-remote-codec",
+      "local": {
+        "audioCodecs": [
+          {
+            "codec": "opus"
+          }
+        ],
+        "videoCodecs": [
+          {
+            "codec": "h264"
+          }
+        ],
+        "video": 3
+      },
+      "remote": {
+        "audioCodecs": [
+          {
+            "codec": "opus"
+          },
+          {
+            "codec": "speex"
+          }
+        ],
+        "videoCodecs": [
+          {
+            "codec": "h264"
+          },
+          {
+            "codec": "av1"
+          }
+        ],
+        "video": 3
+      },
+      "expect": {
+        "audioSend": "opus",
+        "videoSend": "h264"
+      },
+      "result": {
+        "audioSend": "opus",
+        "videoSend": "h264",
+        "videoMaxFrag": 4,
+        "videoMaxEdge": 480,
+        "transitional": false,
+        "remoteVideoVersion": 3
+      }
+    },
+    {
+      "id": "caps-burst-schedule",
+      "cite": "§3A.4 D2 burst [0,500,1500,4000,8000] + immediate reply",
+      "burstMs": [
+        0,
+        500,
+        1500,
+        4000,
+        8000
+      ],
+      "onRemoteCapsMs": "immediate_reply",
+      "expect": {
+        "schedule": [
+          0,
+          500,
+          1500,
+          4000,
+          8000
+        ],
+        "immediateReply": true
+      },
+      "result": {
+        "schedule": [
+          0,
+          500,
+          1500,
+          4000,
+          8000
+        ],
+        "immediateReply": true
+      }
+    }
+  ]
+}

@@ -31,6 +31,8 @@ object BeamioNativeChatHooks {
         if (!installed.compareAndSet(false, true)) return
         val app = context.applicationContext
         BeamioConetChatModule.keepListenWhile = { BeamioTelecomService.isCallInProgress() }
+        // G1 (contract): the SDK asks this shell whether another call is busy, through the same busy function as the dial reject and the live event.
+        BeamioBusyProviderBinding.install()
         // Warm entries stay ready while a call rings, dials or is up.
         BeamioEntryPool.attach(app)
         BeamioEntryPool.holdWhile = { BeamioTelecomService.isCallInProgress() }
@@ -39,10 +41,35 @@ object BeamioNativeChatHooks {
         }
         BeamioConetChatModule.nativeObserver = { payload ->
             logStatus(payload)
+            VoiceV4ColdOffer.observe(app, payload, (app as BeamioGuardApplication).voiceV4Admission)
             // v3: the callee's accept / decline reaches the dialer as a chat message.
             BeamioNativeVoiceSignaling.observeChatEvent(app, payload)
+            // Protocol 2/3 (shell A): a native account create that succeeded starts the SDK account init once per reqId.
+            ChatStartTrigger.onNativeEvent(app, payload)
+        }
+        // A caller key verdict that is not a pass closes this call's incoming window silently.
+        // No decline is sent and the SDK is not changed.
+        BeamioConetChatModule.callKeyVerdictObserver = { callId, sessionId, _, verdict ->
+            closeIncomingOnKeyVerdict(callId, sessionId, verdict) { c, s ->
+                BeamioTelecomService.dismissIncomingLocal(app, c, s)
+            }
         }
         trackAppForeground(app)
+    }
+
+    /**
+     * Only `deny_mismatch` and `unconfirmed` close the window. Every pass verdict leaves it open.
+     * [dismiss] is the shell's local dismiss, which matches only the same callId and sessionId registration.
+     * Returns what [dismiss] returned for a non-pass verdict, false otherwise.
+     */
+    internal fun closeIncomingOnKeyVerdict(
+        callId: String,
+        sessionId: String,
+        verdict: String,
+        dismiss: (String, String) -> Boolean,
+    ): Boolean {
+        if (verdict != "deny_mismatch" && verdict != "unconfirmed") return false
+        return dismiss(callId, sessionId)
     }
 
     /** Activities of this app that are started (visible). Main thread. */
@@ -59,7 +86,11 @@ object BeamioNativeChatHooks {
         application.registerActivityLifecycleCallbacks(object : android.app.Application.ActivityLifecycleCallbacks {
             override fun onActivityStarted(activity: android.app.Activity) {
                 startedActivities += 1
-                if (startedActivities == 1) BeamioConetChatModule.appForeground(app, activity.javaClass.simpleName)
+                if (startedActivities == 1) {
+                    BeamioConetChatModule.appForeground(app, activity.javaClass.simpleName)
+                    // Protocol 2/3: the cold start once per process, then one foreground retry; off this thread.
+                    ChatStartTrigger.onForeground(app)
+                }
             }
 
             override fun onActivityStopped(activity: android.app.Activity) {
@@ -159,36 +190,40 @@ object BeamioNativeChatHooks {
     }
 
     /**
-     * Peer end and timeout signals from the SDK callControlObserver carry no envelope, so the shell cannot
-     * verify them (v54 §61). Until the SDK delivers verified control signals, they are dropped (fail closed):
-     * a forged peer end must not hang up a call. Set to true only when the SDK verified-signal path is in place.
+     * A control frame the SDK has verified (envelope signer, pre-connect guard, call-control gate) before it
+     * reaches this observer. Only the `voice_end_v1` of this call's other party ends the call (before answer: the
+     * pre-connect cancel; after answer: the relay-loss end, from either side). Anything else is dropped (fail closed).
      */
-    private const val PEER_CONTROL_VERIFIED_BY_SDK = false
-
     private fun onPeerCallControl(app: Context, type: String, callId: String, sessionId: String, from: String) {
-        if (!PEER_CONTROL_VERIFIED_BY_SDK) {
-            Log.i(TAG, "peer control dropped: unverified (fail closed) type=$type")
-            return
-        }
-        Log.i(TAG, "chat end signal type=$type callId=${callId.take(12)}")
-        // The recovered signer must be the caller when the offer is known;
-        // otherwise the secret call ids are the only check.
-        val caller = BeamioNativeVoiceSignaling.cachedOffer(callId, sessionId)
-            ?.callerEoa?.trim()?.lowercase().orEmpty()
-        if (caller.isNotEmpty() && caller != from.trim().lowercase()) {
-            Log.w(TAG, "chat end ignored: signer is not the caller")
-            return
-        }
-        // A redelivered end for a call that is already over must not touch the current one.
-        if (!BeamioTelecomService.isLiveCall(callId, sessionId)) {
-            if (type == "voice_end_v1") {
+        val peer = peerOf(callId, sessionId)
+        val live = BeamioTelecomService.isLiveCall(callId, sessionId)
+        val answered = BeamioTelecomService.isIncomingAnsweredAny(callId, sessionId)
+        when (VoicePeerEndMatch.observerDecision(type, peer, from, live, answered)) {
+            VoicePeerEndMatch.Observer.HANDOVER -> {
+                Log.i(TAG, "chat end signal type=$type callId=${callId.take(12)}")
+                BeamioNativeVoiceSignaling.peerDidEnd(app, callId, sessionId)
+            }
+            VoicePeerEndMatch.Observer.SETTLE_BEFORE_RING -> {
                 // A late call push may still be waiting to ring this call: settle it,
                 // so the ring never starts. A call already over keeps its record.
                 BeamioTelecomService.notePeerEndedBeforeRing(app, callId, sessionId)
+                Log.i(TAG, "chat end for no live call; settled before ring")
             }
-            Log.i(TAG, "chat end for no live call; ignored")
-            return
+            VoicePeerEndMatch.Observer.DROP -> Log.i(TAG, "peer control dropped type=$type")
         }
-        BeamioNativeVoiceSignaling.peerDidEnd(app, callId, sessionId)
+    }
+
+    /**
+     * The other party of this exact call from a verified offer: the caller for an incoming call (the cached offer,
+     * the cold offer held for the call, or the incoming call the voice host holds), the callee for an outgoing call
+     * the voice host holds. Empty when none of them names it (the end is dropped).
+     */
+    private fun peerOf(callId: String, sessionId: String): String {
+        BeamioNativeVoiceSignaling.cachedOffer(callId, sessionId)?.callerEoa?.trim()?.takeIf { it.isNotEmpty() }
+            ?.let { return it }
+        VoiceV4ColdOffer.peerFor(callId, sessionId)?.let { return it }
+        MainActivity.peerForVoiceV4(callId, sessionId)?.let { return it }
+        Log.i(TAG, "peer end: peer not known from a verified offer callId=${callId.take(12)}")
+        return ""
     }
 }

@@ -52,12 +52,15 @@ class WalletCredentialGateTest {
         for (o in listOf("https://beamio.ca", "http://appassets.androidplatform.net", "https://appassets.androidplatform.net.evil.test", "file://", null)) {
             assertEquals("origin $o", Verdict.ORIGIN_REFUSED, WalletCredentialGate.evaluate(trusted(origin = o)))
         }
-        // (a) bits from the manifest only; the page's hello is not an input at all.
-        assertEquals(Verdict.NO_MANIFEST_CAPABILITY, WalletCredentialGate.evaluate(trusted(caps = emptySet())))
-        assertEquals(Verdict.NO_MANIFEST_CAPABILITY, WalletCredentialGate.evaluate(trusted(caps = setOf("identity.native-keys.v1"))))
-        // (g) bits of another package (manifest zip_sha256 differs from the lock) do not count.
-        assertEquals(Verdict.MANIFEST_NOT_BOUND, WalletCredentialGate.evaluate(trusted(manifestSha = hex(32))))
-        assertEquals(Verdict.MANIFEST_NOT_BOUND, WalletCredentialGate.evaluate(trusted(manifestSha = "")))
+        // (a) 2026-12-06 outline: the manifest capability bits are not read on the walletCredential path, so their absence no longer refuses.
+        assertEquals(Verdict.TRUSTED, WalletCredentialGate.evaluate(trusted(caps = emptySet())))
+        assertEquals(Verdict.TRUSTED, WalletCredentialGate.evaluate(trusted(caps = setOf("identity.native-keys.v1"))))
+        // (g) a manifest bound to another package no longer refuses: the binding is the verified active bytes against the build's ZIP hash.
+        assertEquals(Verdict.TRUSTED, WalletCredentialGate.evaluate(trusted(manifestSha = hex(32))))
+        assertEquals(Verdict.TRUSTED, WalletCredentialGate.evaluate(trusted(manifestSha = "")))
+        // negative control of the new binding: a bundle that is not the build's ZIP fails even when the manifest is consistent with it.
+        val other = hex(32)
+        assertEquals(Verdict.BUNDLE_NOT_VERIFIED, WalletCredentialGate.evaluate(trusted(manifestSha = other, active = other)))
         // (e) the native SDK build must declare it too.
         assertEquals(Verdict.SDK_NOT_DECLARED, WalletCredentialGate.evaluate(trusted(sdk = emptySet())))
         // (b)(c)(g) active/ must hold the verified bundled bytes (old bundle, OTA bundle, changed file: null or another hash).
@@ -72,8 +75,8 @@ class WalletCredentialGateTest {
     }
 
     /**
-     * The capability bits come only from the lock-bound manifest of this build (0.53.1 QA manifest: wallet.credential.v1),
- * bound to the embedded zip; the store build type never gets QA-manifest bits .
+     * The capability bits come only from the lock-bound manifest of this build (0.53.1 formal manifest: wallet.credential.v1),
+     * bound to the embedded zip; the store build type never gets non-formal manifest bits.
      */
     @Test
     fun buildCapabilitiesAreBoundToTheEmbeddedZipAndNeverInStore() {
@@ -85,7 +88,7 @@ class WalletCredentialGateTest {
         }
         if (BuildConfig.BUILD_TYPE == "store") assertEquals("", BuildConfig.PWA_CAPABILITIES)
         val gradle = File("build.gradle.kts").readText()
-        assertTrue(gradle.contains("if (!pwaCapabilitiesFromFreeze) {"))
+        assertFalse(gradle.contains("pwaCapabilitiesFromFreeze"))
     }
 
     // ---- request (item 3 (c)); W-N4 ----
@@ -301,11 +304,53 @@ class WalletCredentialGateTest {
         assertTrue(WalletCredentialGate.requiresCapability("walletCredential"))
         val noBits = trusted(caps = emptySet(), sdk = emptySet(), manifestSha = "")
         assertEquals(Verdict.TRUSTED, WalletCredentialGate.evaluate(noBits, WalletCredentialGate.requiresCapability("walletEoaAddress")))
-        assertEquals(Verdict.NO_MANIFEST_CAPABILITY, WalletCredentialGate.evaluate(noBits, WalletCredentialGate.requiresCapability("walletCredential")))
+        // walletCredential needs the SDK's declaration but no manifest bit (negative control: the declaration removed).
+        assertEquals(Verdict.SDK_NOT_DECLARED, WalletCredentialGate.evaluate(noBits, WalletCredentialGate.requiresCapability("walletCredential")))
+        assertEquals(Verdict.TRUSTED, WalletCredentialGate.evaluate(noBits.copy(sdkCapabilities = setOf(WalletCredentialGate.CAPABILITY)), WalletCredentialGate.requiresCapability("walletCredential")))
         assertEquals(Verdict.BUNDLE_NOT_VERIFIED, WalletCredentialGate.evaluate(noBits.copy(verifiedActiveZipSha256 = null), false))
         assertEquals(Verdict.BUNDLE_NOT_VERIFIED, WalletCredentialGate.evaluate(noBits.copy(verifiedActiveZipSha256 = "x"), false))
         val main = File("src/main/java/com/beamio/app/MainActivity.kt").readText()
         assertTrue(main.contains("requireCapability = WalletCredentialGate.requiresCapability(command)"))
+    }
+
+    /**
+     * 2026-12-06 outline §1, §4: walletCredential is trusted on the SDK's own declaration and the verified build ZIP, with no manifest
+     * bit. Each refusal has a negative control: the same request with the one failing input restored reaches the SDK.
+     */
+    @Test
+    fun walletCredentialTrustWithoutManifestBits() {
+        val inputs = trusted(caps = emptySet(), manifestSha = "")
+        assertEquals(Verdict.TRUSTED, WalletCredentialGate.evaluate(inputs))
+        assertTrue(WalletCredentialGate.checkRequest(req(), Verdict.TRUSTED) is RequestCheck.Pass)
+        var called = false
+        val sdk: () -> String = { called = true; "{}" }
+        // positive control: declared, verified, trusted origin on the main frame: the SDK is called
+        WalletCredentialGate.windowCredential(req(), { WalletCredentialGate.evaluate(inputs) }, sdk, { 0L })
+        assertTrue(called)
+        // child frame, JS interface, other origin: refused before the SDK
+        for ((label, i) in listOf(
+            "child-frame" to inputs.copy(isMainFrame = false),
+            "js-interface" to inputs.copy(channel = Channel.JS_INTERFACE),
+            "other-origin" to inputs.copy(sourceOrigin = "https://evil.example"),
+        )) {
+            called = false
+            val r = WalletCredentialGate.windowCredential(req(), { WalletCredentialGate.evaluate(i) }, sdk, { 0L })
+            assertEquals(label, "origin_refused", JSONObject(r.reply).getString("error"))
+            assertFalse(label, called)
+        }
+        // SDK does not declare wallet.credential.v1: not_trusted, the SDK is not touched (negative control: declared again, called)
+        val undeclared = inputs.copy(sdkCapabilities = emptySet())
+        called = false
+        val u = WalletCredentialGate.windowCredential(req(), { WalletCredentialGate.evaluate(undeclared) }, sdk, { 0L })
+        assertEquals("not_trusted", JSONObject(u.reply).getString("error"))
+        assertFalse(called)
+        // the bundle must be the build's ZIP: an active bundle of another hash is BUNDLE_NOT_VERIFIED and never reaches the SDK
+        called = false
+        val wrongBundle = inputs.copy(verifiedActiveZipSha256 = hex(32))
+        val b = WalletCredentialGate.windowCredential(req(), { WalletCredentialGate.evaluate(wrongBundle) }, sdk, { 0L })
+        assertEquals(Verdict.BUNDLE_NOT_VERIFIED, WalletCredentialGate.evaluate(wrongBundle))
+        assertEquals("not_trusted", JSONObject(b.reply).getString("error"))
+        assertFalse(called)
     }
 
     @Test
@@ -331,10 +376,10 @@ class WalletCredentialGateTest {
         }
         // existing, separately ruled names are not newly refused here (the SDK's own list stays as is)
         assertEquals(emptyList<String>(), WalletCredentialGate.otherCommandRequestKeyFields(JSONObject().put("type", "x").put("mnemonicPhrase", "y").put("recoveryWords", "z")))
-        // the activity refuses before the QA guard and the SDK, and never hands walletCredential's exception to others
+        // the activity refuses before the SDK, and never hands walletCredential's exception to others
         val main = File("src/main/java/com/beamio/app/MainActivity.kt").readText()
-        val h = main.substringAfter("private fun handleChatCommand(json: String, channel: WalletCredentialGate.Channel").substringBefore("\n    private var qaEvalReceiver")
-        assertTrue(h.indexOf("otherCommandRequestKeyFields(body)") in 1 until h.indexOf("QaWriteGuard.sdkCommandAllowed(body.optString(\"type\"))"))
+        val h = main.substringAfter("private fun handleChatCommand(json: String, channel: WalletCredentialGate.Channel").substringBefore("\n    /** Origin of the embedded WebView's top-level page")
+        assertTrue(h.indexOf("otherCommandRequestKeyFields(body)") in 1 until h.indexOf("WalletCredentialGate.RequestCheck.Pass -> {"))
         assertTrue(h.indexOf("otherCommandRequestKeyFields(body)") < h.indexOf("BeamioConetChatModule.handleCommand(applicationContext, body, sdkDeliver(deliver))"))
     }
 
@@ -455,11 +500,11 @@ class WalletCredentialGateTest {
     fun y41_readBackWithoutWFieldsIsUnchangedAndCostsNoTrustCheck() {
         val reply = readReply(JSONObject().put("nickname", "n").put("mnemonicPhrase", "").put("profiles", JSONArray().put(JSONObject().put("keyID", "k"))))
         var called = false
-        val out = WalletCredentialGate.gateShellRecordRead(readReq, reply) { called = true; Verdict.NO_MANIFEST_CAPABILITY }
+        val out = WalletCredentialGate.gateShellRecordRead(readReq, reply) { called = true; Verdict.BUNDLE_NOT_VERIFIED }
         assertEquals(reply, out.reply); assertNull(out.verdict); assertFalse(called)
         // other request types are never touched
         val w = JSONObject().put("type", "shellRecordWrite").put("reqId", 2).toString()
-        assertEquals(readReply(wRecord), WalletCredentialGate.gateShellRecordRead(w, readReply(wRecord)) { Verdict.NO_MANIFEST_CAPABILITY }.reply)
+        assertEquals(readReply(wRecord), WalletCredentialGate.gateShellRecordRead(w, readReply(wRecord)) { Verdict.BUNDLE_NOT_VERIFIED }.reply)
     }
 
     /** (d) PGP fields stay refused: the existing exit assertion runs first and its fallback carries no record. */
@@ -505,8 +550,6 @@ class WalletCredentialGateTest {
             val arg = m.groupValues[1]
             assertFalse(arg, arg.contains("toString()") || arg.contains("body)") || arg.contains("\$body") || arg.contains("optString(\"mnemonic") || arg.contains("result"))
         }
-        // a walletCredential reply never reaches the debug event summary
-        assertTrue(main.contains("if (!r.credentialReply) debugSdkEvent(payload)"))
         // the trust inputs: manifest bits from BuildConfig, SDK bits from the SDK, bundle from the store record
         val trust = File("src/main/java/com/beamio/app/credential/ShellCredentialTrust.kt").readText()
         for (s in listOf("BuildConfig.PWA_CAPABILITIES", "BeamioConetChatProtocol.CAPABILITIES", "EmbeddedPwaBundleStore.currentVerifiedActiveZipSha256()")) assertTrue(s, trust.contains(s))
@@ -516,6 +559,6 @@ class WalletCredentialGateTest {
         assertEquals(listOf("WalletCredentialGate.kt"), holders)
         val gradle = File("build.gradle.kts").readText()
         assertFalse(gradle.contains("wallet.credential.v1"))
-        assertTrue(gradle.contains("val raw = manifest[\"capabilities\"]"))
+        assertFalse(gradle.contains("manifest[\"capabilities\"]"))
     }
 }

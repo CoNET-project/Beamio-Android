@@ -1,35 +1,13 @@
 package com.beamio.app.embedded
 
-import org.bouncycastle.crypto.AsymmetricCipherKeyPair
-import org.bouncycastle.crypto.generators.Ed25519KeyPairGenerator
-import org.bouncycastle.crypto.params.Ed25519KeyGenerationParameters
-import org.bouncycastle.crypto.params.Ed25519PrivateKeyParameters
-import org.bouncycastle.crypto.params.Ed25519PublicKeyParameters
-import org.bouncycastle.crypto.signers.Ed25519Signer
-import org.bouncycastle.util.encoders.Base64
-import org.json.JSONArray
-import org.json.JSONObject
 import java.io.ByteArrayInputStream
-import java.io.File
 import java.nio.file.Files
 import java.security.MessageDigest
-import java.security.SecureRandom
 
 /**
- * Test-only signer for manifest v2. Keys are generated in memory per test run and never written to disk.
+ * Test-only helpers for the store tests: a canonical ZIP writer and the shell's own content digest. No signing.
  */
 internal object OtaTestSigner {
-    private fun newPair(): AsymmetricCipherKeyPair =
-        Ed25519KeyPairGenerator().apply { init(Ed25519KeyGenerationParameters(SecureRandom())) }.generateKeyPair()
-
-    private val trusted = newPair()
-    val untrusted = newPair()
-    val untrustedPublicBase64: String get() = Base64.toBase64String((untrusted.public as Ed25519PublicKeyParameters).encoded)
-
-    val publicBase64: String = Base64.toBase64String((trusted.public as Ed25519PublicKeyParameters).encoded)
-    val keys: List<OtaPublicKey> get() = EmbeddedPwaOtaKeys.table(publicBase64)
-    val keyId: String get() = keys.single().keyId
-
     fun sha256(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
     /** beamio-tree-v1 of a zip, computed with the shell's own content digest after unpacking. */
@@ -44,47 +22,6 @@ internal object OtaTestSigner {
         } finally {
             dir.deleteRecursively()
         }
-    }
-
-    fun payload(
-        zip: ByteArray,
-        ver: String,
-        filename: String = "SilentPassUI-$ver.zip",
-        contentDigest: String = contentDigestOfZip(zip),
-        minAndroid: Long = 0,
-        v: Int = 2,
-        contentAlg: String = "beamio-tree-v1",
-        sha256: String = sha256(zip),
-        size: Long = zip.size.toLong(),
-    ): ByteArray = (
-        // canonical field order and form (spec v2 §2), same as EmbeddedPwaOtaVerifier.canonicalPayload
-        "{\"type\":\"beamio-pwa-ota\",\"v\":$v,\"ver\":\"$ver\",\"filename\":\"$filename\",\"sha256\":\"$sha256\"," +
-            "\"size\":$size,\"contentAlg\":\"$contentAlg\",\"contentDigest\":\"$contentDigest\"," +
-            "\"minShell\":{\"ios\":0,\"android\":$minAndroid},\"issuedAt\":1795000000}"
-        ).toByteArray(Charsets.UTF_8)
-
-    fun sign(payload: ByteArray, pair: AsymmetricCipherKeyPair = trusted, domain: String = "beamio-pwa-ota/v2\n"): JSONObject {
-        val message = domain.toByteArray(Charsets.UTF_8) + payload
-        val sig = Ed25519Signer().run {
-            init(true, pair.private as Ed25519PrivateKeyParameters)
-            update(message, 0, message.size)
-            generateSignature()
-        }
-        val kid = EmbeddedPwaOtaVerifier.keyIdOf((pair.public as Ed25519PublicKeyParameters).encoded)
-        return JSONObject().put("payload", Base64.toBase64String(payload))
-            .put("signatures", JSONArray().put(JSONObject().put("keyId", kid).put("sig", Base64.toBase64String(sig))))
-    }
-
-    fun updateJson(payload: ByteArray, signed: JSONObject?, ver: String, filename: String = "SilentPassUI-$ver.zip"): String {
-        val doc = JSONObject().put("ver", ver).put("filename", filename)
-        if (signed != null) doc.put("signed", signed)
-        return doc.toString()
-    }
-
-    /** A correctly signed update.json for [zip] at [ver]. */
-    fun signedUpdateJson(zip: ByteArray, ver: String, minAndroid: Long = 0): String {
-        val p = payload(zip, ver, minAndroid = minAndroid)
-        return updateJson(p, sign(p), ver)
     }
 
     /**
@@ -137,12 +74,5 @@ internal object OtaTestSigner {
             }
         }
         return canonicalZip(entries, level)
-    }
-
-    /** Verifies a correctly signed manifest for [zipFile] against the store's reference version and stages it. */
-    fun stage(store: EmbeddedPwaBundleStore, zipFile: File, ver: String) {
-        zipFile.writeBytes(canonicalize(zipFile.readBytes()))
-        val check = store.otaVerifier.verifyManifest(signedUpdateJson(zipFile.readBytes(), ver), store.selectedVerifiedVersion())
-        store.installDownloadToStaging(check, zipFile)
     }
 }

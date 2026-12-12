@@ -52,14 +52,12 @@ object WalletCredentialGate {
         val sourceOrigin: String?,
     )
 
-    /** The verdict names are what the logs print (no values). */
+    /** The verdict names are what the logs print (no values). NO_MANIFEST_CAPABILITY and MANIFEST_NOT_BOUND were retired 2026-12-06 (walletCredential no longer reads the manifest bits). */
     enum class Verdict {
         TRUSTED,
         CHANNEL_REFUSED,
         FRAME_REFUSED,
         ORIGIN_REFUSED,
-        NO_MANIFEST_CAPABILITY,
-        MANIFEST_NOT_BOUND,
         SDK_NOT_DECLARED,
         BUNDLE_NOT_VERIFIED,
     }
@@ -70,8 +68,11 @@ object WalletCredentialGate {
     val SOURCE_REFUSALS: Set<Verdict> = setOf(Verdict.CHANNEL_REFUSED, Verdict.FRAME_REFUSED, Verdict.ORIGIN_REFUSED)
 
     /**
-     * Order: channel, frame, origin (first filter only), then the build manifest, the native declaration and the bundle.
- * [requireCapability] false (shellRecordRead this round, spec r3nt §25.52Y.43 item 6 (i)): no capability
+     * Order: channel, frame, origin (first filter only), then the native declaration and the bundle.
+     * [requireCapability] true (walletCredential, 2026-12-06 confirmed outline): the SDK must declare wallet.credential.v1 (the SDK's
+     * own list, every build) and the verified active/ bytes must be the ZIP this APK was built to load (BuildConfig.PWA_ZIP_SHA256).
+     * The manifest capability bits are not read on this path (no NO_MANIFEST_CAPABILITY, no MANIFEST_NOT_BOUND).
+     * [requireCapability] false (shellRecordRead this round, spec r3nt §25.52Y.43 item 6 (i)): no capability
      * check on either side; the bundle must still be the verified bytes of the hash this APK was built to load.
      */
     fun evaluate(i: TrustInputs, requireCapability: Boolean = true, passcode: Boolean = false): Verdict {
@@ -90,11 +91,9 @@ object WalletCredentialGate {
             // update.json; the store returns a hash only for one of those two.
             return if (i.verifiedActiveZipSha256?.lowercase()?.let { SHA256.matches(it) } == true) Verdict.TRUSTED else Verdict.BUNDLE_NOT_VERIFIED
         }
-        if (CAPABILITY !in i.manifestCapabilities) return Verdict.NO_MANIFEST_CAPABILITY
-        val m = i.manifestZipSha256.lowercase()
-        if (!SHA256.matches(m) || m != i.buildZipSha256.lowercase()) return Verdict.MANIFEST_NOT_BOUND
         if (CAPABILITY !in i.sdkCapabilities) return Verdict.SDK_NOT_DECLARED
-        if (i.verifiedActiveZipSha256?.lowercase() != m) return Verdict.BUNDLE_NOT_VERIFIED
+        val built = i.buildZipSha256.lowercase()
+        if (!SHA256.matches(built) || i.verifiedActiveZipSha256?.lowercase() != built) return Verdict.BUNDLE_NOT_VERIFIED
         return Verdict.TRUSTED
     }
 
@@ -314,8 +313,9 @@ object WalletCredentialGate {
     }
 
     /**
- * r3ok / (§25.52Y.42 item 5 (d)): walletEoaAddress checks origin, main frame and the bundle hash only, no
-     * capability bit; walletCredential keeps the dual capability check (§25.52Y.38 item 2).
+     * Tier per command (2026-12-06 outline; supersedes the dual manifest+SDK check of r3np §25.52Y.38 item 2): walletEoaAddress
+     * checks origin, main frame and the bundle hash only (false); walletCredential (true) additionally needs the SDK's own
+     * declaration of wallet.credential.v1. No manifest capability bit is read for either command.
      */
     fun requiresCapability(command: String): Boolean = command != ADDRESS_COMMAND
 

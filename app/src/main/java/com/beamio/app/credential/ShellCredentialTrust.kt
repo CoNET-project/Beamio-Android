@@ -6,8 +6,8 @@ import network.conet.chat.BeamioConetChatProtocol
 
 /**
  * Runtime inputs of [WalletCredentialGate.evaluate] (spec r3np §25.52Y.38 item 2; r3nq §25.52Y.41 item 2):
- *  (a) capability bits: BuildConfig.PWA_CAPABILITIES, written by build.gradle.kts only from the manifest the PWA version gate
- *      checked against the embedded zip (never the page's hello, never a shell constant);
+ *  (a) capability bits: BuildConfig.PWA_CAPABILITIES is still filled in, but walletCredential no longer reads it (2026-12-06
+ *      outline: the SDK's own declaration plus the verified build ZIP decide); passcode and shellRecordRead do not read it either;
  *  (b)(c)(g) bundle: active/ must hold exactly the bundled zip whose every byte hashed to pwa-embed.lock at this process's
  *      bootstrap ([EmbeddedPwaBundleStore.currentVerifiedActiveZipSha256]);
  *  (d) channel, frame and origin: from the caller (only the WebMessage listener passes WEB_MESSAGE);

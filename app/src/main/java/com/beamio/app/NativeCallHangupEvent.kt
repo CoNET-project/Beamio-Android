@@ -13,4 +13,9 @@ object NativeCallHangupEvent {
         .put("sessionId", sessionId)
         .put("reason", REASON)
         .put("at", atMs)
+
+    internal fun forVoiceV4(call: VoiceV4BridgeLedger.Call, atMs: Long): JSONObject =
+        build(call.callId, call.sessionId, atMs).put("eoa", call.eoa).put("generation", call.generation)
+
+    internal fun chatEvent(body: JSONObject): JSONObject = JSONObject().put("action", "chatModuleEvent").put("event", body)
 }

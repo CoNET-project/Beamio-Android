@@ -35,6 +35,15 @@ class PageSyncRouteJsInterfaceTest {
         assertNotEquals(null, PageSyncRoute.refusalOnJsInterface(nested))
     }
 
+    /**
+     * Retired yet still refused on this channel: the JS-interface refusal remains fail-closed until the
+     * SDK contents are confirmed (docs/release-notes-0.2.38.md says the handler is deleted; the SDK tree still has PasscodeUnlockEntry.kt).
+     */
+    @Test fun retiredUnlockIsStillRefusedOnTheJsInterface() {
+        val refusal = PageSyncRoute.refusalOnJsInterface(body("passcodeUnlock"))
+        assertEquals("untrusted_source", refusal?.optString("error"))
+    }
+
     @Test fun ordinaryChatCommandsAreNotAffectedOnTheJsInterface() {
         assertNull(PageSyncRoute.refusalOnJsInterface(body("hello")))
         assertNull(PageSyncRoute.refusalOnJsInterface(body("sendMessage")))

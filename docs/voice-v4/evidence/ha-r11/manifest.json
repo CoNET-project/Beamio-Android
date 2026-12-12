@@ -1,0 +1,119 @@
+{
+  "status": "local r9 integration passed, independent review candidate, formal embedding pending",
+  "host": {
+    "commit": "096e60e5b26ac079da2d8c7ce8bb99d19795bc0e",
+    "results": {
+      "suites": 120,
+      "tests": 756,
+      "skipped": 9,
+      "failures": 0,
+      "errors": 0
+    },
+    "command": "./gradlew --offline :app:testReleaseUnitTest -PchatSdkNativeKey=true -PchatSdkLocalRepo=<local SDK Maven> --no-daemon"
+  },
+  "sdk": {
+    "commit": "500c6b6e6705250ed9be15227d02c1785c4e1ef5",
+    "results": {
+      "suites": 419,
+      "tests": 3099,
+      "skipped": 10,
+      "failures": 0,
+      "errors": 0
+    },
+    "aarVersion": "0.2.35-v4-ha-r5",
+    "aarSha256": "635cddba66fee24f97c784f240613cfc5eaee6203bbf8458e0990c01bfa37879",
+    "command": "./gradlew --offline :chat:testDebugUnitTest :chat:assembleDebug --no-daemon"
+  },
+  "pwa": {
+    "commit": "9922ee1e0c5516e22647202971322bc52c13fba9",
+    "version": "0.53.76",
+    "sampleManifestSha256": "32a152f6015cbb86d90e33d3f01d28b20438ab9bbcc8a1411b67baa14a386588",
+    "verifiedSampleFiles": 9
+  },
+  "contract": {
+    "commit": "377aeffef04288dc8d5d0a964e1f86abcd7b336c",
+    "sha256": "117785a0f2ed318b970c7b93ff98d8e45ad87f17166f9ef8d68d44e952954f03",
+    "vectorManifestSha256": "40de227917770da59b59ee382ae18cb536ab71e5ad06db212126364c7dd41073"
+  },
+  "si": {
+    "commit": "74c6cfda56675dd5ff8d4ffa1dd48260f707a1b0",
+    "sourceSha256": {
+      "src/util/voiceForward.ts": "0c3c60235273afdf333457803afe13d6027fef86b0540fdf2db9be60fd2fa404",
+      "src/util/localNodeCommand.ts": "920c82a7245281591d6e51f89de5b71233fd6e7e9c3376ec36eefbfb033a714d",
+      "src/util/voiceOfferIndex.ts": "5edc607765bcbc5e5176716cd82f2ffd842e42dd326e192419362e527fae7b3a"
+    },
+    "probes": {
+      "upgradeRejectedHttpStatus": 400,
+      "malformedRouteRejected": "bad_request"
+    },
+    "offlineDependencyTree": {
+      "ws": "8.21.0",
+      "nestedWs": "8.17.1",
+      "nestedOverrideSatisfied": false
+    }
+  },
+  "hangup": {
+    "testDeviceBoundaryMs": {
+      "pwa_end": {
+        "media": 1,
+        "camera": 1,
+        "telecom": 1
+      },
+      "system_end": {
+        "media": 1,
+        "camera": 1,
+        "telecom": 1
+      },
+      "peer_end": {
+        "media": 8,
+        "camera": 8,
+        "telecom": 8
+      }
+    },
+    "maxBoundaryMs": 1000,
+    "localStopBeforeRelayReleased": true,
+    "systemLocalStopBeforeBridgeEvent": true,
+    "pwaStopBeforePostingCommand": true,
+    "oneLocalEndPerCall": true,
+    "peerEndEchoes": 0,
+    "onlyOwnCallSidsForgotten": true,
+    "physicalDeviceTimingsMeasured": false
+  },
+  "dualLossMs": {
+    "twoHosts": 25140,
+    "browserWorker": 25070
+  },
+  "readiness": {
+    "event": "voiceV4NativeReady",
+    "emittedAndConsumedByR9ControllerInLoopback": true,
+    "embeddedVersion": "0.53.75",
+    "androidReleaseBuildConfig": {
+      "PWA_CAPABILITIES": "",
+      "PWA_CAPABILITIES_ZIP_SHA256": "",
+      "PWA_ZIP_SHA256": "d11783bde429b5e9a4c9d3b463b6b9ec1a8338e3712e0c66caabba8467267baf"
+    },
+    "activityReadinessWithCurrentEmbeddedZip": false
+  },
+  "sanitizedJUnit": {
+    "TEST-com.beamio.app.VoiceV4HostPwaLoopbackTest.xml": {
+      "tests": 3,
+      "sha256": "970b66e05a561036adbe7268dac9c0b6ee13398136540b74b9d8fafc80cdf9ed"
+    },
+    "TEST-com.beamio.app.VoiceV4SiHttpLoopbackTest.xml": {
+      "tests": 1,
+      "sha256": "4433e09a13f585179c703b5ea7ebb2c86243a5691b6e7abd773a2d3bdff12618"
+    },
+    "TEST-com.beamio.app.VoiceV4CallRuntimeTest.xml": {
+      "tests": 1,
+      "sha256": "f514b021c5603d0068eed35fc5088998b97c29303816e543f1e3cf60233bbbe4"
+    },
+    "TEST-com.beamio.app.VoiceV4LinkHealthTest.xml": {
+      "tests": 2,
+      "sha256": "6e6c52876c9b02253a472180e55a37f9517f4ae0317a405da53595bb41606721"
+    },
+    "TEST-com.beamio.app.VoiceV4AnswerIntentTest.xml": {
+      "tests": 2,
+      "sha256": "af698a8b23d4e7bd5d46bf23c9c433e1e965b9eaea5c2b90c0d8692e79b3f962"
+    }
+  }
+}

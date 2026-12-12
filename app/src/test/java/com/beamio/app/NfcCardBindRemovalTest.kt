@@ -65,19 +65,25 @@ class NfcCardBindRemovalTest {
         assertFalse(b.contains("Tag::class.java") || b.contains("EXTRA_TAG"))
     }
 
-    /** Positive regression: the other shell entries are untouched (names from the 168 bridge list). */
+    /** Positive regression: the 13 entries kept on the base bridge are present; names moved off it or removed are absent. */
     @Test
     fun otherBridgeEntriesRemain() {
-        val expected = listOf(
-            "getNfcStatus", "scanQr", "openURL", "openInAppBrowser", "saveFile", "prepareSystemCall",
-            "cancelPreparedSystemCall", "startSystemCall", "reportIncomingSystemCall", "endSystemCall",
-            "requestCameraCapture", "queryInstalledApps", "listInstalledWalletApps", "publishAppState",
-            "clearOfflineChatAlerts", "notifyBackgroundChat", "bindPushIdentity",
-            "setNativeVoiceRelayNodes", "setNativeSiNodeRoster", "postPgpCiphertext", "chatModuleCommand",
-            "chatModuleSignResponse", "applyEmbeddedPwaUpdate",
+        val kept = listOf(
+            "applyEmbeddedPwaUpdate", "getNfcStatus", "requestDeliveryHealth", "openDeliverySettings", "dismissDeliveryHealthNotice",
+            "getEmbeddedPwaVersion", "getEmbeddedPwaPendingVersion", "publishAppState",
+            "clearOfflineChatAlerts", "notifyBackgroundChat", "chatModuleAvailable", "chatModuleIsRunning",
         )
         val entries = Regex("@JavascriptInterface\\s+(?:open |override )?fun (\\w+)\\(").findAll(src).map { it.groupValues[1] }.toSet()
-        for (e in expected) assertTrue("missing $e", e in entries)
+        for (e in kept) assertTrue("missing $e", e in entries)
+        assertFalse("debugLog must not be a bridge entry", "debugLog" in entries)
+        // Shell actions and the old sensitive methods are not bridge entries on MainActivity any more.
+        val notOnBridge = listOf(
+            "scanQr", "openURL", "openInAppBrowser", "saveFile", "prepareSystemCall", "cancelPreparedSystemCall",
+            "startSystemCall", "reportIncomingSystemCall", "endSystemCall", "requestCameraCapture",
+            "queryInstalledApps", "listInstalledWalletApps", "bindPushIdentity", "setNativeVoiceRelayNodes",
+            "setNativeSiNodeRoster", "postPgpCiphertext", "chatModuleCommand", "chatModuleSignResponse",
+        )
+        for (e in notOnBridge) assertFalse("$e must not be a bridge entry", e in entries)
         assertFalse("startPhysicalCardBind" in entries || "cancelPhysicalCardBind" in entries)
         // (2026-11-14): removed entries
         assertFalse("setNativeChatPgpSecrets" in entries || "requestPendingSystemCallAction" in entries)

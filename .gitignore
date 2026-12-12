@@ -24,3 +24,8 @@ app/google-services.json
 *.p12
 *.pfx
 *.keystore
+
+# libopus Android recipe local extract / build / out (not source)
+native/opus/.cache/
+native/opus/.build/
+native/opus/out/

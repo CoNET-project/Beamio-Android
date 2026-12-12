@@ -2,6 +2,8 @@ package com.beamio.app.legacy
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -93,5 +95,61 @@ class LegacyOriginMigrationTest {
         init(dir, marker, fake).also { it.prepare(); it.run() }
         assertEquals(unreadableCalls, fake.calls.size)
         assertFalse(marker.isFile)
+    }
+
+    /** A later start after a finished first run rebinds the SDK once with the address in the marker, and never reads P again. */
+    @Test fun aFinishedFirstRunRebindsOnceAndDoesNotReadPAgain() {
+        val dir = newRoot()
+        val marker = File(dir, "first-run-done")
+        val eoa = "0x" + "b".repeat(40)
+        marker.writeText(eoa + "\n")
+        val fake = FakeFirstRun()
+        init(dir, marker, fake).also { it.prepare(); it.run() }
+        assertEquals("the SDK is rebound once with the marker address, and P is not read again", listOf("absent" to eoa), fake.calls)
+    }
+
+    /** The old origin is read in place: no snapshot copy is made, and its files keep every byte through a run. */
+    @Test fun inPlaceReadTakesNoCopyAndLeavesTheOldOriginUnchanged() {
+        val dir = newRoot()
+        val old = ShellRecordChannel.legacyOriginIdbDir(dir)
+        old.mkdirs()
+        File(old, "CURRENT").writeText("garbage")
+        File(old, "MANIFEST-000001").writeBytes(ByteArray(64) { 0x5a })
+        val before = old.listFiles()!!.associate { it.name to it.readBytes().toList() }
+        val sut = init(dir, File(dir, "first-run-done"), FakeFirstRun())
+        sut.prepare()
+        assertFalse("no snapshot copy is made", File(dir, "tmp-copy").resolve(old.name).exists())
+        sut.run()
+        val after = old.listFiles()!!.associate { it.name to it.readBytes().toList() }
+        assertEquals("the old origin keeps every byte", before, after)
+    }
+
+    /** An unreadable P gets the SDK's legacy_store_unreadable answer; no marker is written, so a later start reads P again. */
+    @Test fun anUnreadablePGetsTheLegacyStoreUnreadableAnswerAndNoMarker() {
+        val dir = newRoot()
+        val old = ShellRecordChannel.legacyOriginIdbDir(dir)
+        old.mkdirs()
+        File(old, "CURRENT").writeText("garbage")
+        File(old, "MANIFEST-000001").writeBytes(ByteArray(64) { 0x5a })
+        val fake = FakeFirstRun()
+        val marker = File(dir, "first-run-done")
+        val sut = init(dir, marker, fake).also { it.prepare(); it.run() }
+        assertEquals("the SDK answers legacy_store_unreadable", "legacy_store_unreadable", sut.lastImportCode)
+        assertEquals("one SDK call with the placeholder address", 1, fake.calls.size)
+        assertFalse("unreadable never writes the marker", marker.isFile)
+    }
+
+    /** P present but unusable is an explicit empty PGP source, never null (null is the single-slot legacy path). Usable P gives its keys. */
+    @Test fun refusedPIsAnEmptySourceAndUsablePGivesItsKeys() {
+        val dir = newRoot()
+        val sut = init(dir, File(dir, "first-run-done"), FakeFirstRun())
+        val refused = sut.pgpSourceFor(LegacySourceSelect.Pick.Refuse("legacy_unreadable"))
+        assertNotNull("a refused P must not reach the legacy slot through a null source", refused)
+        assertEquals(0, refused!!.privateArmor.size)
+        assertNull(sut.pgpSourceFor(LegacySourceSelect.Pick.NoP))
+        val eoa = "0x" + "a".repeat(40)
+        val pgp = LegacyPgp(0, "chatManager.pgpKey", "KEY-P".toCharArray(), null)
+        val usable = sut.pgpSourceFor(LegacySourceSelect.Pick.UseP(pgp, eoa))
+        assertEquals("KEY-P", String(usable!!.privateArmor, Charsets.UTF_8))
     }
 }

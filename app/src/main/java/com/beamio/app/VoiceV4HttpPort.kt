@@ -1,0 +1,343 @@
+package com.beamio.app
+
+import android.content.Context
+import network.conet.chat.BeamioChatPgpStore
+import network.conet.chat.BeamioSiCipherPost
+import network.conet.chat.BeamioSiEndpoint
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+
+/** SI's existing HTTP /post and paid v:3 SSE are the only V4 transport. */
+internal class VoiceV4HttpPort(
+    private val payer: String,
+    private val routing: Routing,
+    private val onMedia: (Int, ByteArray, Long) -> Unit,
+    private val onActive: () -> Unit,
+    private val onTerminal: (String) -> Unit,
+    private val onAudioControlSeq: (Long) -> Unit = {},
+    /** Base delay between listen attempts (doubles to 8 s). Tests shorten it. */
+    private val backoffMs: Long = 1_000L,
+) : VoiceV4CallRuntime.Port {
+    constructor(payer: String, routing: Routing, onMedia: (Int, ByteArray) -> Unit,
+                onActive: () -> Unit, onTerminal: (String) -> Unit, backoffMs: Long = 1_000L) :
+        this(payer, routing, { kind, payload, _ -> onMedia(kind, payload) }, onActive, onTerminal, {}, backoffMs)
+
+    interface Routing {
+        fun candidates(): List<BeamioVoiceV3.Relay>
+        /** Latest current infrastructure candidates after caller exclusions are applied. */
+        fun eligibleEntries(exclude: Set<String>): List<BeamioVoiceV3.Relay> = candidates().filter {
+            it.domain.uppercase() !in exclude && it.ip !in exclude
+        }
+        /** Both current mailbox node identities where they can be resolved from the local roster. */
+        fun mailboxExclusionKeys(): Set<String> = emptySet()
+        /** Re-reads the persisted node table once (relay announce §3: refresh before judging a relay unknown). */
+        fun refresh() = Unit
+        fun entry(relay: BeamioVoiceV3.Relay): BeamioVoiceV3.Relay?
+        fun tempSig(sid: String, text: String): String?
+        fun forget(sid: String)
+        fun timestampSeconds(): Long = System.currentTimeMillis() / 1_000L
+        fun connect(approved: URL): HttpURLConnection = VoiceV4RelayHttp.connect(approved)
+        /** The signed v:3 listen for one own channel. Tests replace it with a plain frame. */
+        fun listenCommand(channel: JSONObject, pay: JSONObject, payer: String, relayDomain: String,
+                          timestampSec: Long): JSONObject? =
+            VoiceV4RelayWire.listenCommand(channel, pay, payer, relayDomain, timestampSec) { sid, text -> tempSig(sid, text) }
+        /** A JSON command sealed to the relay, then to the entry. */
+        fun sealCommand(entry: BeamioVoiceV3.Relay, relay: BeamioVoiceV3.Relay, json: String): String? =
+            sealVia(entry, relay) { BeamioNativeRoutePgp.encryptToRoute(relay.armor, json) }
+        /** A binary V4 literal sealed to the relay, then to the entry. */
+        fun sealLiteral(entry: BeamioVoiceV3.Relay, relay: BeamioVoiceV3.Relay, literal: ByteArray): String? =
+            sealVia(entry, relay) { BeamioNativeRoutePgp.encryptBinaryToRoute(relay.armor, literal) }
+    }
+
+    constructor(context: Context, account: String, peer: String, payer: String,
+                onMedia: (Int, ByteArray) -> Unit, onActive: () -> Unit, onTerminal: (String) -> Unit) :
+        this(payer, AndroidRouting(context.applicationContext, account, peer), onMedia, onActive, onTerminal)
+
+    constructor(context: Context, account: String, peer: String, payer: String,
+                onMedia: (Int, ByteArray, Long) -> Unit, onActive: () -> Unit, onTerminal: (String) -> Unit,
+                onAudioControlSeq: (Long) -> Unit) :
+        this(payer, AndroidRouting(context.applicationContext, account, peer), onMedia, onActive, onTerminal,
+            onAudioControlSeq)
+
+    private val closed = AtomicBoolean(false)
+    private val handles = HashMap<String, VoiceV4RelayHttp.ListenHandle>()
+    private val workers = HashMap<String, Thread>()
+    private val ownSids = HashSet<String>()
+    /** The relay each own listen was opened on. Fixed for the life of the listen (relay announce §5.5); F1 unlistens there. */
+    private val listenRelay = HashMap<String, BeamioVoiceV3.Relay>()
+    /**
+     * F7 relay handle: a relay resolved from the node table once is kept in memory until close. Reconnects use this handle
+     * and never read the table again; only the entry rotates.
+     */
+    private val relayHandles = ConcurrentHashMap<String, BeamioVoiceV3.Relay>()
+    private val peerRelayDomains = ConcurrentHashMap.newKeySet<String>()
+    @Volatile private var mediaSender: VoiceV4MediaEntrySender? = newMediaSender()
+
+    private fun newMediaSender() = VoiceV4MediaEntrySender(
+        eligibleEntries = routing::eligibleEntries,
+        excludedKeys = ::mediaExclusionKeys,
+    )
+
+    private fun mediaExclusionKeys(): Set<String> {
+        val knownDomains = synchronized(this) {
+            listenRelay.values.map { it.domain.uppercase() }.toSet() + peerRelayDomains
+        }
+        val current = routing.candidates()
+        return buildSet {
+            addAll(routing.mailboxExclusionKeys())
+            addAll(knownDomains)
+            current.filter { it.domain.uppercase() in knownDomains }.forEach { add(it.ip) }
+        }
+    }
+
+    /** Relay announce §5.1: a qualifying node id for one receive channel of this device, not in [exclude]. Null when none qualifies. */
+    override fun choose(exclude: Set<String>): String? =
+        routing.candidates().map { it.domain }.filter { it !in exclude && VoiceV4RelayAnnounce.idOk(it) }.randomOrNull()
+
+    /** Relay announce §3: a qualifying node of the local table. One refresh before answering no. */
+    override fun isKnown(relay: String): Boolean {
+        if (!VoiceV4RelayAnnounce.idOk(relay)) return false
+        if (routing.candidates().any { it.domain == relay }) return true
+        routing.refresh()
+        return routing.candidates().any { it.domain == relay }
+    }
+
+    /** The in-memory handle of [relay]: resolved from the table on first use, then kept. Null when it is not known. */
+    private fun handleOf(relay: String): BeamioVoiceV3.Relay? {
+        if (!VoiceV4RelayAnnounce.idOk(relay)) return null
+        relayHandles[relay]?.let { return it }
+        val found = routing.candidates().firstOrNull { it.domain == relay } ?: return null
+        return relayHandles.putIfAbsent(relay, found) ?: found
+    }
+
+    override fun listen(sid: String, relay: String, channel: JSONObject, nextPay: (reconnect: Boolean) -> JSONObject?,
+                        onReady: () -> Unit, onDrop: () -> Unit, onRelayFailed: () -> Unit,
+                        onBlob: (ByteArray) -> Unit): Boolean {
+        if (closed.get()) return false
+        val target = handleOf(relay) ?: return false
+        synchronized(this) {
+            if (closed.get() || sid in workers) return false
+            ownSids.add(sid)
+            val handle = VoiceV4RelayHttp.ListenHandle()
+            handles[sid] = handle
+            listenRelay[sid] = target
+            workers[sid] = Thread({ listenLoop(sid, target, JSONObject(channel.toString()), nextPay,
+                handle, onReady, onDrop, onRelayFailed, onBlob) }, "voice-v4-sse-${sid.take(6)}").also { it.start() }
+        }
+        return true
+    }
+
+    private fun listenLoop(sid: String, target: BeamioVoiceV3.Relay, channel: JSONObject,
+                           nextPay: (reconnect: Boolean) -> JSONObject?,
+                           handle: VoiceV4RelayHttp.ListenHandle, onReady: () -> Unit, onDrop: () -> Unit,
+                           onRelayFailed: () -> Unit, onBlob: (ByteArray) -> Unit) {
+        var delay = backoffMs
+        var opened = false
+        val failures = VoiceV4RelayAnnounce.EntryFailures()
+        while (!closed.get() && handle.isLive()) {
+            // First attempt: offer-expiry pay. F1 reconnect: P13 resign (+172500s) via [nextPay](true).
+            val pay = nextPay(opened) ?: break
+            val command = routing.listenCommand(channel, pay, payer, target.domain, routing.timestampSeconds())
+            val entry = routing.entry(target)
+            val armor = if (command != null && entry != null) routing.sealCommand(entry, target, command.toString()) else null
+            var gotReady = false
+            var attempted = false
+            var reply: VoiceV4RelayReply = VoiceV4RelayReply.Unknown
+            if (armor != null && entry != null && !closed.get()) {
+                attempted = true
+                // F1: the relay still holding this sid hears voice_unlisten before the new voice_listen.
+                if (opened) sendUnlisten(target, sid)
+                opened = true
+                VoiceV4RelayHttp.listen(entry.domain, armor, sid, { !closed.get() && handle.isLive() }, { event ->
+                    when (event) {
+                        VoiceV4SseParser.Event.Ready -> {
+                            delay = backoffMs
+                            gotReady = true
+                            onReady()
+                        }
+                        is VoiceV4SseParser.Event.Blob -> onBlob(event.bytes)
+                    }
+                }, handle, routing::connect) { reply = it }
+                // voice_temp_reused fails the call at once; the listen is not repeated.
+                if (reply == VoiceV4RelayReply.TempReused) {
+                    onTerminal("connection_lost")
+                    return
+                }
+            }
+            // F2: pool_full is not a miss of this relay. Any other attempt without voice_ready counts (relay announce §14.7).
+            // Only a listen that was actually sent counts (relay announce §14.7).
+            if (attempted && !closed.get() && reply != VoiceV4RelayReply.PoolFull && failures.attempt(gotReady)) onRelayFailed()
+            // Readiness of this listen is void until the next voice_ready (relay announce §6).
+            if (!closed.get()) onDrop()
+            if (closed.get() || !handle.isLive()) break
+            try { Thread.sleep(delay) } catch (_: InterruptedException) { break }
+            delay = (delay * 2).coerceAtMost(8_000L)
+        }
+    }
+
+    /** `voice_unlisten` for one sid to the relay that holds it, through an entry. Best effort; the relay answers ok. */
+    private fun sendUnlisten(relay: BeamioVoiceV3.Relay, sid: String) {
+        val entry = routing.entry(relay) ?: return
+        val frame = JSONObject().put("command", "voice_unlisten").put("sessionId", sid)
+            .put("timestamp", routing.timestampSeconds()).toString()
+        val armor = routing.sealCommand(entry, relay, frame) ?: return
+        VoiceV4RelayHttp.post(entry.domain, armor, routing::connect)
+    }
+
+    /**
+     * Stops the listen of [sid] without touching its keys, so the same sid can listen again on another relay. The relay
+     * that holds the sid hears voice_unlisten; the call is not awaited.
+     */
+    override fun cancel(sid: String) {
+        val (handle, relay) = synchronized(this) {
+            val h = handles.remove(sid)
+            workers.remove(sid)?.interrupt()
+            ownSids.remove(sid)
+            h to listenRelay.remove(sid)
+        }
+        handle?.cancel()
+        relay?.let { target ->
+            Thread({ sendUnlisten(target, sid) }, "voice-v4-unlisten-${sid.take(6)}").also { it.isDaemon = true; it.start() }
+        }
+    }
+
+    /**
+     * One voice_listen or send on the announced relay only (relay announce §4, §5.5, §7): the relay is never changed
+     * here. pool_full retries the same relay through the next entry, two entries at most (F2).
+     */
+    override fun sendControl(sid: String, relay: String, literal: ByteArray): VoiceV4RelayReply {
+        if (closed.get() || literal.size !in 292..8996 || !literal.copyOfRange(4, 20).contentEquals(
+                sid.chunked(2).mapNotNull { it.toIntOrNull(16)?.toByte() }.toByteArray())) return VoiceV4RelayReply.Unknown
+        val target = handleOf(relay) ?: return VoiceV4RelayReply.Unknown
+        peerRelayDomains += target.domain.uppercase()
+        var reply: VoiceV4RelayReply = VoiceV4RelayReply.Unknown
+        for (attempt in 0 until 2) {
+            if (closed.get()) break
+            val entry = routing.entry(target) ?: break
+            val armor = routing.sealLiteral(entry, target, literal) ?: break
+            reply = VoiceV4RelayHttp.post(entry.domain, armor, routing::connect)
+            if (reply != VoiceV4RelayReply.PoolFull) break
+        }
+        // voice_temp_reused fails the call at once and is not tried again.
+        if (reply == VoiceV4RelayReply.TempReused) onTerminal("connection_lost")
+        return reply
+    }
+
+    override fun send(sid: String, relay: String, literal: ByteArray): VoiceV4RelayReply =
+        sendControl(sid, relay, literal)
+
+    override fun sendMedia(sid: String, relay: String, literal: ByteArray): VoiceV4RelayReply {
+        if (closed.get() || literal.size !in 292..8996 || !literal.copyOfRange(4, 20).contentEquals(
+                sid.chunked(2).mapNotNull { it.toIntOrNull(16)?.toByte() }.toByteArray())) return VoiceV4RelayReply.Unknown
+        val target = handleOf(relay) ?: return VoiceV4RelayReply.Unknown
+        peerRelayDomains += target.domain.uppercase()
+        val sender = mediaSender ?: return VoiceV4RelayReply.Unknown
+        var armor: String? = null
+        val frame = sender.sendFrame(
+            post = { entry, connectMs, readMs ->
+                val sealed = armor
+                if (sealed == null) VoiceMediaPostResult(VoiceV4RelayReply.Unknown, 0, null, false, null)
+                else VoiceV4RelayHttp.postDetailed(entry.domain, sealed, routing::connect, connectMs, readMs)
+            },
+            prepare = { entry -> armor = routing.sealLiteral(entry, target, literal) },
+        )
+        if (frame.terminal) onTerminal("connection_lost")
+        return frame.reply
+    }
+
+    /** Snapshot of the announced relay and one entry, taken now. The returned sender works after close. */
+    override fun endDelivery(sid: String, relay: String): ((ByteArray) -> Unit)? {
+        val target = handleOf(relay) ?: return null
+        val entry = routing.entry(target) ?: return null
+        return { literal ->
+            val armor = routing.sealLiteral(entry, target, literal)
+            if (armor != null) VoiceV4RelayHttp.post(entry.domain, armor, routing::connect)
+        }
+    }
+
+    override fun media(kind: Int, payload: ByteArray, seq: Long) = onMedia(kind, payload, seq)
+    override fun markAudioControlSeq(seq: Long) = onAudioControlSeq(seq)
+    override fun active() = onActive()
+    override fun terminal(cause: String) = onTerminal(cause)
+
+    override fun close() {
+        if (!closed.compareAndSet(false, true)) return
+        val listeners = synchronized(this) {
+            val detached = handles.values.toList()
+            workers.values.forEach(Thread::interrupt)
+            ownSids.forEach(routing::forget)
+            handles.clear()
+            workers.clear()
+            ownSids.clear()
+            listenRelay.clear()
+            relayHandles.clear()
+            peerRelayDomains.clear()
+            mediaSender = null
+            detached
+        }
+        listeners.forEach(VoiceV4RelayHttp.ListenHandle::cancel)
+    }
+
+    private class AndroidRouting(private val app: Context, private val account: String, private val peer: String) : Routing {
+        @Volatile private var verifiedPeerMailbox: BeamioAddressPgp.Keys? = null
+
+        private fun secrets() = BeamioChatPgpStore.load(app)?.takeIf { it.eoa.lowercase() == account }
+        private fun excluded(sec: BeamioChatPgpStore.Secrets): Set<String>? {
+            val own = BeamioSiCipherPost.normalizeIp(sec.mailboxIp) ?: return null
+            val peerMailbox = verifiedPeerMailbox ?: synchronized(this) {
+                verifiedPeerMailbox ?: BeamioAddressPgp.searchKey(peer)?.also { verifiedPeerMailbox = it }
+            } ?: return null
+            val roster = BeamioNativeVoiceSignaling.rosterOf(sec)
+            val peerIps = BeamioVoiceV3.RelayNodes.ipsOf(peerMailbox.routePublicKeyArmored) +
+                setOfNotNull(BeamioAddressPgp.mailboxIp(peerMailbox.routePgpKeyID, roster))
+            return peerIps.takeIf { it.isNotEmpty() }?.plus(own)
+        }
+
+        override fun candidates(): List<BeamioVoiceV3.Relay> {
+            val sec = secrets() ?: return emptyList()
+            BeamioVoiceV3.RelayNodes.attach(app)
+            val excluded = excluded(sec) ?: return emptyList()
+            return BeamioVoiceV3.RelayNodes.all().filter { it.ip !in excluded && BeamioSiEndpoint.host(it.domain) != null }
+        }
+
+        override fun eligibleEntries(exclude: Set<String>): List<BeamioVoiceV3.Relay> = candidates().filter {
+            it.domain.uppercase() !in exclude && it.ip !in exclude &&
+                !BeamioSiCipherPost.isMarkedUnreachable(it.ip)
+        }
+
+        override fun mailboxExclusionKeys(): Set<String> {
+            val sec = secrets() ?: return emptySet()
+            val ips = excluded(sec) ?: return emptySet()
+            return buildSet {
+                addAll(ips)
+                BeamioVoiceV3.RelayNodes.all().filter { it.ip in ips }.forEach { add(it.domain.uppercase()) }
+            }
+        }
+
+        override fun entry(relay: BeamioVoiceV3.Relay): BeamioVoiceV3.Relay? {
+            val sec = secrets() ?: return null
+            val blocked = excluded(sec) ?: return null
+            val routes = BeamioVoiceV3.RelayNodes.all().associateBy { it.ip }
+            val eligible = BeamioNativeVoiceSignaling.rosterOf(sec).mapNotNull { node ->
+                val cached = routes[node.ip] ?: return@mapNotNull null
+                if (BeamioSiEndpoint.host(node.domain) == BeamioSiEndpoint.host(cached.domain)) node else null
+            }
+            return BeamioSiCipherPost.getRandomNode(eligible, blocked + relay.ip)?.let { routes[it.ip] }
+        }
+
+        override fun tempSig(sid: String, text: String) =
+            VoiceV4Keys.shared.tempSig(sid, text).takeIf { it.opt("ok") == true }?.optString("sig")
+        override fun forget(sid: String) { VoiceV4Keys.shared.forget(sid) }
+    }
+}
+
+/** Outer layer of every relay frame: the entry wraps the sealed text. Never the relay itself, never the same host. */
+internal fun sealVia(entry: BeamioVoiceV3.Relay, relay: BeamioVoiceV3.Relay, inner: () -> String): String? {
+    val entryHost = BeamioSiEndpoint.host(entry.domain) ?: return null
+    val relayHost = BeamioSiEndpoint.host(relay.domain) ?: return null
+    if (entryHost == relayHost || entry.armor.trim() == relay.armor.trim()) return null
+    return runCatching { BeamioNativeRoutePgp.encryptBinaryToRoute(entry.armor, inner().toByteArray(Charsets.UTF_8)) }.getOrNull()
+}
