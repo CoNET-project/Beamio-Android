@@ -525,7 +525,7 @@ tasks.configureEach {
 // Formal V4 capability binding is deliberately separate from the older test manifest path above.
 // The shared freeze verifier currently accepts only the legacy manifest schema: it returns no V4 bit.
 // A v2 manifest can become eligible only after the shared verifier and its pin are reviewed separately.
-val voiceV4FormalScriptSha = "07782db690c49707baf2c0db2f6de7d9485b9f554390d0da6ba147da09e82cf2"
+val voiceV4FormalScriptSha = "5a704d7f0ec9a0dbab41d90ce253f8da6d4105492a4018e91d839e8144522713"
 // Test-input names the formal checker refuses: the camel-case SWITCH and GATE names of the shared identifier list,
 // plus the non-listed names. scripts/voice-v4-formal-binding.py derives the same set.
 val voiceV4FormalTestProperties: Set<String> = run {
