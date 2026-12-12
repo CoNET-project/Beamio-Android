@@ -134,6 +134,21 @@ class MainActivity : ComponentActivity() {
         internal fun managesVoiceV4(callId: String, sessionId: String): Boolean =
             activeInstance?.voiceV4?.owns(callId, sessionId) == true
 
+        /** Read-only live-state guard for a page-owned V4 call that is still ringing. */
+        internal fun isVoiceV4RingingUnanswered(context: Context, callId: String, sessionId: String): Boolean {
+            val activity = activeInstance?.takeIf { it.voiceV4.identity(callId, sessionId) != null } ?: return false
+            val offer = activity.voiceV4.heldOffer(callId, sessionId) ?: return false
+            val account = activity.voiceV4Account() ?: return false
+            return offer.optString("to") == account && offer.optString("callId") == callId &&
+                offer.optString("sessionId") == sessionId &&
+                !BeamioTelecomService.wasVoiceV4Ended(context, callId, sessionId) &&
+                !BeamioIncomingPushGate.endPushSeen(callId, sessionId) &&
+                !BeamioTelecomService.isIncomingClosed(callId, sessionId) &&
+                !BeamioTelecomService.isIncomingAnsweredAny(callId, sessionId) &&
+                BeamioTelecomService.isIncomingRinging(callId, sessionId) &&
+                !BeamioNativeBusy.isBusyExcluding(listOf(callId, sessionId))
+        }
+
         /** The V4 call this device holds, for the shell busy function ([BeamioNativeBusy]). */
         internal fun busyVoiceV4Call(): VoiceV4BridgeLedger.Call? = activeInstance?.voiceV4?.busyCall()
 
@@ -516,8 +531,17 @@ class MainActivity : ComponentActivity() {
             override fun ring(call: VoiceV4BridgeLedger.Call, peer: String) {
                 mainHandler.post {
                     if (voiceV4.identity(call.callId, call.sessionId) == call && voiceV4Account() == call.eoa &&
-                        !VoiceV4ColdOffer.owns(call.callId, call.sessionId))
-                        BeamioTelecomService.reportIncoming(this@MainActivity, call.callId, peer, "", call.sessionId)
+                        !VoiceV4ColdOffer.owns(call.callId, call.sessionId)) {
+                        val heldOffer = voiceV4.heldOffer(call.callId, call.sessionId)
+                        BeamioTelecomService.reportIncoming(
+                            this@MainActivity, call.callId, peer, "", call.sessionId,
+                            onRingingEntered = {
+                                if (heldOffer != null) VoiceV4Ringing.sendIfNeeded(
+                                    applicationContext, heldOffer, voiceV4Admission,
+                                )
+                            },
+                        )
+                    }
                 }
             }
             override fun dial(call: VoiceV4BridgeLedger.Call, peer: String, prepareId: String) {

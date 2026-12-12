@@ -1220,6 +1220,7 @@ class BeamioTelecomService : ConnectionService() {
             claimedTag: String = "",
             claimedAddress: String = "",
             identityWarning: String = "",
+            onRingingEntered: (() -> Unit)? = null,
         ) {
             incomingPairs.record(callId, sessionId)
             val nativeCallId = sessionId.ifBlank { callId }
@@ -1419,6 +1420,7 @@ class BeamioTelecomService : ConnectionService() {
                         if (sessionId.isNotBlank()) {
                             activeConnections[sessionId]?.updateCallerDisplayName(shown.displayName)
                         }
+                        runCatching { onRingingEntered?.invoke() }
                         return
                     } catch (error: Exception) {
                         synchronized(chromeGate) {
@@ -1469,6 +1471,7 @@ class BeamioTelecomService : ConnectionService() {
             activeConnections[nativeCallId]?.updateCallerDisplayName(shown.displayName)
             if (callId.isNotBlank()) activeConnections[callId]?.updateCallerDisplayName(shown.displayName)
             if (sessionId.isNotBlank()) activeConnections[sessionId]?.updateCallerDisplayName(shown.displayName)
+            if (submitTelecom) runCatching { onRingingEntered?.invoke() }
         }
 
         /**

@@ -143,7 +143,8 @@ internal object VoiceV4ColdOffer {
             if (slot.canRing(callId, sessionId, activeAccount, System.currentTimeMillis()) &&
                 !BeamioTelecomService.wasVoiceV4Ended(app, callId, sessionId) &&
                 !BeamioIncomingPushGate.endPushSeen(callId, sessionId)) {
-                BeamioTelecomService.reportIncoming(app, callId, signer, "", sessionId)
+                BeamioTelecomService.reportIncoming(app, callId, signer, "", sessionId,
+                    onRingingEntered = { VoiceV4Ringing.sendIfNeeded(app, offer, admission) })
                 MainActivity.adoptColdVoiceV4()
                 MainActivity.requestMailboxWake()
             }
@@ -177,5 +178,21 @@ internal object VoiceV4ColdOffer {
         val (body, answered) = slot.snapshot(account, System.currentTimeMillis()) ?: return null
         if (answered || body.opt("callId") != callId || body.opt("sessionId") != sessionId) return null
         return body.optJSONObject("offer")
+    }
+
+    /** Read-only live-state guard used before a ringing receipt and each retry. */
+    fun isRingingUnanswered(context: Context, callId: String, sessionId: String): Boolean {
+        val app = context.applicationContext
+        val account = currentAccount(app) ?: return false
+        val now = System.currentTimeMillis()
+        val (body, answered) = slot.snapshot(account, now) ?: return false
+        return !answered && body.opt("callId") == callId && body.opt("sessionId") == sessionId &&
+            slot.canRing(callId, sessionId, account, now) &&
+            !BeamioIncomingPushGate.endPushSeen(callId, sessionId) &&
+            !BeamioTelecomService.wasVoiceV4Ended(app, callId, sessionId) &&
+            !BeamioTelecomService.isIncomingClosed(callId, sessionId) &&
+            !BeamioTelecomService.isIncomingAnsweredAny(callId, sessionId) &&
+            BeamioTelecomService.isIncomingRinging(callId, sessionId) &&
+            !BeamioNativeBusy.isBusyExcluding(listOf(callId, sessionId))
     }
 }
