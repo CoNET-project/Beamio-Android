@@ -36,8 +36,11 @@ object BeamioChatSendHold {
     internal const val MAX_HOLD_MS = 45_000L
     private val SEND_COMMANDS = setOf("send", "sendGroup", "issueGroupRoster", "issueGroupTombstone")
 
-    /** reqId → start time (elapsedRealtime). */
-    private val inFlight = ConcurrentHashMap<Int, Long>()
+    /** One entry per send instance. The SDK echoes [INST_FIELD] on the ack of the send that carried it. */
+    private val book = SendHoldBook(MAX_HOLD_MS)
+    private const val INST_FIELD = "shellInst"
+    /** instance → its own timeout, so the answer of that instance can cancel it and nothing else's. */
+    private val timers = ConcurrentHashMap<Long, Runnable>()
     private val main = Handler(Looper.getMainLooper())
     private var wakeLock: PowerManager.WakeLock? = null
     @Volatile
@@ -50,38 +53,42 @@ object BeamioChatSendHold {
         val reqId = body.optInt("reqId", 0)
         if (reqId <= 0) return
         val app = context.applicationContext
-        inFlight[reqId] = SystemClock.elapsedRealtime()
-        Log.i(TAG, "send hold begin type=$type reqId=$reqId inFlight=${inFlight.size}")
+        val inst = book.begin(reqId, SystemClock.elapsedRealtime())
+        // The mark travels to the SDK with the command and comes back on its ack; the page never sees it (removed in onModuleEvent).
+        runCatching { body.put(INST_FIELD, inst) }
+        Log.i(TAG, "send hold begin type=$type reqId=$reqId inst=$inst inFlight=${book.size()}")
         main.post {
             acquireWakeLock(app)
             scheduleJob(app)
         }
-        // Never longer than one send can take.
-        main.postDelayed({ finish(reqId, "timeout") }, MAX_HOLD_MS)
+        // Never longer than one send can take. This timer belongs to this instance only.
+        val timer = Runnable { timers.remove(inst); if (book.timeout(inst)) afterEnd(inst, reqId, "timeout") }
+        timers[inst] = timer
+        main.postDelayed(timer, MAX_HOLD_MS)
     }
 
     /** Every module event on its way to the page: the ack for a held send ends its hold. */
     fun onModuleEvent(payload: JSONObject) {
-        if (inFlight.isEmpty()) return
         val event = payload.optJSONObject("event") ?: return
+        // The mark is the shell's own: whatever the answer is, it does not reach the page.
+        val inst = if (event.has(INST_FIELD)) (event.opt(INST_FIELD) as? Number)?.toLong() else null
+        event.remove(INST_FIELD)
+        if (book.isEmpty()) return
         if (event.optString("type") != "ack") return
-        finish(event.optInt("reqId", 0), if (event.optBoolean("ok", false)) "ack" else "ack_error")
+        val reqId = event.optInt("reqId", 0)
+        val ended = book.answer(reqId, inst) ?: return
+        timers.remove(ended)?.let { main.removeCallbacks(it) }
+        afterEnd(ended, reqId, if (event.optBoolean("ok", false)) "ack" else "ack_error")
     }
 
     fun hasInFlight(): Boolean {
-        prune()
-        return inFlight.isNotEmpty()
+        book.prune(SystemClock.elapsedRealtime())
+        return !book.isEmpty()
     }
 
-    private fun finish(reqId: Int, reason: String) {
-        if (inFlight.remove(reqId) == null) return
-        Log.i(TAG, "send hold end reqId=$reqId reason=$reason inFlight=${inFlight.size}")
+    private fun afterEnd(inst: Long, reqId: Int, reason: String) {
+        Log.i(TAG, "send hold end reqId=$reqId inst=$inst reason=$reason inFlight=${book.size()}")
         main.post { releaseIfIdle() }
-    }
-
-    private fun prune() {
-        val now = SystemClock.elapsedRealtime()
-        inFlight.entries.removeIf { now - it.value > MAX_HOLD_MS }
     }
 
     /** Main thread. */
