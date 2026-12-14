@@ -1,12 +1,11 @@
 # Chat SDK pin. The build resolves network.conet:chat:<chat_sdk_version> and fails unless that AAR's
 # SHA-256 equals chat_sdk_aar_sha256. The local maven directory stays a build parameter (-PchatSdkLocalRepo), never here.
 #
-# LOCAL CANDIDATE re-pin 2026-12-14 (not published; same version string 0.2.44 as the released AAR, different bytes; a formal release needs its own version): was
-# Pinned 2026-12-11: network.conet:chat:0.2.44, from chat-sdk-android formal source commit
-# 5e75d87a75a8e93f4f0fdbfbf98f00a7bf1cb492 (code commit = git rev-parse <source>:chat →
-# e158bfaadcb179fcc588563c2bd12bb3b3eba547). The AAR was built from that formal source and
-# checked against its published SHA-256. SDK_VERSION inside the AAR equals 0.2.44.
+# Pinned 2026-12-14: network.conet:chat:0.2.45, from chat-sdk-android formal source commit
+# 9db449f23fa640b6dfff628934d9938785fa3165 (code commit = git rev-parse <source>:chat →
+# de015af62355fbaba2f298c787b799fe2ecc907f). The AAR was built from that formal source, published in the
+# release commit cd440560 (tag v0.2.45) and checked against its published SHA-256. SDK_VERSION inside the AAR equals 0.2.45.
 chat_sdk_version=0.2.45
-chat_sdk_aar_sha256=c9356c86cb2ff375588cbcccf9268a8e1658ef23e18f429947c48476cf65592c
-chat_sdk_source_commit=5e75d87a75a8e93f4f0fdbfbf98f00a7bf1cb492
-chat_sdk_code_commit=e158bfaadcb179fcc588563c2bd12bb3b3eba547
+chat_sdk_aar_sha256=875ef69c1ceeec4b43c7ac131819878284b25edaf191ce7c8d726e75b4836842
+chat_sdk_source_commit=9db449f23fa640b6dfff628934d9938785fa3165
+chat_sdk_code_commit=de015af62355fbaba2f298c787b799fe2ecc907f

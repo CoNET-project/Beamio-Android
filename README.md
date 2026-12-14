@@ -12,7 +12,7 @@ It provides a fast, optimized WebView container for the Beamio app (website `htt
 
 ## Build status: formal chat SDK pinned
 
-`app/chat-sdk.lock` pins the formal public chat SDK `network.conet:chat:0.2.44`. The build resolves
+`app/chat-sdk.lock` pins the formal public chat SDK `network.conet:chat:0.2.45`. The build resolves
 that version and fails unless the AAR matches the pinned SHA-256. A store package refuses any lock that is not
 the formal public SDK; changing the pin is done in its own reviewed commit.
 
