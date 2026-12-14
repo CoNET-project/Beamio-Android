@@ -4,7 +4,7 @@ package com.beamio.app
  * The sends the shell holds the process for, one entry per send instance (not per request id).
  *
  * A page may reuse a request number, so a number alone cannot say which send an answer or a timeout belongs to. Each send gets its own instance
- * number when it starts. An answer that carries that number ends exactly that instance. An answer without it (an older SDK, or an answer the SDK
+ * number when it starts. An answer that carries that number ends that instance only when its request number is the instance's own. An answer without it (an older SDK, or an answer the SDK
  * could not mark) ends a send only when that request number has exactly one live instance. A timeout ends only its own instance, and does
  * nothing when it is already gone. No Android types: the timers and the wake lock stay with the caller.
  */
@@ -25,7 +25,8 @@ internal class SendHoldBook(private val maxHoldMs: Long) {
     /** An answer for [reqId] arrived, with [inst] when the SDK echoed it. Returns the instance it ended, or null when it ended none. */
     @Synchronized
     fun answer(reqId: Int, inst: Long?): Long? {
-        if (inst != null) return if (live.remove(inst) != null) inst else null
+        // Both numbers must agree: a mark of another request number ends nothing.
+        if (inst != null) return if (live[inst]?.reqId == reqId) { live.remove(inst); inst } else null
         val same = live.filterValues { it.reqId == reqId }.keys
         if (same.size != 1) return null
         val only = same.first()

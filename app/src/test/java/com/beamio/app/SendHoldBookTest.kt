@@ -45,4 +45,10 @@ class SendHoldBookTest {
         book.begin(1, 0); book.begin(2, 40_000)
         assertEquals(1, book.prune(50_000)); assertEquals(1, book.size())
     }
+
+    @Test fun aMarkOfAnotherRequestNumberEndsNothing() {
+        val a = book.begin(7, 0)
+        assertNull(book.answer(8, a)); assertEquals(1, book.size())
+        assertEquals(a, book.answer(7, a))
+    }
 }

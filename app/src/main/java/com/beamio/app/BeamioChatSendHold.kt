@@ -48,6 +48,8 @@ object BeamioChatSendHold {
 
     /** A page command reached the native module. Send commands start the hold. */
     fun onCommand(context: Context, body: JSONObject) {
+        // The mark is the shell's own. A page-supplied one is dropped before anything else, for every command, so only a mark put below reaches the SDK.
+        body.remove(INST_FIELD)
         val type = body.optString("type", "")
         if (type !in SEND_COMMANDS) return
         val reqId = body.optInt("reqId", 0)
