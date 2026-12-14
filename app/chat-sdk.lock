@@ -6,7 +6,7 @@
 # 5e75d87a75a8e93f4f0fdbfbf98f00a7bf1cb492 (code commit = git rev-parse <source>:chat →
 # e158bfaadcb179fcc588563c2bd12bb3b3eba547). The AAR was built from that formal source and
 # checked against its published SHA-256. SDK_VERSION inside the AAR equals 0.2.44.
-chat_sdk_version=0.2.44
+chat_sdk_version=0.2.45
 chat_sdk_aar_sha256=c9356c86cb2ff375588cbcccf9268a8e1658ef23e18f429947c48476cf65592c
 chat_sdk_source_commit=5e75d87a75a8e93f4f0fdbfbf98f00a7bf1cb492
 chat_sdk_code_commit=e158bfaadcb179fcc588563c2bd12bb3b3eba547
