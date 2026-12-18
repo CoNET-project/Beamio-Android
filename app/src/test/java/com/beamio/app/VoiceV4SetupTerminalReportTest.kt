@@ -4,6 +4,8 @@ import network.conet.chat.VoiceV4AcceptFactory
 import network.conet.chat.nativekey.Eip191Signer
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.ExternalResource
@@ -130,12 +132,14 @@ class VoiceV4SetupTerminalReportTest {
         val marks = ArrayList<String>()
         var switchAccountOnSign: String? = null
         private var accountOverride: String? = null
-        private val ids = listOf("a".repeat(32), "b".repeat(32), "c".repeat(32), "d".repeat(32))
+        // Four identifiers per offer: the first offer takes a..d, a second offer in the same rig takes 1..4.
+        private val ids = listOf("a", "b", "c", "d", "1", "2", "3", "4").map { it.repeat(32) }
 
         private val offerApi = object : VoiceV4CallerOffer.Api {
             private var prepared = 0
             override fun prepare(sid: String): JSONObject {
-                val role = if (prepared++ == 0) "cv" else "cV"
+                // VoiceV4CallerOffer.create prepares cv then cV for each offer, so the role follows the parity per offer.
+                val role = if (prepared++ % 2 == 0) "cv" else "cV"
                 return JSONObject().put("ok", true).put("channel", JSONObject(sample.getJSONObject(role).toString())
                     .put("sid", sid).apply { remove("auth") })
             }
@@ -255,5 +259,60 @@ class VoiceV4SetupTerminalReportTest {
         val created = rig.session.createOffer(1L, JSONObject().put("eoa", rig.me).put("to", rig.peer))
         assertEquals(created.toString(), false, created.opt("ok"))
         assertEquals(listOf("ended"), rig.marks.map { it.substringBefore(":") })
+    }
+
+    private fun CallerRig.terminals(): List<String> =
+        events.filter { it.optString("action") == "voiceV4Terminal" }.map { it.getString("cause") }
+
+    /** The offer of an outgoing call the host holds, created the way the page creates it. */
+    private fun heldOutgoing(rig: CallerRig): JSONObject {
+        check(rig.session.ready(rig.me))
+        val created = rig.session.createOffer(1L, JSONObject().put("eoa", rig.me).put("to", rig.peer))
+        assertEquals(created.toString(), true, created.opt("ok"))
+        return created.getJSONObject("result").getJSONObject("offer")
+    }
+
+    /** A startSystemCall body for [offer]. Without a prepareId the handoff is incomplete and the dial is refused. */
+    private fun dialArgs(offer: JSONObject, withPrepareId: Boolean): JSONObject {
+        val args = JSONObject().put("dialerProto", 4).put("displayName", "Peer")
+            .put("callId", offer.getString("callId")).put("sessionId", offer.getString("sessionId"))
+            .put("peerAddress", offer.getString("to")).put("offerCreatedAt", offer.getLong("createdAt"))
+            .put("dialId", "dial-1").put("offer", offer)
+        if (withPrepareId) args.put("prepareId", "prepare-1")
+        return args
+    }
+
+    /**
+     * G2 / U1: a V4 dial whose handoff fails before the system dialer starts ends the held call once, through the
+     * existing local end. A new offer is then not refused as busy.
+     */
+    @Test fun failedDialHandoffReleasesTheHeldOutgoingCall() {
+        val rig = CallerRig()
+        val offer = heldOutgoing(rig)
+        assertEquals("missing_handoff_field", rig.session.dial(dialArgs(offer, withPrepareId = false)))
+        assertNull(rig.session.busyCall())
+        assertEquals(listOf("local_hangup"), rig.terminals())
+        assertEquals(listOf("ended:" + offer.getString("callId")), rig.marks)
+        val again = rig.session.createOffer(2L, JSONObject().put("eoa", rig.me).put("to", rig.peer))
+        assertEquals(again.toString(), true, again.opt("ok"))
+    }
+
+    /** G3 / U2: a failed dial for an offer that is not the held call is refused as stale, and the held call stays. */
+    @Test fun failedDialForAnotherOfferLeavesTheHeldCall() {
+        val rig = CallerRig()
+        val offer = heldOutgoing(rig)
+        val other = JSONObject(offer.toString()).put("callId", "e".repeat(32))
+        assertEquals("stale_generation", rig.session.dial(dialArgs(other, withPrepareId = false)))
+        assertEquals(offer.getString("callId"), rig.session.busyCall()?.callId)
+        assertEquals(emptyList<String>(), rig.terminals())
+    }
+
+    /** G4 / U4: after the release, the page's own end of the same call sends no second terminal event. */
+    @Test fun endAfterReleaseSendsNoSecondTerminal() {
+        val rig = CallerRig()
+        val offer = heldOutgoing(rig)
+        rig.session.dial(dialArgs(offer, withPrepareId = false))
+        assertFalse(rig.session.localEnd(offer.getString("callId"), offer.getString("sessionId"), beforeConnectOnly = false))
+        assertEquals(listOf("local_hangup"), rig.terminals())
     }
 }

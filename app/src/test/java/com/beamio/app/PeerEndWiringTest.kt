@@ -60,7 +60,7 @@ class PeerEndWiringTest {
     @Test
     fun `a same-caller re-ring that matches nothing is rejected, not presented again`() {
         val tele = src("BeamioTelecomService.kt")
-        val body = between(tele, "same caller rang again while the earlier call rings", "private fun cancelIncomingRingTimeout")
+        val body = between(tele, "same caller rang again while the earlier call rings", "fun cancelIncomingRingTimeout")
         val matched = body.indexOf("if (BeamioNativeVoiceSignaling.peerDidEnd(app, primary.callId, primary.sessionId))")
         val present = body.indexOf("incomingRingHandler.post(present)")
         val reject = body.indexOf("rejectSecondaryWhileBusy(app, callId, sessionId)")

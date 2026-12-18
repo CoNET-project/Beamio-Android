@@ -5,6 +5,7 @@ import android.graphics.Matrix
 import android.os.SystemClock
 import android.util.Log
 import android.util.Size
+import android.view.Surface
 import androidx.activity.ComponentActivity
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
@@ -26,6 +27,8 @@ import java.util.concurrent.Executors
 object BeamioInCallVideoCapture {
     private const val TAG = "BeamioInCallVideo"
     private const val FRAME_INTERVAL_MS = 200L
+    /** BV01 path: about 15 frames per second from the camera (project default 12 to 15 fps). */
+    private const val RAW_FRAME_INTERVAL_MS = 66L
     private const val LONG_EDGE = 320
     private const val JPEG_QUALITY = 35
     /**
@@ -37,8 +40,15 @@ object BeamioInCallVideoCapture {
 
     private val analysisExecutor = Executors.newSingleThreadExecutor()
     private var provider: ProcessCameraProvider? = null
+    /** Use cases of the bound session, kept so the target rotation can follow the display without a rebind. */
+    private var analysisCase: ImageAnalysis? = null
+    private var previewCase: Preview? = null
+    @Volatile private var targetRotation = Surface.ROTATION_0
     private var startGeneration = 0L
     @Volatile private var onFrame: ((ByteArray, Int, Int) -> Unit)? = null
+    /** NV21 sink for the BV01 path, used only while [rawWanted] says so. Arguments: NV21, width, height, captureMs. */
+    @Volatile private var rawSink: ((ByteArray, Int, Int, Long) -> Unit)? = null
+    @Volatile private var rawWanted: () -> Boolean = { false }
     @Volatile private var lastFrameAt = 0L
     /** Scale + JPEG time of the frame being handed to the sink (for `[VideoStats]`). */
     @Volatile var lastEncodeMs = -1L
@@ -54,6 +64,9 @@ object BeamioInCallVideoCapture {
         activity: ComponentActivity,
         preview: PreviewView?,
         frameSink: (ByteArray, Int, Int) -> Unit,
+        rawSink: ((ByteArray, Int, Int, Long) -> Unit)? = null,
+        rawWanted: () -> Boolean = { false },
+        highResolution: Boolean = false,
         onResult: (Result<Unit>) -> Unit,
     ) {
         val generation = ++startGeneration
@@ -68,12 +81,14 @@ object BeamioInCallVideoCapture {
                 } else {
                     CameraSelector.DEFAULT_BACK_CAMERA
                 }
+                val rotation = targetRotation
                 val analysis = ImageAnalysis.Builder()
+                    .setTargetRotation(rotation)
                     .setResolutionSelector(
                         ResolutionSelector.Builder()
                             .setResolutionStrategy(
                                 ResolutionStrategy(
-                                    Size(LONG_EDGE, 240),
+                                    if (highResolution) Size(640, 480) else Size(LONG_EDGE, 240),
                                     ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
                                 ),
                             )
@@ -84,13 +99,19 @@ object BeamioInCallVideoCapture {
                     .build()
                 analysis.setAnalyzer(analysisExecutor) { image -> handleFrame(image) }
                 val useCases = mutableListOf<androidx.camera.core.UseCase>(analysis)
+                var previewUseCase: Preview? = null
                 if (preview != null) {
-                    useCases += Preview.Builder().build().also {
+                    previewUseCase = Preview.Builder().setTargetRotation(rotation).build().also {
                         it.surfaceProvider = preview.surfaceProvider
                     }
+                    useCases += previewUseCase
                 }
                 cameraProvider.unbindAll()
                 onFrame = frameSink
+                this.rawSink = rawSink
+                this.rawWanted = rawWanted
+                analysisCase = analysis
+                previewCase = previewUseCase
                 lastFrameAt = 0L
                 cameraProvider.bindToLifecycle(activity, selector, *useCases.toTypedArray())
                 Unit
@@ -109,17 +130,40 @@ object BeamioInCallVideoCapture {
     fun stop() {
         startGeneration++
         onFrame = null
+        rawSink = null
+        rawWanted = { false }
+        analysisCase = null
+        previewCase = null
         runCatching { provider?.unbindAll() }
         provider = null
         Log.i(TAG, "camera stopped")
+    }
+
+    /**
+     * Follow the display rotation without rebinding the camera. CameraX fixes the
+     * target rotation of a bound use case, so after the screen turns the frames
+     * would stay sideways. Before a start, the value is used for the next bind.
+     */
+    fun updateTargetRotation(displayRotation: Int) {
+        val target = InCallCaptureTargetRotation.forDisplayRotation(displayRotation)
+        targetRotation = target
+        analysisCase?.setTargetRotation(target)
+        previewCase?.setTargetRotation(target)
     }
 
     private fun handleFrame(image: ImageProxy) {
         try {
             val sink = onFrame ?: return
             val now = SystemClock.elapsedRealtime()
-            if (now - lastFrameAt < FRAME_INTERVAL_MS) return
+            val raw = rawSink
+            val rawActive = raw != null && rawWanted()
+            if (now - lastFrameAt < (if (rawActive) RAW_FRAME_INTERVAL_MS else FRAME_INTERVAL_MS)) return
             lastFrameAt = now
+            if (raw != null && rawActive) {
+                val nv21 = toNv21(image) ?: return
+                raw(nv21.bytes, nv21.width, nv21.height, System.currentTimeMillis())
+                return
+            }
             val jpeg = encode(image) ?: return
             lastEncodeMs = SystemClock.elapsedRealtime() - now
             sink(jpeg.first, jpeg.second.width, jpeg.second.height)
@@ -128,6 +172,15 @@ object BeamioInCallVideoCapture {
         } finally {
             image.close()
         }
+    }
+
+    /** The RGBA plane as upright NV21 for the BV01 sender. Rotation follows the image info. */
+    private fun toNv21(image: ImageProxy): VoiceV4Nv21? {
+        val plane = image.planes.firstOrNull() ?: return null
+        val buffer = plane.buffer
+        val bytes = ByteArray(buffer.remaining())
+        buffer.get(bytes)
+        return rgbaToNv21(bytes, plane.rowStride, image.width, image.height, image.imageInfo.rotationDegrees)
     }
 
     /** Upright, long edge ≤ [LONG_EDGE], JPEG. Returns null when the frame is too large. */

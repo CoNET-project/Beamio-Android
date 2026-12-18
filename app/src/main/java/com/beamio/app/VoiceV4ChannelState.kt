@@ -23,7 +23,7 @@ internal class VoiceV4ChannelState private constructor(
     data class Announce(val seq: Long, val voice: String, val video: String)
 
     sealed class Receive {
-        data class Media(val kind: Int, val payload: ByteArray, val seq: Long) : Receive()
+        data class Media(val kind: Int, val payload: ByteArray, val seq: Long, val captureMs: Long = 0L) : Receive()
         data class Ready(val sid: String, val active: Boolean, val announce: Announce? = null,
                          val headerSeq: Long? = null) : Receive()
         data object PeerEnd : Receive()
@@ -100,6 +100,8 @@ internal class VoiceV4ChannelState private constructor(
                     val announce = verifyReady(frame, sid, nowMs) ?: return null
                     Receive.Ready(sid, false, announce, header.seq)
                 }
+                // Media caps (section 3A.3): passed up as a kind 2 media frame; the host verifies and answers it.
+                "voice_media_caps_v1" -> Receive.Media(2, decoded.payload, header.seq, header.captureMs)
                 "voice_end_v1" -> {
                     if (!active) return null
                     val signedSeq = integer(frame.opt("seq")) ?: return null
@@ -109,7 +111,7 @@ internal class VoiceV4ChannelState private constructor(
                 }
                 else -> return null
             }
-        } else Receive.Media(header.kind, decoded.payload, header.seq)
+        } else Receive.Media(header.kind, decoded.payload, header.seq, header.captureMs)
         if (windows.getValue(sid).admit(header.seq).not()) return null
         if (result is Receive.Ready) {
             // Relay announce §3, §6: a verified announcement is judged against the local table, then adopted or ignored.

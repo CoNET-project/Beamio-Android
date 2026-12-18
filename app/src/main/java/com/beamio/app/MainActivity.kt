@@ -2,6 +2,7 @@ package com.beamio.app
 import network.conet.chat.BeamioSiCipherPost
 import network.conet.chat.BeamioChatPgpStore
 import network.conet.chat.BeamioConetChatModule
+import network.conet.chat.media.MediaCaps
 
 import android.Manifest
 import android.annotation.SuppressLint
@@ -39,6 +40,7 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
@@ -162,6 +164,69 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        /**
+         * The pre-connect end (F7 frame) to a caller whose tapped answer was never adopted. The account is
+         * read on the worker, and the caller is the verified offer's `from`. See [CallerUnadoptedNotice].
+         */
+        private val callerUnadoptedNotice = CallerUnadoptedNotice<Context>(
+            accountOf = { context -> BeamioChatPgpStore.load(context)?.eoa?.trim()?.lowercase() },
+            sender = { context, localEoa, peerEoa, callId, sessionId ->
+                BeamioNativeVoiceSignaling.endPeerMailboxAfterRelayLoss(context, localEoa, peerEoa, callId, sessionId)
+            },
+            logger = { decision -> android.util.Log.i("BeamioVoiceCall", "caller end after unadopted answer $decision") },
+        )
+
+        /**
+         * A tapped answer that did not reach the submitted state failed here, once per call: the user sees the existing
+         * connection-lost text, and the log carries the reason name only. A later success or failure changes nothing.
+         */
+        internal fun noteAnswerFailed(context: Context, callId: String, sessionId: String, reason: String) {
+            if (!BeamioTelecomService.answerSubmitGate.fail(AnswerSubmitGate.keyOf(callId, sessionId))) return
+            android.util.Log.i("BeamioVoiceCall", "Answer failed reason=$reason")
+            Handler(Looper.getMainLooper()).post {
+                Toast.makeText(context.applicationContext, R.string.in_call_connection_lost, Toast.LENGTH_LONG).show()
+            }
+        }
+
+        /** Calls whose submitted answer already failed explicitly; each such call is announced once. Guarded by its lock. */
+        private val submittedFailureKeys = HashSet<String>()
+
+        /**
+         * An explicit failure of an answer, also after it was submitted: the page never took the registered answer over in
+         * time, or it was refused. The reason name is logged once and the connection-lost text shows once. A normal end
+         * after submission is not a failure, so markEnded keeps only the pre-submit note ([noteAnswerFailed]).
+         */
+        internal fun noteSubmittedAnswerFailed(context: Context, callId: String, sessionId: String, reason: String) {
+            val key = AnswerSubmitGate.keyOf(callId, sessionId)
+            val gate = BeamioTelecomService.answerSubmitGate
+            val announce = gate.fail(key) || synchronized(submittedFailureKeys) {
+                gate.phase(key) == AnswerSubmitGate.Phase.SUBMITTED && submittedFailureKeys.add(key)
+            }
+            if (!announce) return
+            android.util.Log.i("BeamioVoiceCall", "Answer failed reason=$reason")
+            Handler(Looper.getMainLooper()).post {
+                Toast.makeText(context.applicationContext, R.string.in_call_connection_lost, Toast.LENGTH_LONG).show()
+            }
+        }
+
+        /**
+         * At the deadline, a tapped answer the page never adopted ends locally, and the busy state clears.
+         * Runs even when no activity exists; the call is then ended through the telecom service.
+         */
+        internal fun endExpiredUnadoptedAnswer(context: Context) {
+            val body = VoiceV4ColdOffer.takeUnadoptedAnswer(null) ?: return
+            val activity = activeInstance
+            if (activity == null) {
+                noteSubmittedAnswerFailed(context, body.optString("callId"), body.optString("sessionId"), AnswerFailure.WAIT_EXPIRED.name)
+                BeamioTelecomService.endVoiceV4(context, body.optString("callId"), body.optString("sessionId"))
+                body.optJSONObject("offer")?.let {
+                    callerUnadoptedNotice.notify(context, it, body.optString("callId"), body.optString("sessionId"))
+                }
+            } else {
+                activity.runOnUiThread { activity.endHeldUnadopted(body) }
+            }
+        }
+
         /** The verified caller of the incoming call the host holds for this exact pair (read-only). */
         internal fun peerForVoiceV4(callId: String, sessionId: String): String? =
             activeInstance?.voiceV4?.peerFor(callId, sessionId)
@@ -181,27 +246,45 @@ class MainActivity : ComponentActivity() {
         ): Boolean {
             val activity = activeInstance
             if (activity?.voiceV4?.hasTerminated(callId, sessionId) == true ||
-                BeamioTelecomService.wasVoiceV4Ended(context, callId, sessionId)) return true
-            if (!ownsVoiceV4(callId, sessionId)) return false
+                BeamioTelecomService.wasVoiceV4Ended(context, callId, sessionId)) {
+                android.util.Log.i("BeamioVoiceCall", "stale system action ignored reason=ended")
+                return true
+            }
+            val owned = ownsVoiceV4(callId, sessionId)
+            android.util.Log.i("BeamioVoiceCall", "Answer ownership owned=$owned action=$action")
+            if (!owned) return false
             when (action) {
                 "callAnswered" -> {
-                    val handled = when (VoiceV4ColdOffer.answer(context, callId, sessionId)) {
+                    // A tap only registers the answer. The incoming screen closes once the answer is submitted, see
+                    // afterAnswerRegistered and incomingAnswerSubmitted.
+                    val coldResult = VoiceV4ColdOffer.answer(context, callId, sessionId)
+                    android.util.Log.i("BeamioVoiceCall", "Cold answer result=${coldResult.name}")
+                    when (coldResult) {
                         VoiceV4ColdOfferSlot.Answer.ACCEPTED -> {
+                            // The held intent stays in the cold slot until the page can register it.
+                            answerAccepted()
                             adoptColdVoiceV4()
-                            true
                         }
-                        VoiceV4ColdOfferSlot.Answer.NOT_PENDING -> activity?.voiceV4?.systemAnswer(callId, sessionId) == true
-                        VoiceV4ColdOfferSlot.Answer.DUPLICATE -> false
+                        VoiceV4ColdOfferSlot.Answer.NOT_PENDING -> {
+                            if (activity == null) {
+                                noteAnswerFailed(context, callId, sessionId, "NO_ACTIVITY")
+                                BeamioTelecomService.endVoiceV4(context, callId, sessionId)
+                            } else if (!activity.voiceV4.answerWaiting(callId, sessionId)) {
+                                answerAccepted()
+                                if (activity.voiceV4.systemAnswer(callId, sessionId)) {
+                                    activity.afterAnswerRegistered(callId, sessionId)
+                                } else {
+                                    activity.endAnswerExplicitly(callId, sessionId, AnswerFailure.ANSWER_EMPTY)
+                                }
+                            }
+                            // Already registered: a repeated tap changes nothing.
+                        }
+                        VoiceV4ColdOfferSlot.Answer.DUPLICATE -> Unit
                         VoiceV4ColdOfferSlot.Answer.STALE -> {
                             val managed = activity?.voiceV4?.localEnd(callId, sessionId, false) == true
                             VoiceV4ColdOffer.clear(callId, sessionId)
                             if (!managed) BeamioTelecomService.endVoiceV4(context, callId, sessionId)
-                            false
                         }
-                    }
-                    if (handled) {
-                        bringAppTaskForward(context)
-                        answerAccepted()
                     }
                 }
                 "callEnded" -> {
@@ -241,6 +324,17 @@ class MainActivity : ComponentActivity() {
                 ?: VoiceV4ColdOffer.heldOffer(context, callId, sessionId)
             if (held != null) VoiceV4PreconnectRejects.declineByUser(context, held)
         }
+
+        /** NV21 camera frame to the BV01 sender; false when H.264 is not agreed, so the JPEG path stays in use. */
+        internal fun sendVoiceV4VideoRaw(callId: String, sessionId: String, nv21: ByteArray, w: Int, h: Int, captureMs: Long): Boolean? =
+            activeInstance?.takeIf { it.voiceV4.owns(callId, sessionId) }?.let {
+                it.mediaFor(it.voiceV4.identity(callId, sessionId))?.sendBv01Frame(nv21, w, h, captureMs) == true
+            }
+
+        internal fun voiceV4Bv01Wanted(callId: String, sessionId: String): Boolean =
+            activeInstance?.takeIf { it.voiceV4.owns(callId, sessionId) }?.let {
+                it.mediaFor(it.voiceV4.identity(callId, sessionId))?.bv01Wanted() == true
+            } == true
 
         internal fun sendVoiceV4Video(callId: String, sessionId: String, jpeg: ByteArray, w: Int, h: Int): Boolean? =
             activeInstance?.takeIf { it.voiceV4.owns(callId, sessionId) }?.let {
@@ -526,8 +620,16 @@ class MainActivity : ComponentActivity() {
             override fun event(body: JSONObject) = voiceV4Event(body)
             override fun markActive(call: VoiceV4BridgeLedger.Call) =
                 BeamioConetChatModule.voiceV4MarkActive(call.callId, call.sessionId)
-            override fun markEnded(call: VoiceV4BridgeLedger.Call) =
+            override fun markEnded(call: VoiceV4BridgeLedger.Call) {
+                // Every terminal path closes the incoming screen of this call.
+                mainHandler.post { IncomingCallActivity.finishIfMatching(call.callId, call.sessionId) }
+                // A call that ends while its answer is still being submitted failed: the user is told once.
+                noteAnswerFailed(applicationContext, call.callId, call.sessionId, "host_end_before_submit")
                 BeamioConetChatModule.voiceV4MarkEnded(call.callId, call.sessionId)
+            }
+            override fun answerUnadopted(call: VoiceV4BridgeLedger.Call) {
+                noteSubmittedAnswerFailed(applicationContext, call.callId, call.sessionId, AnswerFailure.WAIT_EXPIRED.name)
+            }
             override fun ring(call: VoiceV4BridgeLedger.Call, peer: String) {
                 mainHandler.post {
                     if (voiceV4.identity(call.callId, call.sessionId) == call && voiceV4Account() == call.eoa &&
@@ -541,6 +643,9 @@ class MainActivity : ComponentActivity() {
                                 )
                             },
                         )
+                        // The verified caller's BeamioTag refreshes only this call's banner, through the cold path's
+                        // lookup. A result for a call that was answered or ended is dropped there.
+                        VoiceV4ColdOffer.refreshVerifiedTag(applicationContext, call.callId, call.sessionId, peer)
                     }
                 }
             }
@@ -556,6 +661,9 @@ class MainActivity : ComponentActivity() {
             override fun promote(call: VoiceV4BridgeLedger.Call, peer: String, runtime: VoiceV4CallRuntime) {
                 mainHandler.post {
                     if (!voiceV4.owns(call.callId, call.sessionId)) return@post
+                    android.util.Log.i("BeamioVoiceCall", "Call active; in-call page takes over")
+                    // The call is active, so the in-call page takes over from the incoming screen.
+                    IncomingCallActivity.finishIfMatching(call.callId, call.sessionId)
                     BeamioTelecomService.notifyVoiceMicReady(call.callId, call.sessionId)
                     if (!InCallScreenModel.matches(call.callId, call.sessionId)) {
                         InCallScreenModel.begin(call.callId, call.sessionId, "", peer)
@@ -563,7 +671,11 @@ class MainActivity : ComponentActivity() {
                     }
                     InCallScreenModel.markConnected(call.callId)
                     InCallActivity.refreshStateIfShowing()
-                    val media = VoiceV4AndroidMedia(runtime) { bitmap ->
+                    val link = VoiceV4OpusLink(
+                        call.callId, call.sessionId, call.eoa, peer, VoiceV4OpusLink.sdkFactory(),
+                        local = MediaCaps.Local.androidWithVideo(),
+                    )
+                    val media = VoiceV4AndroidMedia(runtime, link) { bitmap ->
                         mainHandler.post {
                             if (voiceV4.owns(call.callId, call.sessionId))
                                 InCallActivity.applyPeerVideoFrameIfShowing(bitmap)
@@ -595,10 +707,11 @@ class MainActivity : ComponentActivity() {
             override fun finishWork(action: () -> Unit) { voiceV4TerminalWorker.execute(action) }
             override fun transport(call: VoiceV4BridgeLedger.Call, peer: String, payer: String, active: () -> Unit,
                                    terminal: (String) -> Unit) = VoiceV4HttpPort(applicationContext, call.eoa, peer, payer,
-                { kind: Int, payload: ByteArray, seq: Long ->
-                    if (voiceV4.owns(call.callId, call.sessionId)) mediaFor(call)?.receive(kind, payload, seq)
+                { kind: Int, payload: ByteArray, seq: Long, captureMs: Long ->
+                    if (voiceV4.owns(call.callId, call.sessionId)) mediaFor(call)?.receive(kind, payload, seq, captureMs)
                 }, active, terminal,
-                { seq: Long -> if (voiceV4.owns(call.callId, call.sessionId)) mediaFor(call)?.markControlSeq(seq) })
+                { seq: Long -> if (voiceV4.owns(call.callId, call.sessionId)) mediaFor(call)?.markControlSeq(seq) },
+                call.callId)
             override fun sign(account: String, text: String) =
                 network.conet.chat.BeamioConetChatSignBroker.signVoiceV4ForAccount(account, text)
             override fun endPeerMailbox(call: VoiceV4BridgeLedger.Call, peer: String, offer: org.json.JSONObject) {
@@ -627,11 +740,97 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun adoptVoiceV4ColdOffer() {
-        val account = voiceV4Account() ?: return
-        VoiceV4ColdOffer.snapshot(account)?.let { (body, answered) ->
-            if (voiceV4.incoming(body) == null && answered)
-                voiceV4.systemAnswer(body.getString("callId"), body.getString("sessionId"))
+        val account = voiceV4Account() ?: return endUnadoptedAnswer(null)
+        val (body, answered) = VoiceV4ColdOffer.snapshot(account) ?: return endUnadoptedAnswer(account)
+        val callId = body.getString("callId")
+        val sessionId = body.getString("sessionId")
+        val adoptError = voiceV4.incoming(body)
+        // The page is not ready yet: the held intent stays, and the next ready adopts it again.
+        if (adoptError == "runtime_unavailable") {
+            // F7: the page is not ready yet. The held intent stays; the next ready adopts it again (behaviour unchanged).
+            Log.i("BeamioVoiceCall", "cold adopt waits for page reason=runtime_unavailable")
+            return
         }
+        if (adoptError != null) {
+            if (answered) endAnswerExplicitly(
+                callId, sessionId,
+                if (adoptError == "expired_offer") AnswerFailure.WAIT_EXPIRED else AnswerFailure.INCOMING_REJECTED,
+            )
+            return
+        }
+        if (!answered || voiceV4.answerWaiting(callId, sessionId)) return
+        if (voiceV4.systemAnswer(callId, sessionId)) afterAnswerRegistered(callId, sessionId)
+        else endAnswerExplicitly(callId, sessionId, AnswerFailure.ANSWER_EMPTY)
+    }
+
+    /**
+     * The answer is registered and the unlock request is with the page. The screen closes and the app is raised only
+     * when the SDK says unlock is needed (b). An allowed answer keeps the screen until the call is active or ends.
+     */
+    private fun afterAnswerRegistered(callId: String, sessionId: String) {
+        // The answer is submitted now: the ring timeout stops, the call hands over to the foreground service, then the
+        // banner, the overlay and the incoming page are withdrawn and the call is set active.
+        BeamioTelecomService.cancelIncomingRingTimeout(callId, sessionId)
+        BeamioCallForegroundService.handoffAnsweredCall(applicationContext, callId, sessionId)
+        BeamioTelecomService.incomingAnswerSubmitted(applicationContext, callId, sessionId)
+        val account = voiceV4.identity(callId, sessionId)?.eoa
+        val verdict = account?.let { AnswerAuthorization.authorizeAnswer(callId, it) }
+        android.util.Log.i("BeamioVoiceCall", "Answer authorization verdict=${verdict?.name ?: "NONE"}")
+        when (VoiceV4AnswerPresentation.afterRegistration(VoiceV4AnswerPresentation.Registration.REGISTERED, verdict)) {
+            VoiceV4AnswerPresentation.Step.CLOSE_AND_FOREGROUND -> closeIncomingAndRaise(callId, sessionId)
+            VoiceV4AnswerPresentation.Step.KEEP_WAIT -> Unit
+            VoiceV4AnswerPresentation.Step.END_EXPLICIT -> endAnswerExplicitly(callId, sessionId, AnswerFailure.ANSWER_EMPTY)
+        }
+    }
+
+    /** Closes this call's incoming screen and raises the app, so the page's unlock entry is not covered. */
+    private fun closeIncomingAndRaise(callId: String, sessionId: String) {
+        val app = applicationContext
+        mainHandler.post {
+            IncomingCallActivity.finishIfMatching(callId, sessionId)
+            bringAppTaskForward(app)
+        }
+    }
+
+    /**
+     * A tapped answer the page never adopted ends locally: its window has passed, or its account no longer matches.
+     * With no account readable yet, nothing ends before the window passes. The caller is notified once, through
+     * [endAnswerExplicitly] (the existing F7 pre-connect end, see [CallerUnadoptedNotice]).
+     */
+    private fun endUnadoptedAnswer(account: String?) {
+        val body = VoiceV4ColdOffer.takeUnadoptedAnswer(account) ?: return
+        endHeldUnadopted(body)
+    }
+
+    private fun endHeldUnadopted(body: JSONObject) {
+        val callId = body.optString("callId")
+        val sessionId = body.optString("sessionId")
+        // A call this host session owns is not an unadopted answer. The host ends it through its own path.
+        if (managesVoiceV4(callId, sessionId)) return
+        endAnswerExplicitly(callId, sessionId, AnswerFailure.WAIT_EXPIRED, body.optJSONObject("offer"))
+    }
+
+    /**
+     * Explicit failure: the page is told once, the incoming screen and the system call are removed, the user sees the
+     * connection-lost text once, and an unmanaged call's caller gets the pre-connect end once (F7). A managed call ends
+     * through its host session, and this native side sends no second end for it: the page sends the pre-connect cancel
+     * when it holds the call. Whether the caller is notified of a failed answer that the page never held is still open.
+     */
+    private fun endAnswerExplicitly(callId: String, sessionId: String, failure: AnswerFailure, offer: JSONObject? = null) {
+        // Read before failAnswer. A host-managed call is skipped here: once the page holds it, the page's pre-connect
+        // cancel ends the caller's ring, and a second native frame would duplicate that cancel.
+        val hostEnded = managesVoiceV4(callId, sessionId) || voiceV4.hasTerminated(callId, sessionId)
+        // Only an offer whose own identifiers equal this tapped call: the cold slot may hold another call.
+        val callerOffer = AnswerEndNotice.offerOf(listOf(
+            offer,
+            voiceV4.heldOffer(callId, sessionId),
+            voiceV4Account()?.let { VoiceV4ColdOffer.snapshot(it)?.first?.optJSONObject("offer") },
+        ), callId, sessionId)
+        voiceV4.failAnswer(callId, sessionId, failure)
+        VoiceV4ColdOffer.clear(callId, sessionId)
+        BeamioTelecomService.endVoiceV4(applicationContext, callId, sessionId)
+        noteSubmittedAnswerFailed(applicationContext, callId, sessionId, failure.name)
+        if (!hostEnded) callerOffer?.let { callerUnadoptedNotice.notify(applicationContext, it, callId, sessionId) }
     }
 
     private lateinit var webView: WebView
@@ -1067,12 +1266,13 @@ class MainActivity : ComponentActivity() {
         return true
     }
 
-    private fun shellNoKey(entry: String): Boolean {
+    private fun shellNoKey(entry: String, payload: String = ""): Boolean {
         val code = ShellNoKeyGate.answer(entry) ?: return false
         // Debug builds only (audit, review): names and codes, never payloads.
         if (BuildConfig.DEBUG) android.util.Log.i("BeamioShellGate", "entry=$entry code=$code")
+        val reply = ShellNoKeyGate.refusalReply(entry, code, payload)
         runOnUiThread {
-            dispatchAndroidBridgeJsonToWeb(JSONObject().put("action", entry).put("ok", false).put("error", code))
+            dispatchAndroidBridgeJsonToWeb(reply)
         }
         return true
     }
@@ -1958,7 +2158,7 @@ class MainActivity : ComponentActivity() {
          * Payload: `{ requestId, data, excludeIps? }`. Reply via `cashtreesandroid`.
          */
         open fun postPgpCiphertext(json: String) {
-            if (shellNoKey("postPgpCiphertext")) return
+            if (shellNoKey("postPgpCiphertext", json)) return
             Thread {
                 try {
                     val body = JSONObject(json.ifBlank { "{}" })
@@ -2152,6 +2352,8 @@ class MainActivity : ComponentActivity() {
                     val id = c.args.optString("prepareId")
                     val error = if (InCallScreenModel.wasPrepareCancelled(id)) "cancelled" else voiceV4.dial(c.args)
                     if (error == null) return ack.put("ok", true)
+                    // G5: the reason category only. The held call, if it is this one, was ended by the host session (G2).
+                    Log.i("BeamioVoiceCall", "V4 dial handoff refused error=$error")
                     if (InCallScreenModel.cancelPrepared(id)) InCallActivity.finishIfShowing()
                     return ack.put("ok", false).put("error", error)
                 }
@@ -2183,7 +2385,11 @@ class MainActivity : ComponentActivity() {
             }
             "incomingCallUnlockShown" -> {
                 if (c.args.has("generation")) {
-                    return if (voiceV4.shown(c.args)) ack.put("ok", true).put("generation", c.args.getString("generation"))
+                    val accepted = voiceV4.shown(c.args)
+                    // The unlock entry is interactive: the incoming screen must not cover it (only the first accepted Shown).
+                    if (VoiceV4AnswerPresentation.afterUnlockShown(accepted) == VoiceV4AnswerPresentation.Step.CLOSE_AND_FOREGROUND)
+                        closeIncomingAndRaise(c.args.optString("callId"), c.args.optString("sessionId"))
+                    return if (accepted) ack.put("ok", true).put("generation", c.args.getString("generation"))
                     else ack.put("ok", false).put("error", "stale_generation")
                 }
                 // PWA: the unlock entry is interactive (v114 §133.4). Only a matching, still-loading call changes phase.
@@ -2228,6 +2434,22 @@ class MainActivity : ComponentActivity() {
             BeamioConetChatModule.fulfillSign(JSONObject(json))
         } catch (_: Exception) {
         }
+    }
+
+    // Called on the UI thread at message receipt and again immediately before replying.
+    private fun captureUnlockReply(request: JSONObject): (() -> Boolean)? {
+        val page = voiceV4PageEpoch
+        val call = voiceV4.busyCall() ?: return null
+        if (request.opt("callId") != call.callId || request.opt("sessionId") != call.sessionId ||
+            request.opt("generation") != call.generation || request.opt("eoa") != call.eoa) return null
+        val offer = voiceV4Ledger.retainedOffer(call) ?: return null
+        val deadline = minOf(offer.getLong("expiresAt"), offer.getLong("createdAt") + 60_000L)
+        val current = {
+            page == voiceV4PageEpoch && activeInstance === this && embeddedTopOrigin == ChatOriginGate.TRUSTED &&
+                shellTrusted() && voiceV4.busyCall() === call && voiceV4Account() == call.eoa &&
+                System.currentTimeMillis() < deadline && voiceV4Ledger.matches(call, request)
+        }
+        return current.takeIf { it() }
     }
 
     private fun handleChatCommand(json: String, channel: WalletCredentialGate.Channel, deliver: (JSONObject) -> Unit) {
@@ -2454,8 +2676,35 @@ class MainActivity : ComponentActivity() {
 
     private fun answerVoiceV4R6(call: BeamioShellChannel.Decision.Call): JSONObject {
         val ack = BeamioShellChannel.ack(call.action, call.reqId)
+        val entryPage = voiceV4PageEpoch
         if (!shellTrusted()) return ack.put("ok", false).put("error", "not_ready")
-        ShellNoKeyGate.answer(call.action)?.let { return ack.put("ok", false).put("error", it) }
+        val noKey = ShellNoKeyGate.answer(call.action)
+        if (noKey != null) {
+            // Fail closed. Refusals before owner evidence carry no generation.
+            val refusal = ack.put("ok", false).put("error", noKey)
+            if (noKey != "no_key" || call.action != "voiceV4ResumeAnswer") return refusal
+            val rawReqId = call.reqId
+            val reqIdOk = when (rawReqId) {
+                is Long -> rawReqId in 1L..9007199254740991L
+                is Int -> rawReqId >= 1
+                else -> false
+            }
+            if (!reqIdOk) return refusal
+            val args: JSONObject = call.args
+            if (args.keys().asSequence().toSet() != setOf("eoa", "callId", "sessionId", "generation")) return refusal
+            val owner = voiceV4.busyCall() ?: return refusal
+            val verify = captureUnlockReply(call.args) ?: return refusal
+            fun sameRequest(): Boolean =
+                entryPage == voiceV4PageEpoch && call.reqId == rawReqId &&
+                    args.opt("eoa") == owner.eoa && args.opt("callId") == owner.callId &&
+                    args.opt("sessionId") == owner.sessionId && args.opt("generation") == owner.generation &&
+                    voiceV4.busyCall() === owner && !voiceV4.hasTerminated(owner.callId, owner.sessionId) &&
+                    !voiceV4.isActive(owner.callId, owner.sessionId) && verify()
+            if (!sameRequest()) return refusal
+            val storeDenial = BeamioConetChatModule.voiceV4ResumeStoreGate(owner.eoa)
+            if (!sameRequest()) return refusal
+            if (storeDenial != null) return refusal.put("error", storeDenial).put("generation", owner.generation)
+        }
         return when (call.action) {
             "voiceV4CreateOffer" -> voiceV4.createOffer(call.reqId, call.args)
             "voiceV4DecryptInner" -> voiceV4.decrypt(call.reqId, call.args)
@@ -4083,6 +4332,15 @@ class MainActivity : ComponentActivity() {
                 // signing replies from window.BeamioChat go straight to delivery, never through the (possibly
                 // legacy) CashTreesAndroid bridge object, whose override refuses them.
                 onSignResponse = { json -> deliverChatSignResponse(json) },
+                captureUnlock = ::captureUnlockReply,
+                captureImagePage = {
+                    val epoch = voiceV4PageEpoch
+                    val check: () -> Boolean = {
+                        activeInstance === this@MainActivity && voiceV4PageEpoch == epoch &&
+                            embeddedTopOrigin == ChatOriginGate.TRUSTED && shellTrusted()
+                    }
+                    check
+                },
             )
             BeamioShellChannel.gateFor = { action -> ShellNoKeyGate.answer(action) }
             BeamioShellChannel.offMainCall = { call ->

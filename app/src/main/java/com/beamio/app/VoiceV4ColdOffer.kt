@@ -61,6 +61,20 @@ internal class VoiceV4ColdOfferSlot {
         it.live(account, now)
     }?.let { JSONObject(it.body.toString()) to it.answered }
 
+    /**
+     * A tapped answer the page never adopted. It is cleared and returned when its window has passed, or when a
+     * readable account differs from the offer's `to`. With no account readable and the window still open, nothing changes.
+     */
+    @Synchronized fun takeUnadoptedAnswer(account: String?, now: Long): JSONObject? {
+        val item = pending ?: return null
+        if (!item.answered) return null
+        val expired = now >= item.deadline
+        val otherAccount = account != null && item.body.opt("to") != account
+        if (!expired && !otherAccount) return null
+        pending = null
+        return JSONObject(item.body.toString())
+    }
+
     @Synchronized fun clear(callId: String, sessionId: String): Boolean {
         if (!owns(callId, sessionId)) return false
         pending = null
@@ -90,7 +104,9 @@ internal object VoiceV4ColdOffer {
         val signal = BeamioConetChatCallSignal.classify(line) ?: return
         if (signal.kind != "offer") return
         val offer = signal.signalJson?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return
-        if (offer.opt("proto") != 4 || message.opt("from") != offer.opt("from")) return
+        val outerFrom = message.opt("from") as? String ?: return
+        val innerFrom = offer.opt("from") as? String ?: return
+        if (offer.opt("proto") != 4 || !VoiceV4Wire.address.matches(innerFrom) || !Regex("0x[0-9a-fA-F]{40}").matches(outerFrom) || outerFrom.lowercase() != innerFrom) return
         observeFetched(context, offer, admission)
     }
 
@@ -145,14 +161,44 @@ internal object VoiceV4ColdOffer {
                 !BeamioIncomingPushGate.endPushSeen(callId, sessionId)) {
                 BeamioTelecomService.reportIncoming(app, callId, signer, "", sessionId,
                     onRingingEntered = { VoiceV4Ringing.sendIfNeeded(app, offer, admission) })
+                refreshVerifiedTag(app, callId, sessionId, signer)
                 MainActivity.adoptColdVoiceV4()
                 MainActivity.requestMailboxWake()
             }
         }
         main.postDelayed({
+            // A tapped answer the page never adopted ends at its deadline, locally.
+            MainActivity.endExpiredUnadoptedAnswer(app)
             if (!MainActivity.managesVoiceV4(callId, sessionId) && clear(callId, sessionId))
                 BeamioTelecomService.endVoiceV4(app, callId, sessionId)
         }, deadline - now)
+    }
+
+    /**
+     * Once the offer is verified, the caller's exact-address BeamioTag refreshes the banner, the call page and the
+     * notification through the existing verified-identity path: showIncomingCallNotification's already-armed branch
+     * (IncomingCallActivity.updateShownCaller, IncomingCallOverlay.updateShownCaller, InCall refresh, CallStyle refresh).
+     * The lookup runs on the mailbox thread, so ringing is not delayed. A missing tag leaves the address title.
+     */
+    internal fun refreshVerifiedTag(app: Context, callId: String, sessionId: String, caller: String) {
+        mailbox.execute {
+            val tag = BeamioCallerAvatarStore.tagFor(app, caller) ?: BeamioVoiceOfferIdentity.fetchExactTag(caller)
+            if (tag.isNullOrBlank()) {
+                android.util.Log.i("BeamioVoiceCall", "Caller tag MISS")
+                return@execute
+            }
+            main.post {
+                // F5: only the call that is still the held one refreshes its banner, overlay and page. A result for an
+                // answered, declined, cancelled or ended call, or for a pair that is not the held call, is dropped.
+                if (BeamioTelecomService.isIncomingClosed(callId, sessionId) ||
+                    !MainActivity.ownsVoiceV4(callId, sessionId)) {
+                    android.util.Log.i("BeamioVoiceCall", "Caller tag DROP")
+                    return@post
+                }
+                android.util.Log.i("BeamioVoiceCall", "Caller tag HIT")
+                BeamioTelecomService.showIncomingCallNotification(app, callId, caller, "", sessionId, claimedTag = tag)
+            }
+        }
     }
 
     fun owns(callId: String, sessionId: String) = slot.owns(callId, sessionId)
@@ -161,6 +207,13 @@ internal object VoiceV4ColdOffer {
             BeamioIncomingPushGate.endPushSeen(callId, sessionId))
 
     private fun currentAccount(context: Context) = BeamioChatPgpStore.load(context)?.eoa?.trim()?.lowercase()
+
+    /** A tapped answer the page never adopted, cleared and returned (see the slot). The caller ends it locally. */
+    fun takeUnadoptedAnswer(account: String?): JSONObject? {
+        val taken = slot.takeUnadoptedAnswer(account, System.currentTimeMillis()) ?: return null
+        VoiceV4PreconnectRejects.forget(taken.optString("callId"), taken.optString("sessionId"))
+        return taken
+    }
 
     fun snapshot(account: String) = slot.snapshot(account, System.currentTimeMillis())?.takeUnless { (body, _) ->
         BeamioIncomingPushGate.endPushSeen(body.getString("callId"), body.getString("sessionId"))

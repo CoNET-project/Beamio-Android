@@ -132,12 +132,26 @@ class EmbeddedPwaSelectionTest {
         active.deleteRecursively(); forged.copyRecursively(active)
         assertNull(store(p).verifiedActiveZipSha256())
     }
-    // 12 the embedded content digest is the same full value on iOS (treeDigest of the frozen 0.53.84 ZIP,
-    // = scripts/pwa-tree-digest.sh over the unzipped tree; cross-checked against 0.53.75 ZIP = 12eb4934...)
+    // 12 the embedded ZIP pin comes from the repo lock app/pwa-embed.lock (zip_sha256 / zip_ver, written by the freeze sync,
+    // never from a built APK); the content digest is a literal from the iOS 131 build of the same ZIP, checked against the runtime digest.
     @Test
     fun embeddedContentDigestEqualsIosTreeDigestFullLength() {
-        assertEquals("7620f41180772c1b08d8b8ab3affe6bf76f3e07368f5bdda19ce0407e3243dc4", BuildConfig.PWA_ZIP_SHA256)
-        assertEquals("d3e76f3a619ae1cf5f22b80823295f3e54fe618fe251d6b6db2d671bfca6725f", BuildConfig.PWA_CONTENT_SHA256)
+        val lock = File("pwa-embed.lock").readLines()
+            .filter { it.contains("=") && !it.trimStart().startsWith("#") }
+            .associate { it.substringBefore("=").trim() to it.substringAfter("=").trim() }
+        val asset = File("src/main/assets/SilentPassUI.zip")
+        assertTrue("run from the app module", asset.isFile)
+        assertEquals(lock["zip_sha256"], OtaTestSigner.sha256(asset.readBytes()))
+        assertEquals(lock["zip_sha256"], BuildConfig.PWA_ZIP_SHA256)
+        assertEquals(lock["zip_ver"], BuildConfig.PWA_ZIP_VER)
+        val dir = tmp.newFolder()
+        EmbeddedPwaZip.unzip(asset.inputStream(), dir)
+        // Independent literal: tree digest of the same 0.53.97 ZIP, computed with the iOS shell tree-digest script,
+        // which uses the same algorithm as EmbeddedPwaBundleStore.contentLines / digestOfLines and the iOS shell tree-digest script.
+        val expectedContentDigest = "601e35a5252eabbf1d748c051660a0f3186ef6497caef2862d720bd4bc05187f"
+        val digest = EmbeddedPwaBundleStore(tmp.newFolder(), { asset.inputStream() }, hashStore).contentDigest(dir)
+        assertEquals(expectedContentDigest, digest)
+        assertEquals(expectedContentDigest, BuildConfig.PWA_CONTENT_SHA256)
     }
 
     // 13 the store build records network n/a and has no OTA state

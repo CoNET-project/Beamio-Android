@@ -41,11 +41,25 @@ internal class VoiceV4HostSession(
          * Sends I-6 preconnect reject (declined) once; does not ring or cache.
          */
         fun declineRelayCheckFailed(offer: JSONObject) {}
+        /**
+         * F3 / S1-b: a registered answer ended before the page took it over (the page-takeover wait ran out, or the call's
+         * own deadline came first). The host session has already ended the call; this only announces the failure.
+         */
+        fun answerUnadopted(call: VoiceV4BridgeLedger.Call) {}
+    }
+
+    companion object {
+        /** F3: the longest wait for the page to take over a registered answer, counted from the registration. One constant. */
+        const val PAGE_TAKEOVER_WAIT_MS = 15_000L
     }
 
     private class Running(val call: VoiceV4BridgeLedger.Call, val deadline: Long) {
         @Volatile var systemStarted = false
         @Volatile var active = false
+        /** Set once the answer is registered with the answer intent; the page-takeover wait starts here. */
+        @Volatile var registered = false
+        /** Set when the page resumes the registered answer (the takeover); the wait then changes nothing. */
+        @Volatile var pageTookOver = false
         @Volatile var runtime: VoiceV4CallRuntime? = null
         var systemEnd: SystemEnd? = null
         var verifiedAccept: JSONObject? = null
@@ -153,13 +167,26 @@ internal class VoiceV4HostSession(
         val offer = ledger.retainedOffer(item.call) ?: return "stale_generation"
         if (!live(item) || offer.optString("from") != item.call.eoa ||
             !offer.similarTo(args.optJSONObject("offer"))) return "stale_generation"
-        VoiceSystemCallHandoff.v4DialError(args, item.call.eoa, clock(), admission)?.let { return it }
+        VoiceSystemCallHandoff.v4DialError(args, item.call.eoa, clock(), admission)?.let {
+            releaseFailedDial(item)
+            return it
+        }
         if (!item.systemStarted) {
             item.systemStarted = true
             platform.dial(item.call, offer.getString("to"), args.getString("prepareId"))
         }
         startTransport(item)
         return null
+    }
+
+    /**
+     * G2: the dial handoff of this held outgoing call was refused before the system dialer started, so the call ends once
+     * through the existing local end. An incoming call (its dial never starts), an active call, and a dial already started
+     * are left alone, and no other call is touched.
+     */
+    private fun releaseFailedDial(item: Running) {
+        if (current !== item || item.active || item.systemStarted) return
+        finish(item, "local_hangup")
     }
 
     @Synchronized fun incoming(args: JSONObject): String? {
@@ -188,10 +215,32 @@ internal class VoiceV4HostSession(
         current = item
         platform.later((item.deadline - clock()).coerceAtLeast(0)) {
             synchronized(this) {
-                if (current === item && !item.active) finish(item, "connection_lost")
+                if (current === item && !item.active) endUnadopted(item)
             }
         }
         return item
+    }
+
+    /**
+     * Ends a call the page has not taken over, with connection_lost. A registered answer that was never taken over is
+     * reported once through [Platform.answerUnadopted] (F3, S1-b). A call that is already active is left alone.
+     */
+    private fun endUnadopted(item: Running) {
+        if (current !== item || item.active) return
+        finish(item, AnswerFailure.WAIT_EXPIRED.cause)
+        if (current !== item && item.registered && !item.pageTookOver) platform.answerUnadopted(item.call)
+    }
+
+    /**
+     * F3: a registered answer waits at most [PAGE_TAKEOVER_WAIT_MS] for the page to take it over. The wait counts from the
+     * registration and does not move the call's own deadline. The page's resume cancels it (it then changes nothing).
+     */
+    private fun scheduleTakeoverWait(item: Running) {
+        platform.later(PAGE_TAKEOVER_WAIT_MS) {
+            synchronized(this) {
+                if (current === item && !item.pageTookOver) endUnadopted(item)
+            }
+        }
     }
 
     @Synchronized fun systemAnswer(callId: String, sessionId: String): Boolean {
@@ -204,6 +253,8 @@ internal class VoiceV4HostSession(
             if (answer.request(item.call, clock()) == null) finish(item, "connection_lost")
             return false
         }
+        item.registered = true
+        scheduleTakeoverWait(item)
         replayUnlock()
         scheduleUnlockReplay(item)
         return true
@@ -256,7 +307,11 @@ internal class VoiceV4HostSession(
         return when (action) {
             "voiceV4ResumeAnswer" -> {
                 if (answer.resume(args, clock()) != item.call) refused(ack, "answer_not_authorized")
-                else ack.put("ok", true).put("result", JSONObject().put("phase", "answer_authorized"))
+                else {
+                    // F3: the page took the registered answer over; the page-takeover wait is cancelled.
+                    item.pageTookOver = true
+                    ack.put("ok", true).put("result", JSONObject().put("phase", "answer_authorized"))
+                }
             }
             "voiceV4AcceptReceived" -> {
                 val offer = args.optJSONObject("offer") ?: return refused(ack, "bad_request")
@@ -288,7 +343,10 @@ internal class VoiceV4HostSession(
             "voiceV4ResumeAnswer" -> platform.work {
                 val event = callee.build(item.call, clock()) { current === item && live(item) && answer.authorized(item.call) }
                 synchronized(this) {
-                    if (current !== item) return@synchronized
+                    if (current !== item) {
+                        VoiceV4CalleeRelays.CallOwnBasis.clear(item.call.callId)
+                        return@synchronized
+                    }
                     if (event == null || !live(item)) {
                         finish(item, "connection_lost")
                         return@synchronized
@@ -308,6 +366,19 @@ internal class VoiceV4HostSession(
         val item = current?.takeIf { owns(callId, sessionId) } ?: return false
         if (!beforeConnectOnly || !item.active) finish(item, "local_hangup")
         return true
+    }
+
+    /** The answer could not be registered or was refused. Ends the held call once, and the page is told. */
+    @Synchronized fun failAnswer(callId: String, sessionId: String, failure: AnswerFailure): Boolean {
+        val item = current?.takeIf { owns(callId, sessionId) } ?: return false
+        finish(item, failure.cause)
+        return true
+    }
+
+    /** True while this call's answer is already registered and waiting for the page, so a repeated tap is a no-op. */
+    @Synchronized fun answerWaiting(callId: String, sessionId: String): Boolean {
+        val item = current?.takeIf { owns(callId, sessionId) } ?: return false
+        return answer.request(item.call, clock()) != null
     }
 
     /**
@@ -437,6 +508,7 @@ internal class VoiceV4HostSession(
                 caller.end(item.call)
                 callee.end(item.call)
                 item.runtime?.stop()
+                VoiceV4CalleeRelays.CallOwnBasis.clear(item.call.callId)
                 delivery?.invoke()
             }
         }

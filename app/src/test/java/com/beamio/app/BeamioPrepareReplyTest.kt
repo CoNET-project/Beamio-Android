@@ -1,5 +1,6 @@
 package com.beamio.app
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -63,6 +64,36 @@ class BeamioPrepareReplyTest {
         assertTrue(refused.contains("if (prepareId.isEmpty()) return shellNoKey(\"prepareSystemCall\")"))
         assertFalse(refused.contains("\"reason\""))
         assertFalse(body("open fun prepareSystemCall(json: String) {").contains("\"reason\""))
+    }
+
+    /** P2: each prepare request gets exactly one dialer reply: one callDialerFailed on the busy and gate paths, one callDialerStarted on accept. */
+    @Test
+    fun preparedRequestRepliesOnceOnEachPath() {
+        val prepare = body("open fun prepareSystemCall(json: String) {")
+        assertEquals(1, Regex("callDialerFailed").findAll(prepare).count())
+        assertEquals(1, Regex("callDialerStarted").findAll(prepare).count())
+        val gate = body("private fun preparedDialRefused(json: String): Boolean {")
+        assertEquals(1, Regex("callDialerFailed").findAll(gate).count())
+        assertTrue(gate.indexOf("callDialerFailed") < gate.indexOf("return true"))
+    }
+
+    /** P2: a gate refusal with a prepareId answers at once and stops before any UI work: prepareSystemCall returns on it. */
+    @Test
+    fun gateRefusalAnswersBeforeAnyUiWork() {
+        val prepare = body("open fun prepareSystemCall(json: String) {")
+        val gate = prepare.indexOf("if (preparedDialRefused(json)) return")
+        assertTrue(gate >= 0)
+        assertTrue(gate < prepare.indexOf("runOnUiThread"))
+    }
+
+    /** P2 current state: a busy dial sends callDialerFailed only with a prepareId; without one it is logged only (legacy, not changed). */
+    @Test
+    fun busyWithoutPrepareIdRepliesOnlyWithPrepareId() {
+        val prepare = body("open fun prepareSystemCall(json: String) {")
+        val busy = prepare.indexOf("if (BeamioNativeBusy.isBusy())")
+        val reply = prepare.indexOf("if (prepareId.isNotEmpty()) MainActivity.dispatchSystemCallAction(\"callDialerFailed\"", busy)
+        assertTrue(reply > busy)
+        assertTrue(prepare.indexOf("return@runOnUiThread", busy) > reply)
     }
 
     /** C1: the busy check is the shared busy function, the same one the live event and the SDK provider read. */
