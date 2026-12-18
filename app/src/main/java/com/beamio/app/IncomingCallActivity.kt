@@ -1,5 +1,7 @@
 package com.beamio.app
 
+import network.conet.chat.BeamioChatPgpStore
+
 import android.app.Activity
 import android.app.ActivityManager
 import android.app.ActivityOptions
@@ -40,6 +42,7 @@ class IncomingCallActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        launchGate.arm(intent.action == BeamioTelecomService.ACTION_ANSWER)
         showOverLockScreen()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             onBackInvokedDispatcher.registerOnBackInvokedCallback(
@@ -79,6 +82,8 @@ class IncomingCallActivity : Activity() {
             consumeDeferredFinish(openCall, openSession)
         ) {
             Log.i(TAG, "Incoming window skipped; end arrived before onCreate")
+            // The call already ended, so a banner Answer is not submitted. Only the armed state is cleared.
+            launchGate.decide(openCall, openSession, ended = true)
             finish()
             return
         }
@@ -88,6 +93,7 @@ class IncomingCallActivity : Activity() {
             )
         ) {
             Log.i(TAG, "Incoming window skipped; overlay glass already shows this call")
+            answerFromLaunch(openCall, openSession)
             finish()
             return
         }
@@ -104,6 +110,20 @@ class IncomingCallActivity : Activity() {
             body = intent.getStringExtra(BeamioTelecomService.EXTRA_INCOMING_BODY).orEmpty(),
         )
         Log.i(TAG, "Incoming window showing titlePresent=${titlePresent(intent)} taskId=$taskId")
+        answerFromLaunch(openCall, openSession)
+    }
+
+    /**
+     * A banner Answer opened this page. It submits the same answer as the Answer button, once, and never for a call
+     * that has already ended (see [LaunchAnswerGate]).
+     */
+    private val launchGate = LaunchAnswerGate()
+
+    private fun answerFromLaunch(call: String, session: String) {
+        val ended = BeamioTelecomService.isIncomingClosed(call, session) || matchesPendingFinish(call, session)
+        if (!launchGate.decide(call, session, ended)) return
+        Log.i(TAG, "Banner Answer opened the call page callIdPresent=true")
+        BeamioTelecomService.finishIncomingCall(this, "callAnswered", call, session)
     }
 
     /** On screen now (started, not finishing). False while stopped in the background. */
@@ -238,6 +258,8 @@ class IncomingCallActivity : Activity() {
         super.onNewIntent(intent)
         setIntent(intent)
         render(intent)
+        launchGate.arm(intent.action == BeamioTelecomService.ACTION_ANSWER)
+        answerFromLaunch(nextCall, nextSession)
     }
 
     override fun onDestroy() {
@@ -321,14 +343,53 @@ class IncomingCallActivity : Activity() {
         capsule.visibility = View.VISIBLE
     }
 
+    private fun verifiedBannerTitle(): String {
+        return try {
+            // Privacy placeholder until a verified address is known (same text as the iOS host).
+            val generic = getString(R.string.app_name)
+            val primary = IncomingCallTitle.forCall(callId, sessionId)
+            if (primary.isNotBlank()) {
+                primary
+            } else if (!lockedLayout &&
+                VoiceV4Wire.id.matches(callId) &&
+                VoiceV4Wire.id.matches(sessionId)
+            ) {
+                val account = BeamioChatPgpStore.load(this)?.eoa?.trim()?.lowercase() ?: return generic
+                val (body, answered) = VoiceV4ColdOffer.snapshot(account) ?: return generic
+                if (answered) return generic
+                if (body.opt("to") != account || body.opt("sessionId") != sessionId) return generic
+                val originalId = body.opt("callId") as? String ?: return generic
+                if (!VoiceV4Wire.id.matches(originalId) || originalId == sessionId) return generic
+                if (callId != originalId && callId != sessionId) return generic
+                if (!BeamioTelecomService.isRegisteredIncomingPair(originalId, sessionId)) return generic
+                val offer = VoiceV4ColdOffer.heldOffer(this, originalId, sessionId) ?: return generic
+                val from = offer.opt("from") as? String ?: return generic
+                if (offer.opt("to") != account ||
+                    offer.opt("callId") != originalId ||
+                    offer.opt("sessionId") != sessionId ||
+                    !VoiceV4Wire.address.matches(from) ||
+                    from != from.trim().lowercase() ||
+                    body.opt("peerAddress") != from ||
+                    BeamioTelecomService.wasVoiceV4Ended(this, originalId, sessionId) ||
+                    BeamioTelecomService.isIncomingClosed(originalId, sessionId) ||
+                    BeamioIncomingPushGate.endPushSeen(originalId, sessionId)
+                ) return generic
+                IncomingCallTitle.title(from)
+            } else {
+                generic
+            }
+        } catch (e: Exception) {
+            getString(R.string.app_name)
+        }
+    }
+
     private fun render(source: Intent?) {
         callId = source?.getStringExtra(BeamioTelecomService.EXTRA_CALL_ID).orEmpty().trim()
         sessionId = source?.getStringExtra(BeamioTelecomService.EXTRA_SESSION_ID).orEmpty().trim()
         claimedTag = source?.getStringExtra(BeamioTelecomService.EXTRA_CLAIMED_TAG).orEmpty().trim()
         // A rebuilt activity (process death) restores the verified source from the window's own extra, so the title is the same.
         source?.getStringExtra(BeamioTelecomService.EXTRA_VERIFIED_FROM)?.let { VerifiedCallerRegistry.put(callId, sessionId, it) }
-        val title = IncomingCallTitle.forCall(callId, sessionId)
-            .ifBlank { getString(R.string.incoming_call_body) }
+        val title = verifiedBannerTitle()
         findViewById<TextView>(R.id.incoming_call_title).text = title
         findViewById<TextView>(R.id.incoming_call_product_line).text =
             getString(R.string.incoming_call_glass_subtitle)
@@ -1155,6 +1216,22 @@ class IncomingCallActivity : Activity() {
             }
         }
 
+        /**
+         * The banner Answer is an Activity PendingIntent (no broadcast, no trampoline). It opens this page with the
+         * same window as the full-screen page, and [answerFromLaunch] then submits the answer through the same path.
+         */
+        fun buildAnswerPendingIntent(context: Context, launch: Intent, callId: String, sessionId: String): PendingIntent {
+            val app = context.applicationContext
+            val opening = buildLaunchIntent(app, launch).apply { action = BeamioTelecomService.ACTION_ANSWER }
+            return buildActivityPendingIntent(app, opening, answerRequestCode(callId, sessionId))
+        }
+
+        /** One requestCode per call, so two calls never overwrite each other's Answer. */
+        private fun answerRequestCode(callId: String, sessionId: String): Int {
+            val key = callId.ifBlank { sessionId }.ifBlank { "incoming" }
+            return (key.hashCode() and 0x7fffffff) % 100_000 + 200_000
+        }
+
         /** Quiet title/body update after BeamioTag resolve — no second CallStyle notify. */
         fun refreshCallerChrome(title: String, body: String) {
             if (IncomingCallOverlay.isShowing()) {
@@ -1165,9 +1242,7 @@ class IncomingCallActivity : Activity() {
             if (activity.isFinishing) return
             val run = Runnable {
                 // v116 §135: the title is the verified from short address for this call; the passed title is not used.
-                val nextTitle = IncomingCallTitle.forCall(activity.callId, activity.sessionId).ifBlank {
-                    activity.getString(R.string.incoming_call_body)
-                }
+                val nextTitle = activity.verifiedBannerTitle()
                 activity.findViewById<TextView>(R.id.incoming_call_title)?.text = nextTitle
                 activity.bindAvatar(nextTitle)
                 activity.bindWarning(body)
@@ -1279,7 +1354,8 @@ class IncomingCallActivity : Activity() {
                 if (!activity.matches(callId, sessionId)) return@run
                 // v116 §135 (transitional, three ends alike): the title is the verified `from` short address.
                 // The claimed tag is secondary text only, labelled 未核验, and never used as a title or looked up.
-                val title = IncomingCallTitle.title(peerAddress).ifBlank { activity.getString(R.string.incoming_call_body) }
+                // The privacy placeholder until the verified address is known.
+                val title = IncomingCallTitle.title(peerAddress).ifBlank { activity.getString(R.string.app_name) }
                 activity.claimedTag = claimedTag.trim().ifBlank { activity.claimedTag }
                 activity.findViewById<TextView>(R.id.incoming_call_title)?.text = title
                 activity.findViewById<TextView>(R.id.incoming_call_product_line)?.text =

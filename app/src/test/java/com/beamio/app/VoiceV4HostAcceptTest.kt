@@ -3,6 +3,9 @@ package com.beamio.app
 import network.conet.chat.VoiceV4AcceptFactory
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.ExternalResource
@@ -10,7 +13,8 @@ import org.junit.rules.ExternalResource
 class VoiceV4HostAcceptTest {
     @get:Rule val fixtures: ExternalResource = VoiceV4RelayTestFixtures.rule()
 
-    private class Rig(private val failListen: Boolean = false) {
+    private class Rig(private val failListen: Boolean = false,
+                      private val relayFor: ((JSONObject) -> Pair<String, String>?)? = null) {
         val wire = JSONObject(javaClass.classLoader!!.getResource("voice-v4/vectors/wire/offer-accept.json")!!.readText())
         val offer: JSONObject = wire.getJSONObject("offer")
         val sample: JSONObject = wire.getJSONObject("accept")
@@ -77,10 +81,10 @@ class VoiceV4HostAcceptTest {
             override fun sign(account: String, text: String) = BeamioNativeEthSigner.signEip191("22".repeat(32), text)
         }
         private val sids = listOf(sample.getJSONObject("ev").getString("sid"), sample.getJSONObject("eV").getString("sid"))
-        private val acceptArmors =
+        val acceptArmors =
             sample.getJSONObject("ev").getString("relayArmor") to sample.getJSONObject("eV").getString("relayArmor")
         val session = VoiceV4HostSession(VoiceV4RelayTestFixtures.admission(), ledger, VoiceV4CallerOffer(VoiceV4RelayTestFixtures.admission(), ledger),
-            VoiceV4CalleeAccept(VoiceV4RelayTestFixtures.admission(), ledger, api, sids.iterator()::next, { acceptArmors }),
+            VoiceV4CalleeAccept(VoiceV4RelayTestFixtures.admission(), ledger, api, sids.iterator()::next, relayFor ?: { _ -> acceptArmors }),
             VoiceV4AnswerIntent(ledger, { _, _ -> true }, { _, _ -> "allow" }, {}),
             platform, { now }, { _, _ -> JSONObject() },
             callerRelays = { _, _ ->
@@ -123,6 +127,21 @@ class VoiceV4HostAcceptTest {
         rig.listens[1]()
         assertEquals(1, rig.accepts())
         rig.listens[0](); rig.listens[1]()
+        assertEquals(1, rig.accepts())
+    }
+
+    @Test fun acceptLeavesOnceWhenSecondListenFiresBeforeFirst() {
+        val rig = Rig()
+        rig.answerAndResume()
+        assertEquals(2, rig.listens.size)
+        assertEquals(0, rig.accepts())
+        rig.listens[1]()
+        assertEquals(0, rig.accepts())
+        rig.listens[1]()
+        assertEquals(0, rig.accepts())
+        rig.listens[0]()
+        assertEquals(1, rig.accepts())
+        rig.listens[0]()
         assertEquals(1, rig.accepts())
     }
 
@@ -175,5 +194,34 @@ class VoiceV4HostAcceptTest {
         rig.answerAndResume()
         rig.terminalCb!!.invoke("connection_lost")
         assertEquals(listOf("ended:" + rig.offer.getString("callId")), rig.marks)
+    }
+
+    /** Session: the callee's own basis is removed when the call ends, so nothing of the finished call stays. */
+    @Test fun endedCallLeavesNoBasis() {
+        lateinit var rig: Rig
+        rig = Rig(relayFor = { offer ->
+            VoiceV4CalleeRelays.CallOwnBasis.recordBasis(offer.getString("callId"), offer.getString("to").trim().lowercase(),
+                setOf("203.0.113.9"))
+            rig.acceptArmors
+        })
+        rig.answerAndResume()
+        val callId = rig.offer.getString("callId")
+        val me = rig.me.trim().lowercase()
+        assertNotNull(VoiceV4CalleeRelays.CallOwnBasis.basisFor(callId, me))
+        assertTrue(rig.session.localEnd(callId, rig.offer.getString("sessionId"), false))
+        assertNull(VoiceV4CalleeRelays.CallOwnBasis.basisFor(callId, me))
+    }
+
+    /** Session: a basis recorded after the call has already ended is cleared by the callee build's own end check. */
+    @Test fun basisRecordedAfterEndIsCleared() {
+        lateinit var rig: Rig
+        rig = Rig(relayFor = { offer ->
+            rig.session.localEnd(offer.getString("callId"), offer.getString("sessionId"), false)
+            VoiceV4CalleeRelays.CallOwnBasis.recordBasis(offer.getString("callId"), offer.getString("to").trim().lowercase(),
+                setOf("203.0.113.9"))
+            null
+        })
+        rig.answerAndResume()
+        assertNull(VoiceV4CalleeRelays.CallOwnBasis.basisFor(rig.offer.getString("callId"), rig.me.trim().lowercase()))
     }
 }

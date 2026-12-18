@@ -2271,6 +2271,16 @@ class BeamioTelecomService : ConnectionService() {
             )
         }
 
+        /**
+         * The system answer has been submitted to the SDK. Only now the incoming banner is withdrawn and the
+         * call is set active (RINGING ends). The page is marked active only on four verified channels.
+         */
+        internal fun incomingAnswerSubmitted(context: Context, callId: String, sessionId: String) {
+            cancelIncomingNotifications(context, callId, sessionId)
+            val connection = activeConnections[callId] ?: activeConnections[sessionId]
+            if (connection?.state == Connection.STATE_RINGING) runCatching { connection.setActive() }
+        }
+
         fun completeIncomingUserAction(
             context: Context,
             action: String,
@@ -2295,12 +2305,10 @@ class BeamioTelecomService : ConnectionService() {
                 val settled = keys.map { settleKey(action, it) }
                 settledCallActions.addAll(settled)
                 persistSettled(context, settled)
-                IncomingCallActivity.finishIfMatching(callId, sessionId)
+                // The incoming screen is not closed here. MainActivity closes it once the answer is registered
+                // and needs unlock (b), when the call is active (a), or when it ends (c).
                 BeamioCallForegroundService.handoffAnsweredCall(context, callId, sessionId)
-                cancelIncomingNotifications(context, callId, sessionId)
-                // The system Answer ends RINGING. The page is marked active only on four verified channels.
-                val connection = activeConnections[callId] ?: activeConnections[sessionId]
-                if (connection?.state == Connection.STATE_RINGING) runCatching { connection.setActive() }
+                // The banner withdrawal and setActive wait for the answer submission, see incomingAnswerSubmitted.
             }
             if (v4Handled) return
             // Peer signaling BEFORE settle short-circuit (iOS parity).
@@ -2309,7 +2317,11 @@ class BeamioTelecomService : ConnectionService() {
             // callEnded must uplink voice_end_v1 before forgetOffer so the browser
             // dialer leaves the in-call UI (AES temporary relay).
             when (action) {
-                "callAnswered" -> BeamioNativeVoiceSignaling.sendAccept(context, callId, sessionId)
+                "callAnswered" -> {
+                    BeamioNativeVoiceSignaling.sendAccept(context, callId, sessionId)
+                    // The V3 answer is submitted here, so the banner is withdrawn and the call set active.
+                    incomingAnswerSubmitted(context, callId, sessionId)
+                }
                 "callRejected" -> BeamioNativeVoiceSignaling.sendDecline(context, callId, sessionId)
                 "callEnded" -> if (uplink) {
                     // Our outgoing call still ringing: the prebuilt cancel goes out
@@ -2960,9 +2972,8 @@ class BeamioTelecomService : ConnectionService() {
             )
             // CallStyle + CATEGORY_CALL is required for Android 14+ to auto-fire
             // FSI while the screen is on. Answer/Decline stay on IncomingCallActionReceiver.
-            val answer = incomingActionPendingIntent(
-                context, ACTION_ANSWER, callId, sessionId, postedId + 1,
-            )
+            // Answer opens the call page directly (Activity PendingIntent), not through a broadcast.
+            val answer = IncomingCallActivity.buildAnswerPendingIntent(context, window, callId, sessionId)
             val decline = incomingActionPendingIntent(
                 context, ACTION_DECLINE, callId, sessionId, postedId + 2,
             )
@@ -3539,7 +3550,8 @@ class BeamioTelecomService : ConnectionService() {
         ): Notification {
             val text = body.ifBlank { context.getString(R.string.incoming_call_glass_subtitle) }
             // v116 §135: title and avatar come only from the verified address; the claimed tag is sub text, labelled.
-            val shownTitle = IncomingCallTitle.forCall(callId, sessionId).ifBlank { context.getString(R.string.incoming_call_body) }
+            // Before verification the title is the privacy placeholder, the same "Beamio" as the iOS host.
+            val shownTitle = IncomingCallTitle.forCall(callId, sessionId).ifBlank { context.getString(R.string.app_name) }
             val avatar = VerifiedCallerRegistry.addressFor(callId, sessionId).takeIf { it.isNotBlank() }?.let { callerAvatarBitmap(it) }
             val personIcon = if (avatar != null) {
                 IconCompat.createWithBitmap(avatar)
@@ -3564,9 +3576,8 @@ class BeamioTelecomService : ConnectionService() {
                 window,
                 IncomingCallActivity.fullScreenIntentRequestCode(window),
             )
-            val answer = incomingActionPendingIntent(
-                context, ACTION_ANSWER, callId, sessionId, postedId + 1,
-            )
+            // Answer opens the call page directly (Activity PendingIntent), not through a broadcast.
+            val answer = IncomingCallActivity.buildAnswerPendingIntent(context, window, callId, sessionId)
             val decline = incomingActionPendingIntent(
                 context, ACTION_DECLINE, callId, sessionId, postedId + 2,
             )

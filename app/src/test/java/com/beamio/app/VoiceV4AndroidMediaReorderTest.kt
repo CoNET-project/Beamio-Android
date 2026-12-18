@@ -67,7 +67,9 @@ class VoiceV4AndroidMediaReorderTest {
             admission = VoiceV4RelayTestFixtures.admission(),
         ))
         var videoCallbacks = 0
-        val media = VoiceV4AndroidMedia(runtime) { videoCallbacks++ }
+        // Opus disabled (no native object): this test keeps its original BPCM reorder behaviour.
+        val link = VoiceV4OpusLink("c".repeat(32), "d".repeat(32), "0x1111111111111111111111111111111111111111", "0x2222222222222222222222222222222222222222", { null })
+        val media = VoiceV4AndroidMedia(runtime, link) { videoCallbacks++ }
         val pcm = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN)
             .put("BPCM".toByteArray()).putInt(16_000).putShort(1).putShort(2).array()
         media.receive(0, pcm, 1L)
