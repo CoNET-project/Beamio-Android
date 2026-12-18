@@ -90,7 +90,9 @@ internal object VoiceV4ColdOffer {
         val signal = BeamioConetChatCallSignal.classify(line) ?: return
         if (signal.kind != "offer") return
         val offer = signal.signalJson?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return
-        if (offer.opt("proto") != 4 || message.opt("from") != offer.opt("from")) return
+        val outerFrom = message.opt("from") as? String ?: return
+        val innerFrom = offer.opt("from") as? String ?: return
+        if (offer.opt("proto") != 4 || !VoiceV4Wire.address.matches(innerFrom) || !Regex("0x[0-9a-fA-F]{40}").matches(outerFrom) || outerFrom.lowercase() != innerFrom) return
         observeFetched(context, offer, admission)
     }
 

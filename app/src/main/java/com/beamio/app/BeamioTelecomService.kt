@@ -2295,7 +2295,8 @@ class BeamioTelecomService : ConnectionService() {
                 val settled = keys.map { settleKey(action, it) }
                 settledCallActions.addAll(settled)
                 persistSettled(context, settled)
-                IncomingCallActivity.finishIfMatching(callId, sessionId)
+                // The incoming screen is not closed here. MainActivity closes it once the answer is registered
+                // and needs unlock (b), when the call is active (a), or when it ends (c).
                 BeamioCallForegroundService.handoffAnsweredCall(context, callId, sessionId)
                 cancelIncomingNotifications(context, callId, sessionId)
                 // The system Answer ends RINGING. The page is marked active only on four verified channels.
@@ -3539,7 +3540,8 @@ class BeamioTelecomService : ConnectionService() {
         ): Notification {
             val text = body.ifBlank { context.getString(R.string.incoming_call_glass_subtitle) }
             // v116 §135: title and avatar come only from the verified address; the claimed tag is sub text, labelled.
-            val shownTitle = IncomingCallTitle.forCall(callId, sessionId).ifBlank { context.getString(R.string.incoming_call_body) }
+            // Before verification the title is the privacy placeholder, the same "Beamio" as the iOS host.
+            val shownTitle = IncomingCallTitle.forCall(callId, sessionId).ifBlank { context.getString(R.string.app_name) }
             val avatar = VerifiedCallerRegistry.addressFor(callId, sessionId).takeIf { it.isNotBlank() }?.let { callerAvatarBitmap(it) }
             val personIcon = if (avatar != null) {
                 IconCompat.createWithBitmap(avatar)

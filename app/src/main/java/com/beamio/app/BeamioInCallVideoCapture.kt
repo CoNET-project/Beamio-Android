@@ -26,6 +26,8 @@ import java.util.concurrent.Executors
 object BeamioInCallVideoCapture {
     private const val TAG = "BeamioInCallVideo"
     private const val FRAME_INTERVAL_MS = 200L
+    /** BV01 path: about 15 frames per second from the camera (project default 12 to 15 fps). */
+    private const val RAW_FRAME_INTERVAL_MS = 66L
     private const val LONG_EDGE = 320
     private const val JPEG_QUALITY = 35
     /**
@@ -39,6 +41,9 @@ object BeamioInCallVideoCapture {
     private var provider: ProcessCameraProvider? = null
     private var startGeneration = 0L
     @Volatile private var onFrame: ((ByteArray, Int, Int) -> Unit)? = null
+    /** NV21 sink for the BV01 path, used only while [rawWanted] says so. Arguments: NV21, width, height, captureMs. */
+    @Volatile private var rawSink: ((ByteArray, Int, Int, Long) -> Unit)? = null
+    @Volatile private var rawWanted: () -> Boolean = { false }
     @Volatile private var lastFrameAt = 0L
     /** Scale + JPEG time of the frame being handed to the sink (for `[VideoStats]`). */
     @Volatile var lastEncodeMs = -1L
@@ -54,6 +59,9 @@ object BeamioInCallVideoCapture {
         activity: ComponentActivity,
         preview: PreviewView?,
         frameSink: (ByteArray, Int, Int) -> Unit,
+        rawSink: ((ByteArray, Int, Int, Long) -> Unit)? = null,
+        rawWanted: () -> Boolean = { false },
+        highResolution: Boolean = false,
         onResult: (Result<Unit>) -> Unit,
     ) {
         val generation = ++startGeneration
@@ -73,7 +81,7 @@ object BeamioInCallVideoCapture {
                         ResolutionSelector.Builder()
                             .setResolutionStrategy(
                                 ResolutionStrategy(
-                                    Size(LONG_EDGE, 240),
+                                    if (highResolution) Size(640, 480) else Size(LONG_EDGE, 240),
                                     ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
                                 ),
                             )
@@ -91,6 +99,8 @@ object BeamioInCallVideoCapture {
                 }
                 cameraProvider.unbindAll()
                 onFrame = frameSink
+                this.rawSink = rawSink
+                this.rawWanted = rawWanted
                 lastFrameAt = 0L
                 cameraProvider.bindToLifecycle(activity, selector, *useCases.toTypedArray())
                 Unit
@@ -109,6 +119,8 @@ object BeamioInCallVideoCapture {
     fun stop() {
         startGeneration++
         onFrame = null
+        rawSink = null
+        rawWanted = { false }
         runCatching { provider?.unbindAll() }
         provider = null
         Log.i(TAG, "camera stopped")
@@ -118,8 +130,15 @@ object BeamioInCallVideoCapture {
         try {
             val sink = onFrame ?: return
             val now = SystemClock.elapsedRealtime()
-            if (now - lastFrameAt < FRAME_INTERVAL_MS) return
+            val raw = rawSink
+            val rawActive = raw != null && rawWanted()
+            if (now - lastFrameAt < (if (rawActive) RAW_FRAME_INTERVAL_MS else FRAME_INTERVAL_MS)) return
             lastFrameAt = now
+            if (raw != null && rawActive) {
+                val nv21 = toNv21(image) ?: return
+                raw(nv21.bytes, nv21.width, nv21.height, System.currentTimeMillis())
+                return
+            }
             val jpeg = encode(image) ?: return
             lastEncodeMs = SystemClock.elapsedRealtime() - now
             sink(jpeg.first, jpeg.second.width, jpeg.second.height)
@@ -128,6 +147,15 @@ object BeamioInCallVideoCapture {
         } finally {
             image.close()
         }
+    }
+
+    /** The RGBA plane as upright NV21 for the BV01 sender. Rotation follows the image info. */
+    private fun toNv21(image: ImageProxy): VoiceV4Nv21? {
+        val plane = image.planes.firstOrNull() ?: return null
+        val buffer = plane.buffer
+        val bytes = ByteArray(buffer.remaining())
+        buffer.get(bytes)
+        return rgbaToNv21(bytes, plane.rowStride, image.width, image.height, image.imageInfo.rotationDegrees)
     }
 
     /** Upright, long edge ≤ [LONG_EDGE], JPEG. Returns null when the frame is too large. */

@@ -502,6 +502,12 @@ class InCallActivity : ComponentActivity() {
                 if (voiceV4) MainActivity.sendVoiceV4Video(callId, sessionId, jpeg, w, h)
                 else BeamioNativeVoiceChannel.sendVideoJpegFrame(jpeg, w, h)
             },
+            rawSink = if (voiceV4) { nv21, w, h, captureMs ->
+                MainActivity.sendVoiceV4VideoRaw(callId, sessionId, nv21, w, h, captureMs)
+                Unit
+            } else null,
+            rawWanted = { voiceV4 && MainActivity.voiceV4Bv01Wanted(callId, sessionId) },
+            highResolution = voiceV4,
         ) { result ->
             videoBusy = false
             if (isFinishing) {

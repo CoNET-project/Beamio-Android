@@ -162,7 +162,6 @@ if (keystorePropertiesFile.exists()) {
 
 android {
     namespace = "com.beamio.app"
-    // Beamio Opus JNI glue (links pinned jniLibs/libbeamio_opus.so). Locked for 16 KB pages.
     ndkVersion = "27.3.13750724"
     compileSdk {
         version = release(36) {
@@ -181,13 +180,8 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         ndk {
-            // Pinned libbeamio_opus.so ABIs (arm64 / v7a / x86_64).
+            // ABIs shipped by network.conet:chat AAR (libbeamio_opus.so + JNI glue).
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
-        }
-        externalNativeBuild {
-            cmake {
-                arguments += listOf("-DANDROID_STL=none")
-            }
         }
 
         // SHA-256 of the bundled SilentPassUI.zip; the store bootstrap refuses to load anything else.
@@ -201,11 +195,6 @@ android {
         buildConfigField("String", "PWA_CAPABILITIES_ZIP_SHA256", "\"${if (pwaCapabilities.isEmpty()) "" else embeddedPwaZipSha256}\"")
     }
 
-    externalNativeBuild {
-        cmake {
-            path = file("src/main/cpp/CMakeLists.txt")
-        }
-    }
     buildFeatures {
         buildConfig = true
     }

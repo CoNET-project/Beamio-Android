@@ -14,7 +14,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal class VoiceV4HttpPort(
     private val payer: String,
     private val routing: Routing,
-    private val onMedia: (Int, ByteArray, Long) -> Unit,
+    private val onMedia: (Int, ByteArray, Long, Long) -> Unit,
     private val onActive: () -> Unit,
     private val onTerminal: (String) -> Unit,
     private val onAudioControlSeq: (Long) -> Unit = {},
@@ -23,7 +23,7 @@ internal class VoiceV4HttpPort(
 ) : VoiceV4CallRuntime.Port {
     constructor(payer: String, routing: Routing, onMedia: (Int, ByteArray) -> Unit,
                 onActive: () -> Unit, onTerminal: (String) -> Unit, backoffMs: Long = 1_000L) :
-        this(payer, routing, { kind, payload, _ -> onMedia(kind, payload) }, onActive, onTerminal, {}, backoffMs)
+        this(payer, routing, { kind, payload, _, _ -> onMedia(kind, payload) }, onActive, onTerminal, {}, backoffMs)
 
     interface Routing {
         fun candidates(): List<BeamioVoiceV3.Relay>
@@ -53,14 +53,16 @@ internal class VoiceV4HttpPort(
     }
 
     constructor(context: Context, account: String, peer: String, payer: String,
-                onMedia: (Int, ByteArray) -> Unit, onActive: () -> Unit, onTerminal: (String) -> Unit) :
-        this(payer, AndroidRouting(context.applicationContext, account, peer), onMedia, onActive, onTerminal)
+                onMedia: (Int, ByteArray) -> Unit, onActive: () -> Unit, onTerminal: (String) -> Unit,
+                callId: String = "") :
+        this(payer, AndroidRouting(context.applicationContext, account, peer, callId,
+            VoiceV4CalleeRelays.isCalleeTransport(payer, account)), onMedia, onActive, onTerminal)
 
     constructor(context: Context, account: String, peer: String, payer: String,
-                onMedia: (Int, ByteArray, Long) -> Unit, onActive: () -> Unit, onTerminal: (String) -> Unit,
-                onAudioControlSeq: (Long) -> Unit) :
-        this(payer, AndroidRouting(context.applicationContext, account, peer), onMedia, onActive, onTerminal,
-            onAudioControlSeq)
+                onMedia: (Int, ByteArray, Long, Long) -> Unit, onActive: () -> Unit, onTerminal: (String) -> Unit,
+                onAudioControlSeq: (Long) -> Unit, callId: String = "") :
+        this(payer, AndroidRouting(context.applicationContext, account, peer, callId,
+            VoiceV4CalleeRelays.isCalleeTransport(payer, account)), onMedia, onActive, onTerminal, onAudioControlSeq)
 
     private val closed = AtomicBoolean(false)
     private val handles = HashMap<String, VoiceV4RelayHttp.ListenHandle>()
@@ -258,7 +260,7 @@ internal class VoiceV4HttpPort(
         }
     }
 
-    override fun media(kind: Int, payload: ByteArray, seq: Long) = onMedia(kind, payload, seq)
+    override fun media(kind: Int, payload: ByteArray, seq: Long, captureMs: Long) = onMedia(kind, payload, seq, captureMs)
     override fun markAudioControlSeq(seq: Long) = onAudioControlSeq(seq)
     override fun active() = onActive()
     override fun terminal(cause: String) = onTerminal(cause)
@@ -281,12 +283,17 @@ internal class VoiceV4HttpPort(
         listeners.forEach(VoiceV4RelayHttp.ListenHandle::cancel)
     }
 
-    private class AndroidRouting(private val app: Context, private val account: String, private val peer: String) : Routing {
+    /** [callee] is fixed once at construction from the accept's from (the local account for a callee). */
+    private class AndroidRouting(private val app: Context, private val account: String, private val peer: String,
+                                 private val callId: String, private val callee: Boolean) : Routing {
         @Volatile private var verifiedPeerMailbox: BeamioAddressPgp.Keys? = null
 
         private fun secrets() = BeamioChatPgpStore.load(app)?.takeIf { it.eoa.lowercase() == account }
         private fun excluded(sec: BeamioChatPgpStore.Secrets): Set<String>? {
-            val own = BeamioSiCipherPost.normalizeIp(sec.mailboxIp) ?: return null
+            // A callee transport takes only the same-call basis and refuses without it; a caller transport takes only the stored own address.
+            val own: Set<String> = VoiceV4CalleeRelays.ownBasis(callee,
+                if (callee) VoiceV4CalleeRelays.CallOwnBasis.basisFor(callId, account.trim().lowercase()) else null,
+                sec.mailboxIp) ?: return null
             val peerMailbox = verifiedPeerMailbox ?: synchronized(this) {
                 verifiedPeerMailbox ?: BeamioAddressPgp.searchKey(peer)?.also { verifiedPeerMailbox = it }
             } ?: return null

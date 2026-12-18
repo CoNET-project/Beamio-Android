@@ -47,21 +47,24 @@ internal class VoiceV4CalleeAccept(
 
     /** Returns null on any missing authorization or signature; no event may be emitted then. */
     fun build(call: VoiceV4BridgeLedger.Call, nowMs: Long, authorized: () -> Boolean): JSONObject? {
+        fun reject(category: String): Nothing? {
+            return null
+        }
         synchronized(this) {
             saved[call]?.let {
                 val offer = ledger.retainedOffer(call)
                 return if (offer != null && authorized() &&
                     admission.offerError(offer, call.eoa, nowMs) == null)
-                    JSONObject(it.event.toString()) else null
+                    JSONObject(it.event.toString()) else reject("SAVED_INVALID")
             }
-            if (!building.add(call)) return null
+            if (!building.add(call)) return reject("CONCURRENT")
         }
         val owned = LinkedHashSet<String>()
         try {
-            if (!authorized()) return null
-            val offer = ledger.retainedOffer(call) ?: return null
-            if (offer.optString("to") != call.eoa ||
-                admission.offerError(offer, call.eoa, nowMs) != null) return null
+            if (!authorized()) return reject("AUTH_INITIAL")
+            val offer = ledger.retainedOffer(call) ?: return reject("OFFER_MISSING")
+            if (offer.optString("to") != call.eoa) return reject("OFFER_INVALID")
+            if (admission.offerError(offer, call.eoa, nowMs) != null) return reject("OFFER_INVALID")
             val notAfter = offer.getLong("expiresAt") / 1000L
             fun prepare(): JSONObject? {
                 val sid = newSid()
@@ -72,36 +75,77 @@ internal class VoiceV4CalleeAccept(
                 return result.takeIf { it.opt("ok") == true }?.optJSONObject("channel")
                     ?.takeIf { it.optString("sid") == sid }
             }
-            val ev = prepare() ?: return null
-            val eV = prepare() ?: return null
-            if (!authorized() || ledger.retainedOffer(call)?.toString() != offer.toString()) return null
+            val ev = prepare() ?: return reject("PREPARE_FIRST")
+            val eV = prepare() ?: return reject("PREPARE_SECOND")
+            if (!authorized()) return reject("AUTH_PRE_ROUTE")
+            if (ledger.retainedOffer(call)?.toString() != offer.toString()) return reject("RETAINED_PRE_ROUTE")
             val (evRelay, eVRelay) = relays(offer) ?: run {
                 // B6 §3: no usable node (own or caller mailbox excluded, or the caller's route unreadable). Nothing is announced.
                 lastFailureClass = VoiceV4RelayErrorClass.HOST_CHANNEL
-                return null
+                return reject("ROUTE")
             }
+            // Pre-create guard: the retained offer must still be identical after selection; authorized() is checked last.
+            if (ledger.retainedOffer(call)?.toString() != offer.toString()) return reject("RETAINED_POST_ROUTE")
+            if (!authorized()) return reject("AUTH_POST_ROUTE")
             val result = api.create(offer, ev, eV, evRelay, eVRelay, nowMs, notAfter)
             if (result.opt("ok") != true) {
                 // Relay announce: SDK code `relay` is classed as host `channel` for logs and tests only. Nothing reaches the bridge.
-                lastFailureClass = VoiceV4RelayErrorClass.hostClass(result.optString("error").ifEmpty { null })
-                return null
+                val code = result.optString("error")
+                lastFailureClass = VoiceV4RelayErrorClass.hostClass(code.ifEmpty { null })
+                return reject(when (code) {
+                    "relay" -> "CREATE_RELAY"
+                    "sign_failed" -> "CREATE_SIGN_FAILED"
+                    "signature" -> "CREATE_SIGNATURE"
+                    "channel" -> "CREATE_CHANNEL"
+                    "limits" -> "CREATE_LIMITS"
+                    "malformed" -> "CREATE_MALFORMED"
+                    "no_key" -> "CREATE_NO_KEY"
+                    "not_ready" -> "CREATE_NOT_READY"
+                    "account" -> "CREATE_ACCOUNT"
+                    "not_approved" -> "CREATE_NOT_APPROVED"
+                    "relay_key_check_failed" -> "CREATE_RELAY_KEY_CHECK_FAILED"
+                    "channel_sid" -> "CREATE_CHANNEL_SID"
+                    "too_large" -> "CREATE_TOO_LARGE"
+                    "shape" -> "CREATE_SHAPE"
+                    "from" -> "CREATE_FROM"
+                    "to" -> "CREATE_TO"
+                    "identity" -> "CREATE_IDENTITY"
+                    "session" -> "CREATE_SESSION"
+                    "time" -> "CREATE_TIME"
+                    "offer:too_large" -> "CREATE_OFFER_TOO_LARGE"
+                    "offer:shape" -> "CREATE_OFFER_SHAPE"
+                    "offer:call_id" -> "CREATE_OFFER_CALL_ID"
+                    "offer:session_id" -> "CREATE_OFFER_SESSION_ID"
+                    "offer:from" -> "CREATE_OFFER_FROM"
+                    "offer:to" -> "CREATE_OFFER_TO"
+                    "offer:identity" -> "CREATE_OFFER_IDENTITY"
+                    "offer:recipient" -> "CREATE_OFFER_RECIPIENT"
+                    "offer:codec" -> "CREATE_OFFER_CODEC"
+                    "offer:time" -> "CREATE_OFFER_TIME"
+                    "offer:channel" -> "CREATE_OFFER_CHANNEL"
+                    "offer:channel_sid" -> "CREATE_OFFER_CHANNEL_SID"
+                    "offer:signature" -> "CREATE_OFFER_SIGNATURE"
+                    "offer:malformed" -> "CREATE_OFFER_MALFORMED"
+                    else -> "CREATE_OTHER"
+                })
             }
-            val accept = result.optJSONObject("accept") ?: return null
-            if (result.optString("offerSigSha256") != VoiceV4AcceptFactory.offerSigSha256(offer) ||
-                admission.acceptError(offer, accept, offer.getString("from"), nowMs) != null ||
-                !authorized() || ledger.retainedOffer(call)?.toString() != offer.toString()) return null
+            val accept = result.optJSONObject("accept") ?: return reject("ACCEPT_MISSING")
+            if (result.optString("offerSigSha256") != VoiceV4AcceptFactory.offerSigSha256(offer)) return reject("HASH")
+            if (admission.acceptError(offer, accept, offer.getString("from"), nowMs) != null) return reject("VALIDATION")
+            if (!authorized()) return reject("AUTH_POST_CREATE")
+            if (ledger.retainedOffer(call)?.toString() != offer.toString()) return reject("RETAINED_POST_CREATE")
             val event = JSONObject().put("action", "voiceV4AcceptReady")
                 .put("callId", call.callId).put("sessionId", call.sessionId)
                 .put("eoa", call.eoa).put("generation", call.generation)
                 .put("offerSigSha256", result.getString("offerSigSha256"))
                 .put("accept", JSONObject(accept.toString()))
             synchronized(this) {
-                if (!authorized() || ledger.retainedOffer(call) == null) return null
+                if (!authorized() || ledger.retainedOffer(call) == null) return reject("FINAL_SAVE")
                 saved[call] = Saved(event, owned.toSet(), ev, eV, notAfter)
             }
             return JSONObject(event.toString())
         } catch (_: Exception) {
-            return null
+            return reject("THROW")
         } finally {
             synchronized(this) { building.remove(call) }
             val retained = synchronized(this) { saved[call]?.sids }
