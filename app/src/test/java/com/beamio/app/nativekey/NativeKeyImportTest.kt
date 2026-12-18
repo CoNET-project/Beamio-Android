@@ -86,7 +86,9 @@ class NativeKeyImportTest {
                 assertTrue(e, src.contains("private fun preparedDialRefused(") && src.contains("ShellNoKeyGate.answer(\"prepareSystemCall\")"))
                 continue
             }
-            assertTrue(e, first == "if (shellNoKey(\"$e\")) return" || first == "if (shellNoKey(\"$e\")) return false")
+            // postPgpCiphertext also passes its payload so the refusal can echo requestId.
+            assertTrue(e, first == "if (shellNoKey(\"$e\")) return" || first == "if (shellNoKey(\"$e\")) return false" ||
+                (e == "postPgpCiphertext" && first == "if (shellNoKey(\"$e\", json)) return"))
         }
         println("EVIDENCE gate-first-statement entries=${ShellNoKeyGate.GATED.size}")
     }

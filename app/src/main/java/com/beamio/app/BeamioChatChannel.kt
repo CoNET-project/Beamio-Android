@@ -36,7 +36,11 @@ object BeamioChatChannel {
         java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "beamio-chat-cmd").apply { isDaemon = true } }
     }
 
-    fun attach(webView: WebView, onCommand: (String, (JSONObject) -> Unit) -> Unit, onSignResponse: (String) -> Unit) {
+    fun attach(webView: WebView, onCommand: (String, (JSONObject) -> Unit) -> Unit, onSignResponse: (String) -> Unit,
+               captureUnlock: (JSONObject) -> (() -> Boolean)?,
+               captureImagePage: () -> (() -> Boolean) = { { false } }) {
+        var imagePage: network.conet.chat.ChatImageDocument? = null
+        var imageFrame: JavaScriptReplyProxy? = null
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return
         WebViewCompat.addWebMessageListener(webView, JS_NAME, setOf(ChatOriginGate.TRUSTED)) { _: WebView, message: WebMessageCompat, sourceOrigin: Uri, isMainFrame: Boolean, reply: JavaScriptReplyProxy ->
             // AA.10 / CT.5: every page message is a JSON string; anything else (an ArrayBuffer) is malformed -> bad_request.
@@ -47,10 +51,35 @@ object BeamioChatChannel {
                 is Decision.Answer -> own(JSONObject().put("action", "chatModuleEvent").put("event", d.event).toString())
                 is Decision.Sign -> { latest = reply; onSignResponse(d.json) }
                 is Decision.Command -> {
+                    // Single-image commands keep the original verified frame. Never replace latest.
+                    val image = d.image
+                    if (image != null) {
+                        val id = BridgeReqId.valid(image.opt("reqId")) as? Number ?: return@addWebMessageListener
+                        val page = imagePage?.takeIf { it.active() && imageFrame === reply } ?: run {
+                            val current = captureImagePage()
+                            if (!current()) return@addWebMessageListener
+                            imagePage?.invalidate()
+                            imageFrame = reply
+                            network.conet.chat.ChatImageDocument(current).also { imagePage = it }
+                        }
+                        val sink = scopedReply(reply, id.toLong(), page::active)
+                        val context = webView.context.applicationContext
+                        sdkExecutor.execute {
+                            if (page.active()) network.conet.chat.BeamioConetChatModule.handleImageUpload(context,image,page,sink)
+                        }
+                        return@addWebMessageListener
+                    }
                     // AA.10: SDK events (acks and async events) go to the most recent main-frame reply proxy; after a
                     // reload the new page's first message takes over.
                     latest = reply
                     // 182 follow-up (2026-11-20): same-launch correlation logs. Names, reqId, times and error codes only.
+                    // Bound unlock replies alone follow the original main-frame request.
+                    val scoped = d.unlock?.let { request ->
+                        val id = BridgeReqId.valid(request.opt("reqId"))
+                        val guard = captureUnlock(request)
+                        if (id is Number && guard != null) scopedReply(reply, id.toLong(), guard)
+                        else { _: JSONObject -> Unit } // no proven owner: never fall back to latest
+                    }
                     val head = ReqCorrelation.head(d.json)
                     val t0 = SystemClock.elapsedRealtime()
                     head?.let { (t, r) -> Log.i(ReqCorrelation.TAG, ReqCorrelation.enqueued("chat", t, r)) }
@@ -68,7 +97,7 @@ object BeamioChatChannel {
                                         ?.let { Log.i(ReqCorrelation.TAG, it) }
                                 }
                             }
-                            toLatest(payload.toString())
+                            if (scoped != null) scoped(payload) else toLatest(payload.toString())
                         }
                     }
                 }
@@ -81,11 +110,33 @@ object BeamioChatChannel {
 
     private fun toLatest(s: String) { main.post { runCatching { latest?.postMessage(s) } } }
 
+    private fun scopedReply(original: JavaScriptReplyProxy, id: Long, current: () -> Boolean): (JSONObject) -> Unit {
+        val consumed = java.util.concurrent.atomic.AtomicBoolean(false)
+        return { payload ->
+            val event = payload.optJSONObject("event")
+            if (event != null && event.opt("type") == "ack") {
+                val rid: Long? = when (val r = event.opt("reqId")) {
+                    is Int -> r.toLong()
+                    is Long -> r
+                    else -> null
+                }
+                if (rid == id && consumed.compareAndSet(false, true)) {
+                    val snapshot = payload.toString()
+                    main.post {
+                        if (current()) {
+                            runCatching { original.postMessage(snapshot) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     sealed class Decision {
         /** The shell answers by itself (origin_refused or bad_request) and nothing reaches the SDK. */
         class Answer(val event: JSONObject) : Decision()
         class Sign(val json: String) : Decision()
-        class Command(val json: String) : Decision()
+        class Command(val json: String, val unlock: JSONObject? = null, val image: JSONObject? = null) : Decision()
     }
 
     /** Pure decision, testable on the JVM: origin and main frame first, then JSON; reqId is checked in the command path. */
@@ -95,7 +146,12 @@ object BeamioChatChannel {
             return Decision.Answer(ack(data?.let { BridgeReqId.fromJsonText(it) }, ChatOriginGate.ERROR))
         }
         val body = data?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return Decision.Answer(ack(null, "bad_request"))
-        return if (body.optString("type") == SIGN_RESPONSE) Decision.Sign(data) else Decision.Command(data)
+        if (body.optString("type") == SIGN_RESPONSE) return Decision.Sign(data)
+        val command = body.optJSONObject("command") ?: body
+        // chatFileUpload (FILE-568) shares the single-image route: the SDK's handleImageUpload picks the file lane by name.
+        val commandType = command.opt("type")
+        if (commandType == "chatImageUpload" || commandType == "chatFileUpload") return Decision.Command(data,image=command)
+        return Decision.Command(data, command.takeIf { VoiceV4UnlockBridge.isBound(it) && it.has("generation") })
     }
 
     private fun ack(reqId: Any?, error: String): JSONObject =

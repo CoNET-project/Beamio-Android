@@ -21,7 +21,7 @@ internal class VoiceV4CallRuntime private constructor(
     private val onHandleLost: () -> Unit = {},
     /** Callee, before its accept is sent: the own receive relays by role after one re-choice. False ends the call. */
     private val onOwnRelaysChanged: (Map<String, String>) -> Boolean = { true },
-) {
+) : VoiceV4MediaSender {
     interface Port {
         /** A qualifying relay id for one of this device's receive channels, not in [exclude]. Null when none qualifies. */
         fun choose(exclude: Set<String>): String?
@@ -45,6 +45,7 @@ internal class VoiceV4CallRuntime private constructor(
         fun endDelivery(sid: String, relay: String): ((ByteArray) -> Unit)?
         fun media(kind: Int, payload: ByteArray) = Unit
         fun media(kind: Int, payload: ByteArray, seq: Long) = media(kind, payload)
+        fun media(kind: Int, payload: ByteArray, seq: Long, captureMs: Long) = media(kind, payload, seq)
         fun markAudioControlSeq(seq: Long) = Unit
         fun active()
         fun terminal(cause: String)
@@ -276,7 +277,7 @@ internal class VoiceV4CallRuntime private constructor(
             return
         }
         when (val received = state.receive(sid, blob, nowMs)) {
-            is VoiceV4ChannelState.Receive.Media -> if (state.active) port.media(received.kind, received.payload, received.seq)
+            is VoiceV4ChannelState.Receive.Media -> if (state.active) port.media(received.kind, received.payload, received.seq, received.captureMs)
             is VoiceV4ChannelState.Receive.Ready -> {
                 if (sid == state.ownVoiceSid) received.headerSeq?.let(port::markAudioControlSeq)
                 if (senderRole == 1) callerReadySeen = true
@@ -289,12 +290,18 @@ internal class VoiceV4CallRuntime private constructor(
         }
     }
 
-    fun sendMedia(kind: Int, payload: ByteArray, nowMs: Long): Boolean {
+    /** Send at [nowMs]: the header captureMs is the send time (BPCM, caps, video and control frames). */
+    fun sendMedia(kind: Int, payload: ByteArray, nowMs: Long): Boolean = sendMedia(kind, payload, nowMs, nowMs)
+
+    override fun sendMedia(kind: Int, payload: ByteArray, nowMs: Long, captureMs: Long): Boolean {
+        // Kind 2 is allowed only for a media caps object; it travels on the voice channel (role 0).
+        val caps = kind == 2 && VoiceV4OpusLink.isCapsFrame(payload)
+        val routeKind = if (caps) 0 else kind
         val (sid, relay, literal) = synchronized(this) {
-            if (terminalReported.get() || !state.active || kind !in 0..1) return false
-            val relay = state.peerRelay(kind) ?: return false
-            val frame = literal(peerRoles[kind], kind, payload, nowMs) ?: return false
-            Triple(peer.getJSONObject(peerRoles[kind]).getString("sid"), relay, frame)
+            if (terminalReported.get() || !state.active || (kind !in 0..1 && !caps)) return false
+            val relay = state.peerRelay(routeKind) ?: return false
+            val frame = literal(peerRoles[routeKind], kind, payload, captureMs) ?: return false
+            Triple(peer.getJSONObject(peerRoles[routeKind]).getString("sid"), relay, frame)
         }
         if (terminalReported.get() || port.sendMedia(sid, relay, literal) != VoiceV4RelayReply.Accepted ||
             terminalReported.get()) return false

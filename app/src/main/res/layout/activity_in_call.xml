@@ -27,6 +27,7 @@
         android:visibility="gone" />
 
     <LinearLayout
+        android:id="@+id/in_call_content"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:orientation="vertical"
@@ -175,6 +176,14 @@
             android:orientation="vertical"
             android:paddingBottom="12dp">
 
+            <!-- Identity group (grabber, avatar, title, timer, address). Landscape puts it in the left column. -->
+            <LinearLayout
+                android:id="@+id/in_call_identity"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_horizontal"
+                android:orientation="vertical">
+
             <View
                 android:id="@+id/in_call_tools_grabber"
                 android:layout_width="40dp"
@@ -250,8 +259,19 @@
                     android:textStyle="bold" />
             </LinearLayout>
 
+            </LinearLayout>
+
+            <!-- Controls group (keys and End). Landscape puts it in the right column. -->
+            <LinearLayout
+                android:id="@+id/in_call_controls"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_horizontal"
+                android:orientation="vertical">
+
             <!-- Row 1: Mute | Video | Speaker (same as iOS). -->
             <LinearLayout
+                android:id="@+id/in_call_controls_row"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:gravity="center"
@@ -310,6 +330,7 @@
                     android:text="@string/in_call_end_short"
                     android:textColor="#E6FFFFFF"
                     android:textSize="13sp" />
+            </LinearLayout>
             </LinearLayout>
         </LinearLayout>
     </LinearLayout>

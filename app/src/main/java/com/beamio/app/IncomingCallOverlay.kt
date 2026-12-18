@@ -365,8 +365,9 @@ object IncomingCallOverlay {
         if (!attached) return
         val run = Runnable {
             // v116 §135: the title is the verified from short address for this call; the passed title is not used.
+            // The privacy placeholder until the verified address is known.
             val nextTitle = IncomingCallTitle.forCall(callId, sessionId).ifBlank {
-                view.context.getString(R.string.incoming_call_body)
+                view.context.getString(R.string.app_name)
             }
             view.findViewById<TextView>(R.id.incoming_call_title)?.text = nextTitle
             bindAvatar(view, nextTitle)
@@ -521,10 +522,11 @@ object IncomingCallOverlay {
             BeamioTelecomService.finishIncomingCall(app, "callRejected", id, session)
         }
         root.findViewById<View>(R.id.incoming_call_answer)?.setOnClickListener {
+            // The overlay is withdrawn only once the answer is submitted (BeamioTelecomService.incomingAnswerSubmitted),
+            // or when the attempt fails and the call ends. A repeated tap is refused by the answer gate.
             it.isEnabled = false
             val id = callId
             val session = sessionId
-            dismissInternal(reason = "answer")
             BeamioTelecomService.finishIncomingCall(app, "callAnswered", id, session)
         }
     }

@@ -3,15 +3,19 @@ package com.beamio.app
 import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.view.Surface
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.ImageButton
+import android.widget.LinearLayout
 import android.widget.ImageView
 import android.widget.TextView
 import androidx.activity.ComponentActivity
@@ -38,6 +42,11 @@ class InCallActivity : ComponentActivity() {
     /** When peer video fills the background, tools can collapse to the bottom strip. */
     private var toolsExpanded = true
     private var peerVideoActive = false
+    /** Actual screen orientation (from the configuration). Landscape always uses the two-column form. */
+    private var landscape = false
+    /** Tools panel bottom padding before the nav-bar inset: the portrait value, or 0 in landscape. */
+    private var toolsBaseBottomPx = 0
+    private var toolsPortraitBottomPx = 0
     private val timerTick = object : Runnable {
         override fun run() {
             if (!timerRunning || isFinishing) return
@@ -79,9 +88,12 @@ class InCallActivity : ComponentActivity() {
         BeamioCallTiming.mark("screen-onCreate")
         instance = WeakReference(this)
         WindowCompat.setDecorFitsSystemWindows(window, false)
+        allowCutoutOnShortEdges()
         showOverLockScreenAfterAnswer()
         setContentView(R.layout.activity_in_call)
         applySafeTopInset()
+        landscape = InCallLayoutForm.isLandscape(resources.configuration.orientation)
+        applyLandscapeForm()
         clipProductIcon()
         bindControls()
         render(intent)
@@ -166,6 +178,25 @@ class InCallActivity : ComponentActivity() {
     /** Sync the audio route with the button once per screen (default: earpiece). */
     private var routeSynced = false
 
+    /**
+     * Rotation does not recreate this activity (configChanges), so the capture and
+     * preview target rotation are updated here, without rebinding the camera.
+     */
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // Same views, new arrangement: no re-inflation, no camera rebind, no state change.
+        landscape = InCallLayoutForm.isLandscape(newConfig.orientation)
+        applyLandscapeForm()
+        applyToolsCollapsedState()
+        BeamioInCallVideoCapture.updateTargetRotation(currentDisplayRotation())
+    }
+
+    @Suppress("DEPRECATION")
+    private fun currentDisplayRotation(): Int {
+        val rotation = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) display?.rotation else windowManager.defaultDisplay.rotation
+        return rotation ?: Surface.ROTATION_0
+    }
+
     override fun onResume() {
         super.onResume()
         resumedNow = true
@@ -184,6 +215,7 @@ class InCallActivity : ComponentActivity() {
         // Answered in the background (Android 14+): the call service lacks the
         // microphone type; add it while this screen is in front.
         BeamioCallForegroundService.upgradeMicrophoneIfNeeded("InCallActivity.onResume")
+        applyVideoOrientation()
     }
 
     /** Prompt RECORD_AUDIO so Accept-path PCM uplink can start (no WebView getUserMedia). */
@@ -239,7 +271,31 @@ class InCallActivity : ComponentActivity() {
         super.onDestroy()
     }
 
+    /**
+     * Landscape: the cutout and the bars sit on the left or right edge too. The
+     * whole control column (in_call_content) takes the larger of the bar and cutout
+     * insets on each side, on top of its own 20dp. Portrait side insets are zero,
+     * so the portrait layout does not change. The top row and the tools keep their
+     * own left/right padding and only handle top and bottom.
+     */
     private fun applySafeTopInset() {
+        val content = findViewById<View>(R.id.in_call_content)
+        if (content != null) {
+            val baseLeft = content.paddingLeft
+            val baseRight = content.paddingRight
+            ViewCompat.setOnApplyWindowInsetsListener(content) { view, insets ->
+                val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+                val cutout = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
+                view.setPadding(
+                    baseLeft + maxOf(bars.left, cutout.left),
+                    view.paddingTop,
+                    baseRight + maxOf(bars.right, cutout.right),
+                    view.paddingBottom,
+                )
+                insets
+            }
+            ViewCompat.requestApplyInsets(content)
+        }
         val topRow = findViewById<View>(R.id.in_call_top_row) ?: return
         ViewCompat.setOnApplyWindowInsetsListener(topRow) { view, insets ->
             val top = insets.getInsets(WindowInsetsCompat.Type.systemBars()).top
@@ -249,13 +305,25 @@ class InCallActivity : ComponentActivity() {
         ViewCompat.requestApplyInsets(topRow)
         // Keep End clear of the navigation bar.
         val tools = findViewById<View>(R.id.in_call_tools_expanded) ?: return
-        val baseBottom = tools.paddingBottom
+        toolsPortraitBottomPx = tools.paddingBottom
+        toolsBaseBottomPx = toolsPortraitBottomPx
         ViewCompat.setOnApplyWindowInsetsListener(tools) { view, insets ->
             val bottom = insets.getInsets(WindowInsetsCompat.Type.systemBars()).bottom
-            view.setPadding(view.paddingLeft, view.paddingTop, view.paddingRight, baseBottom + bottom)
+            view.setPadding(view.paddingLeft, view.paddingTop, view.paddingRight, toolsBaseBottomPx + bottom)
             insets
         }
         ViewCompat.requestApplyInsets(tools)
+    }
+
+    /**
+     * Video in landscape reaches the screen edge on the cutout side as well. The
+     * default cutout mode letterboxes the window away from the cutout instead.
+     */
+    private fun allowCutoutOnShortEdges() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
+        window.attributes = window.attributes.apply {
+            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
     }
 
     private fun bindControls() {
@@ -297,7 +365,7 @@ class InCallActivity : ComponentActivity() {
         // it, the same as the grabber. Buttons consume their own taps, so only
         // the panel's own area (name, timer, address, gaps) reaches this.
         findViewById<View>(R.id.in_call_tools_expanded)?.setOnClickListener {
-            if (!InCallToolsPanelTap.collapses(peerVideoActive, toolsExpanded)) return@setOnClickListener
+            if (!InCallLayoutForm.panelTapCollapses(landscape, peerVideoActive, toolsExpanded)) return@setOnClickListener
             toolsExpanded = false
             applyToolsCollapsedState()
         }
@@ -347,6 +415,7 @@ class InCallActivity : ComponentActivity() {
                 toolsExpanded = true
                 applyToolsCollapsedState()
             }
+            applyVideoOrientation()
             return
         }
         peer.setImageBitmap(bitmap)
@@ -357,20 +426,100 @@ class InCallActivity : ComponentActivity() {
             toolsExpanded = false
             applyToolsCollapsedState()
         }
+        applyVideoOrientation()
+    }
+
+    /**
+     * Follow the system rotation only while video is on (either side); otherwise
+     * portrait. Sets the value only when it changes. Rotation does not recreate
+     * this activity (configChanges in the manifest).
+     */
+    private fun applyVideoOrientation() {
+        if (isFinishing) return
+        val target = InCallOrientationPolicy.requestedOrientation(
+            callLive = InCallScreenModel.isLive(),
+            localVideoOn = localVideoOn,
+            peerVideoShowing = peerVideoActive,
+        )
+        if (requestedOrientation != target) requestedOrientation = target
     }
 
     private fun applyToolsCollapsedState() {
         val expanded = findViewById<View>(R.id.in_call_tools_expanded)
         val collapsed = findViewById<View>(R.id.in_call_tools_collapsed)
         val grabber = findViewById<View>(R.id.in_call_tools_grabber)
-        val showCollapsed = peerVideoActive && !toolsExpanded
+        val showCollapsed = InCallLayoutForm.showsCollapsedStrip(landscape, peerVideoActive, toolsExpanded)
         expanded?.visibility = if (showCollapsed) View.GONE else View.VISIBLE
         collapsed?.visibility = if (showCollapsed) View.VISIBLE else View.GONE
-        grabber?.visibility = if (peerVideoActive && toolsExpanded) View.VISIBLE else View.GONE
+        val showGrabber = InCallLayoutForm.showsGrabber(landscape, peerVideoActive, toolsExpanded)
+        grabber?.visibility = if (showGrabber) View.VISIBLE else View.GONE
         // Only tappable while a tap would collapse it (TalkBack skips it otherwise).
-        expanded?.isClickable = InCallToolsPanelTap.collapses(peerVideoActive, toolsExpanded)
+        expanded?.isClickable = InCallLayoutForm.panelTapCollapses(landscape, peerVideoActive, toolsExpanded)
         collapsed?.contentDescription = getString(R.string.in_call_show_controls)
         grabber?.contentDescription = getString(R.string.in_call_hide_controls)
+    }
+
+    /**
+     * Landscape: the same views lay out as two columns, identity on the left and
+     * the keys on the right, with tighter spacing so the End key stays on screen.
+     * Portrait gets the original values back. Only layout properties change.
+     */
+    private fun applyLandscapeForm() {
+        val l = landscape
+        val match = ViewGroup.LayoutParams.MATCH_PARENT
+        val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
+        val tools = findViewById<LinearLayout>(R.id.in_call_tools_expanded) ?: return
+        tools.orientation = if (l) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+        tools.editLinear { bottomMargin = if (l) 0 else dp(28f) }
+        toolsBaseBottomPx = if (l) 0 else toolsPortraitBottomPx
+        ViewCompat.requestApplyInsets(tools)
+
+        findViewById<View>(R.id.in_call_identity)?.editLinear {
+            width = if (l) 0 else match
+            weight = if (l) 2f else 0f
+        }
+        findViewById<View>(R.id.in_call_controls)?.editLinear {
+            width = if (l) 0 else match
+            weight = if (l) 3f else 0f
+        }
+        findViewById<LinearLayout>(R.id.in_call_controls)?.orientation =
+            if (l) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+        val rowTop = if (l) 0 else dp(26f)
+        val rowBottom = if (l) 0 else dp(22f)
+        findViewById<View>(R.id.in_call_controls_row)?.setPadding(0, rowTop, 0, rowBottom)
+        findViewById<View>(R.id.in_call_controls_row)?.editLinear {
+            width = if (l) 0 else match
+            weight = if (l) 3f else 0f
+        }
+        findViewById<View>(R.id.in_call_end_column)?.editLinear {
+            width = if (l) 0 else wrap
+            weight = if (l) 1f else 0f
+        }
+        val endPx = if (l) dp(64f) else dp(78f)
+        val endPad = if (l) dp(16f) else dp(22f)
+        findViewById<View>(R.id.in_call_end)?.apply { setPadding(endPad, endPad, endPad, endPad) }
+        findViewById<View>(R.id.in_call_end)?.editLinear {
+            width = endPx
+            height = endPx
+        }
+        val avatarPx = if (l) dp(56f) else dp(88f)
+        val avatarBottom = if (l) dp(8f) else dp(16f)
+        findViewById<View>(R.id.in_call_avatar)?.editLinear {
+            width = avatarPx
+            height = avatarPx
+            bottomMargin = avatarBottom
+        }
+        findViewById<View>(R.id.in_call_timer)?.editLinear { topMargin = if (l) dp(6f) else dp(10f) }
+        findViewById<View>(R.id.in_call_address_capsule)?.editLinear {
+            topMargin = if (l) dp(6f) else dp(14f)
+            bottomMargin = if (l) dp(6f) else dp(22f)
+        }
+    }
+
+    private fun View.editLinear(block: LinearLayout.LayoutParams.() -> Unit) {
+        val lp = layoutParams as? LinearLayout.LayoutParams ?: return
+        lp.block()
+        layoutParams = lp
     }
 
     private fun bindControl(
@@ -495,6 +644,7 @@ class InCallActivity : ComponentActivity() {
         val voiceV4 = MainActivity.ownsVoiceV4(callId, sessionId)
         val preview = findViewById<androidx.camera.view.PreviewView>(R.id.in_call_local_preview)
         preview?.clipToOutline = true
+        BeamioInCallVideoCapture.updateTargetRotation(currentDisplayRotation())
         BeamioInCallVideoCapture.start(
             activity = this,
             preview = preview,
@@ -502,6 +652,12 @@ class InCallActivity : ComponentActivity() {
                 if (voiceV4) MainActivity.sendVoiceV4Video(callId, sessionId, jpeg, w, h)
                 else BeamioNativeVoiceChannel.sendVideoJpegFrame(jpeg, w, h)
             },
+            rawSink = if (voiceV4) { nv21, w, h, captureMs ->
+                MainActivity.sendVoiceV4VideoRaw(callId, sessionId, nv21, w, h, captureMs)
+                Unit
+            } else null,
+            rawWanted = { voiceV4 && MainActivity.voiceV4Bv01Wanted(callId, sessionId) },
+            highResolution = voiceV4,
         ) { result ->
             videoBusy = false
             if (isFinishing) {
@@ -538,6 +694,7 @@ class InCallActivity : ComponentActivity() {
     }
 
     private fun refreshVideoUi() {
+        applyVideoOrientation()
         val root = findViewById<View>(R.id.in_call_video) ?: return
         root.alpha = when {
             !InCallScreenModel.isConnected() -> 0.35f

@@ -288,7 +288,10 @@ internal class VoiceV4HostSession(
             "voiceV4ResumeAnswer" -> platform.work {
                 val event = callee.build(item.call, clock()) { current === item && live(item) && answer.authorized(item.call) }
                 synchronized(this) {
-                    if (current !== item) return@synchronized
+                    if (current !== item) {
+                        VoiceV4CalleeRelays.CallOwnBasis.clear(item.call.callId)
+                        return@synchronized
+                    }
                     if (event == null || !live(item)) {
                         finish(item, "connection_lost")
                         return@synchronized
@@ -308,6 +311,19 @@ internal class VoiceV4HostSession(
         val item = current?.takeIf { owns(callId, sessionId) } ?: return false
         if (!beforeConnectOnly || !item.active) finish(item, "local_hangup")
         return true
+    }
+
+    /** The answer could not be registered or was refused. Ends the held call once, and the page is told. */
+    @Synchronized fun failAnswer(callId: String, sessionId: String, failure: AnswerFailure): Boolean {
+        val item = current?.takeIf { owns(callId, sessionId) } ?: return false
+        finish(item, failure.cause)
+        return true
+    }
+
+    /** True while this call's answer is already registered and waiting for the page, so a repeated tap is a no-op. */
+    @Synchronized fun answerWaiting(callId: String, sessionId: String): Boolean {
+        val item = current?.takeIf { owns(callId, sessionId) } ?: return false
+        return answer.request(item.call, clock()) != null
     }
 
     /**
@@ -437,6 +453,7 @@ internal class VoiceV4HostSession(
                 caller.end(item.call)
                 callee.end(item.call)
                 item.runtime?.stop()
+                VoiceV4CalleeRelays.CallOwnBasis.clear(item.call.callId)
                 delivery?.invoke()
             }
         }

@@ -3,6 +3,7 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.REORDER_TASKS" />
     <uses-permission android:name="android.permission.CAMERA" />
     <!-- Chat composer voice notes / getUserMedia({ audio: true }) -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
@@ -123,6 +124,7 @@
         -->
         <activity
             android:name="com.beamio.app.InCallActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"
             android:excludeFromRecents="true"
             android:exported="false"
             android:launchMode="singleTop"

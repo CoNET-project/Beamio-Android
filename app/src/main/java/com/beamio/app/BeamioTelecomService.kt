@@ -1845,6 +1845,9 @@ class BeamioTelecomService : ConnectionService() {
         const val ACTION_HANGUP = "com.beamio.app.action.HANGUP_CALL"
         private val settledCallActions = ConcurrentHashMap.newKeySet<String>()
 
+        /** One answer submission per incoming call, whichever entry was tapped. See [AnswerSubmitGate]. */
+        internal val answerSubmitGate = AnswerSubmitGate()
+
         /**
          * Settled actions also go to disk. The page can re-report an offer after
          * the process that saw it end was killed (cold start replays the native
@@ -2232,7 +2235,7 @@ class BeamioTelecomService : ConnectionService() {
             }
         }
 
-        private fun cancelIncomingRingTimeout(callId: String, sessionId: String) {
+        internal fun cancelIncomingRingTimeout(callId: String, sessionId: String) {
             val clock = incomingRingClock(callId, sessionId) ?: return
             incomingRingHandler.removeCallbacks(clock.runnable)
             incomingRingClocks.entries.removeIf { it.value === clock }
@@ -2271,6 +2274,19 @@ class BeamioTelecomService : ConnectionService() {
             )
         }
 
+        /**
+         * The system answer has been submitted to the SDK (or the V3 accept was sent). Only now the incoming banner is
+         * withdrawn, the incoming window is closed and the call is set active (RINGING ends). The page is marked active
+         * only on four verified channels. The ringtone and the ring timeout are stopped by the same submission path.
+         */
+        internal fun incomingAnswerSubmitted(context: Context, callId: String, sessionId: String) {
+            if (answerSubmitGate.succeed(AnswerSubmitGate.keyOf(callId, sessionId))) Log.i(TAG, "Answer submitted; window withdrawn")
+            cancelIncomingNotifications(context, callId, sessionId)
+            IncomingCallActivity.finishIfMatching(callId, sessionId)
+            val connection = activeConnections[callId] ?: activeConnections[sessionId]
+            if (connection?.state == Connection.STATE_RINGING) runCatching { connection.setActive() }
+        }
+
         fun completeIncomingUserAction(
             context: Context,
             action: String,
@@ -2288,19 +2304,27 @@ class BeamioTelecomService : ConnectionService() {
                 dropAnswerForClosedCall(context, endedId, sessionId)
                 return
             }
+            // One submission per call, whichever entry was tapped. A repeated tap while it runs, or after it succeeded
+            // or failed, changes nothing.
+            if (action == "callAnswered") {
+                val gateKey = AnswerSubmitGate.keyOf(callId, sessionId)
+                if (!answerSubmitGate.begin(gateKey)) {
+                    Log.i(TAG, "Answer ignored phase=${answerSubmitGate.phase(gateKey).name}")
+                    return
+                }
+            }
             val v4Handled = MainActivity.onVoiceV4SystemAction(context, action, callId, sessionId) {
+                // R1: the ring timeout is cancelled as soon as the tap is admitted, so a submission still in progress
+                // is not ended by the 60-second timeout (callTimedOut is not gated). The outcome is then decided by the
+                // submission result and the existing waiting deadline only.
                 cancelIncomingRingTimeout(callId, sessionId)
-                BeamioIncomingRingtone.stopFor(listOf(callId, sessionId), action)
                 val keys = listOf(callId, sessionId).filter { it.isNotBlank() }.distinct()
                 val settled = keys.map { settleKey(action, it) }
                 settledCallActions.addAll(settled)
                 persistSettled(context, settled)
-                IncomingCallActivity.finishIfMatching(callId, sessionId)
-                BeamioCallForegroundService.handoffAnsweredCall(context, callId, sessionId)
-                cancelIncomingNotifications(context, callId, sessionId)
-                // The system Answer ends RINGING. The page is marked active only on four verified channels.
-                val connection = activeConnections[callId] ?: activeConnections[sessionId]
-                if (connection?.state == Connection.STATE_RINGING) runCatching { connection.setActive() }
+                // Nothing is withdrawn here. The ringtone, the ring timeout, the foreground handoff, the banner, the overlay,
+                // the incoming page and setActive all wait for the answer submission (MainActivity.afterAnswerRegistered
+                // and incomingAnswerSubmitted), and a failed attempt ends the call through endVoiceV4.
             }
             if (v4Handled) return
             // Peer signaling BEFORE settle short-circuit (iOS parity).
@@ -2309,7 +2333,13 @@ class BeamioTelecomService : ConnectionService() {
             // callEnded must uplink voice_end_v1 before forgetOffer so the browser
             // dialer leaves the in-call UI (AES temporary relay).
             when (action) {
-                "callAnswered" -> BeamioNativeVoiceSignaling.sendAccept(context, callId, sessionId)
+                "callAnswered" -> {
+                    // R1, old protocol: the ring timeout would otherwise end the answered call later (callTimedOut is ungated).
+                    cancelIncomingRingTimeout(callId, sessionId)
+                    BeamioNativeVoiceSignaling.sendAccept(context, callId, sessionId)
+                    // The V3 answer is submitted here, so the banner is withdrawn and the call set active.
+                    incomingAnswerSubmitted(context, callId, sessionId)
+                }
                 "callRejected" -> BeamioNativeVoiceSignaling.sendDecline(context, callId, sessionId)
                 "callEnded" -> if (uplink) {
                     // Our outgoing call still ringing: the prebuilt cancel goes out
@@ -2960,9 +2990,8 @@ class BeamioTelecomService : ConnectionService() {
             )
             // CallStyle + CATEGORY_CALL is required for Android 14+ to auto-fire
             // FSI while the screen is on. Answer/Decline stay on IncomingCallActionReceiver.
-            val answer = incomingActionPendingIntent(
-                context, ACTION_ANSWER, callId, sessionId, postedId + 1,
-            )
+            // Answer opens the call page directly (Activity PendingIntent), not through a broadcast.
+            val answer = IncomingCallActivity.buildAnswerPendingIntent(context, window, callId, sessionId)
             val decline = incomingActionPendingIntent(
                 context, ACTION_DECLINE, callId, sessionId, postedId + 2,
             )
@@ -3539,7 +3568,8 @@ class BeamioTelecomService : ConnectionService() {
         ): Notification {
             val text = body.ifBlank { context.getString(R.string.incoming_call_glass_subtitle) }
             // v116 §135: title and avatar come only from the verified address; the claimed tag is sub text, labelled.
-            val shownTitle = IncomingCallTitle.forCall(callId, sessionId).ifBlank { context.getString(R.string.incoming_call_body) }
+            // Before verification the title is the privacy placeholder, the same "Beamio" as the iOS host.
+            val shownTitle = IncomingCallTitle.forCall(callId, sessionId).ifBlank { context.getString(R.string.app_name) }
             val avatar = VerifiedCallerRegistry.addressFor(callId, sessionId).takeIf { it.isNotBlank() }?.let { callerAvatarBitmap(it) }
             val personIcon = if (avatar != null) {
                 IconCompat.createWithBitmap(avatar)
@@ -3564,9 +3594,8 @@ class BeamioTelecomService : ConnectionService() {
                 window,
                 IncomingCallActivity.fullScreenIntentRequestCode(window),
             )
-            val answer = incomingActionPendingIntent(
-                context, ACTION_ANSWER, callId, sessionId, postedId + 1,
-            )
+            // Answer opens the call page directly (Activity PendingIntent), not through a broadcast.
+            val answer = IncomingCallActivity.buildAnswerPendingIntent(context, window, callId, sessionId)
             val decline = incomingActionPendingIntent(
                 context, ACTION_DECLINE, callId, sessionId, postedId + 2,
             )

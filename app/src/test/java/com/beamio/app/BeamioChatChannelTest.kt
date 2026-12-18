@@ -1,6 +1,7 @@
 package com.beamio.app
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -30,6 +31,21 @@ class BeamioChatChannelTest {
         assertEquals("bad_request", none.event.getString("error"))
         assertTrue(BeamioChatChannel.decide("{\"type\":\"hello\",\"reqId\":1}", "$trusted/", isMainFrame = true) is BeamioChatChannel.Decision.Command)
         assertTrue(BeamioChatChannel.decide("{\"type\":\"chatModuleSignResponse\",\"reqId\":1,\"ok\":false}", trusted, true) is BeamioChatChannel.Decision.Sign)
+    }
+
+    /** FILE-568: chatFileUpload takes the single-image branch (the page document); near-miss names and other commands do not. */
+    @Test
+    fun fileUploadRoutesToImageBranch() {
+        val file = BeamioChatChannel.decide("{\"type\":\"chatFileUpload\",\"reqId\":3,\"op\":\"begin\"}", trusted, isMainFrame = true) as BeamioChatChannel.Decision.Command
+        assertEquals("chatFileUpload", file.image!!.getString("type"))
+        val image = BeamioChatChannel.decide("{\"type\":\"chatImageUpload\",\"reqId\":4}", trusted, isMainFrame = true) as BeamioChatChannel.Decision.Command
+        assertEquals("chatImageUpload", image.image!!.getString("type"))
+        val wrapped = BeamioChatChannel.decide("{\"command\":{\"type\":\"chatFileUpload\",\"reqId\":6}}", trusted, isMainFrame = true) as BeamioChatChannel.Decision.Command
+        assertEquals("chatFileUpload", wrapped.image!!.getString("type"))
+        val near = BeamioChatChannel.decide("{\"type\":\"chatFileUploadX\",\"reqId\":5}", trusted, isMainFrame = true) as BeamioChatChannel.Decision.Command
+        assertNull(near.image)
+        val hello = BeamioChatChannel.decide("{\"type\":\"hello\",\"reqId\":7}", trusted, isMainFrame = true) as BeamioChatChannel.Decision.Command
+        assertNull(hello.image)
     }
 
     /** r3et §25.52CT.5: a non-string message is malformed; AA.10: events go to the latest main-frame reply proxy. */

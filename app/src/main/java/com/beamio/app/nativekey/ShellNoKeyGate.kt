@@ -1,8 +1,12 @@
 package com.beamio.app.nativekey
 
+import org.json.JSONObject
+
 /**
  * Shell bridge entries outside the SDK that are refused while the device has no native key (spec 25.26.4b, T-161;
- * rule 2026-11-12). The check runs before the entry reads its argument, so the payload is never parsed.
+ * rule 2026-11-12). The check runs before the entry reads its argument. The only exception is the refusal reply itself:
+ * for postPgpCiphertext it parses the payload for one field, `requestId`, and reads nothing else. A payload that
+ * does not parse adds no requestId and never throws, so the refusal still goes out.
  *
  * - G0 (no native record): `no_key`.
  * - G1 (a record, this session not initialised) should answer `not_ready`, but the SDK of that time does not expose the
@@ -32,6 +36,17 @@ object ShellNoKeyGate {
         // (2026-11-14, spec r3cy §25.26.4b additions): call-related entries refused like the calls above
         "notifyVoiceMicReady", "queryIncomingCallOutcome", "startNativeVoiceMic", "cacheCallerAvatars",
     )
+
+    /**
+     * The refusal reply for a gated [entry]. [payload] is the page's request JSON; its `requestId` is echoed only when present
+     * and non-blank. `action`, `ok` and `error` are unchanged.
+     */
+    fun refusalReply(entry: String, code: String, payload: String): JSONObject {
+        val reply = JSONObject().put("action", entry).put("ok", false).put("error", code)
+        val requestId = runCatching { JSONObject(payload.ifBlank { "{}" }).optString("requestId", "") }.getOrDefault("")
+        if (requestId.isNotEmpty()) reply.put("requestId", requestId)
+        return reply
+    }
 
     /** The refusal code for [entry], or `null` to let it run. */
     fun answer(entry: String, backend: NativeKeyBackend = NativeKeyBackends.current): String? {
