@@ -429,6 +429,13 @@ class InCallActivity : ComponentActivity() {
         applyVideoOrientation()
     }
 
+    /** V10: the peer's camera state of this call, read from the per-call store so a screen shown or rebuilt later still has it. */
+    private val peerVideoControlOn: Boolean
+        get() = VoicePeerVideoControlState.get(callId, sessionId)
+
+    /** V10: the store changed for this call; re-evaluate the orientation (no picture or layout change). */
+    fun refreshPeerVideoControl() = applyVideoOrientation()
+
     /**
      * Follow the system rotation only while video is on (either side); otherwise
      * portrait. Sets the value only when it changes. Rotation does not recreate
@@ -439,7 +446,7 @@ class InCallActivity : ComponentActivity() {
         val target = InCallOrientationPolicy.requestedOrientation(
             callLive = InCallScreenModel.isLive(),
             localVideoOn = localVideoOn,
-            peerVideoShowing = peerVideoActive,
+            peerVideoShowing = peerVideoActive || peerVideoControlOn,
         )
         if (requestedOrientation != target) requestedOrientation = target
     }
@@ -741,7 +748,10 @@ class InCallActivity : ComponentActivity() {
     private var voiceV4TelecomRoute = false
 
     private fun restoreSpeakerRoute(on: Boolean) {
-        if (MainActivity.ownsVoiceV4(callId, sessionId)) voiceV4TelecomRoute = true
+        // A2: a V4 call (including an outgoing one before the page takes it over) is routed by Telecom only.
+        if (MainActivity.ownsVoiceV4(callId, sessionId) || MainActivity.outgoingVoiceV4Session(callId) != null) {
+            voiceV4TelecomRoute = true
+        }
         if (BeamioTelecomService.setSpeaker(on)) return
         if (voiceV4TelecomRoute) return
         Log.i(TAG, "speaker=$on via AudioManager (no live Telecom connection)")
@@ -869,6 +879,13 @@ class InCallActivity : ComponentActivity() {
             val activity = instance?.get() ?: return
             if (activity.isFinishing) return
             activity.runOnUiThread { activity.ensureMicForVoiceUplink() }
+        }
+
+        /** V10: peer camera on/off from its control message, applied on the live in-call activity. */
+        fun applyPeerVideoControlIfShowing(on: Boolean) {
+            val activity = instance?.get() ?: return
+            if (activity.isFinishing) return
+            activity.runOnUiThread { activity.refreshPeerVideoControl() }
         }
 
         /** Peer FaceTime JPEG → full-screen background on the live in-call activity. */

@@ -128,12 +128,14 @@ class AnswerEntryShapeTest {
     }
 
     /**
-     * S1-a: the page takeover wait is one 15 000 ms constant in the host session. Expected red: no such constant.
+     * S3 (iOS 134): the 15 s page-takeover wait is removed from the host session, and the unlock re-sends follow the
+     * iOS offsets 1, 3, 6 and 10 s. Expected red before the change: the constant existed and the re-send ran every second.
      */
     @Test
-    fun takeoverWaitIsOneFifteenSecondConstant() {
+    fun takeoverWaitIsRemovedAndUnlockReplaysFollowIos() {
         val session = File("src/main/java/com/beamio/app/VoiceV4HostSession.kt").readText()
-        assertTrue(session.contains("const val PAGE_TAKEOVER_WAIT_MS = 15_000L"))
+        assertFalse(session.contains("PAGE_TAKEOVER_WAIT_MS"))
+        assertTrue(session.contains("longArrayOf(1_000L, 3_000L, 6_000L, 10_000L)"))
     }
 
     /** A call that ends while its answer is being submitted is announced through the same single gate. */
@@ -222,6 +224,6 @@ class AnswerEntryShapeTest {
         assertTrue(promote.contains("InCallActivity.present(this@MainActivity, call.callId, call.sessionId, \"\", peer)"))
         val session = File("src/main/java/com/beamio/app/VoiceV4HostSession.kt").readText()
         assertTrue(session.contains("item.pageTookOver = true"))
-        assertTrue(session.contains("if (current === item && !item.pageTookOver) endUnadopted(item)"))
+        assertTrue(session.contains("if (current !== item && item.registered && !item.pageTookOver) platform.answerUnadopted(item.call)"))
     }
 }

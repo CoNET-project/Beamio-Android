@@ -76,8 +76,7 @@ internal class VoiceV4CalleeAccept(
                 return result.takeIf { it.opt("ok") == true }?.optJSONObject("channel")
                     ?.takeIf { it.optString("sid") == sid }
             }
-            val ev = prepare() ?: return reject("PREPARE_FIRST")
-            val eV = prepare() ?: return reject("PREPARE_SECOND")
+            // S4 (iOS 134 order): take the relay table first, then generate the two channels, then sign the accept.
             if (!authorized()) return reject("AUTH_PRE_ROUTE")
             if (ledger.retainedOffer(call)?.toString() != offer.toString()) return reject("RETAINED_PRE_ROUTE")
             val (evRelay, eVRelay) = relays(offer) ?: run {
@@ -88,6 +87,11 @@ internal class VoiceV4CalleeAccept(
             // Pre-create guard: the retained offer must still be identical after selection; authorized() is checked last.
             if (ledger.retainedOffer(call)?.toString() != offer.toString()) return reject("RETAINED_POST_ROUTE")
             if (!authorized()) return reject("AUTH_POST_ROUTE")
+            val ev = prepare() ?: return reject("PREPARE_FIRST")
+            val eV = prepare() ?: return reject("PREPARE_SECOND")
+            android.util.Log.i("BeamioVoiceCall", "voiceV4 enum keys result=both")
+            if (!authorized()) return reject("AUTH_POST_PREPARE")
+            if (ledger.retainedOffer(call)?.toString() != offer.toString()) return reject("RETAINED_POST_PREPARE")
             val result = api.create(offer, ev, eV, evRelay, eVRelay, nowMs, notAfter)
             if (result.opt("ok") != true) {
                 // Relay announce: SDK code `relay` is classed as host `channel` for logs and tests only. Nothing reaches the bridge.
@@ -144,6 +148,7 @@ internal class VoiceV4CalleeAccept(
                 if (!authorized() || ledger.retainedOffer(call) == null) return reject("FINAL_SAVE")
                 saved[call] = Saved(event, owned.toSet(), ev, eV, notAfter)
             }
+            android.util.Log.i("BeamioVoiceCall", "voiceV4 enum accept result=created")
             return JSONObject(event.toString())
         } catch (_: Exception) {
             return reject("THROW")

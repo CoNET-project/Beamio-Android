@@ -598,6 +598,10 @@ class MainActivity : ComponentActivity() {
     private data class CallMedia(val call: VoiceV4BridgeLedger.Call, val media: VoiceV4AndroidMedia)
     @Volatile private var voiceV4Media: CallMedia? = null
     private fun mediaFor(call: VoiceV4BridgeLedger.Call?) = voiceV4Media?.takeIf { it.call == call }?.media
+
+    /** V8: ordered gate for media that arrives before the media object is live (see [VoiceV4EarlyMedia]). */
+    private val earlyVoiceV4Media = VoiceV4EarlyMedia<VoiceV4BridgeLedger.Call>()
+
     @Volatile private var voiceV4PageEpoch = 0L
 
     private fun voiceV4Account(): String? =
@@ -688,7 +692,13 @@ class MainActivity : ComponentActivity() {
                         call.callId, call.sessionId, call.eoa, peer, VoiceV4OpusLink.sdkFactory(),
                         local = MediaCaps.Local.androidWithVideo(),
                     )
-                    val media = VoiceV4AndroidMedia(runtime, link) { bitmap ->
+                    val media = VoiceV4AndroidMedia(runtime, link, onPeerVideo = { on ->
+                        VoicePeerVideoControlState.set(call.callId, call.sessionId, on)
+                        mainHandler.post {
+                            if (voiceV4.owns(call.callId, call.sessionId))
+                                InCallActivity.applyPeerVideoControlIfShowing(on)
+                        }
+                    }) { bitmap ->
                         mainHandler.post {
                             if (voiceV4.owns(call.callId, call.sessionId))
                                 InCallActivity.applyPeerVideoFrameIfShowing(bitmap)
@@ -697,10 +707,15 @@ class MainActivity : ComponentActivity() {
                     }
                     voiceV4Media = CallMedia(call, media)
                     media.start()
+                    // V8: kept packets go first, in arrival order; an overflow asks the peer for a keyframe.
+                    val overflow = earlyVoiceV4Media.open(call) { p -> media.receive(p.kind, p.payload, p.seq, p.captureMs) }
+                    if (overflow) media.requestPeerKeyframe()
                 }
             }
             override fun onDeviceThread(action: () -> Unit) { runOnUiThread { action() } }
             override fun stopMedia(call: VoiceV4BridgeLedger.Call) {
+                earlyVoiceV4Media.close(call)
+                VoicePeerVideoControlState.clear(call.callId, call.sessionId)
                 mediaFor(call)?.let {
                     voiceV4Media = null
                     it.close()
@@ -715,13 +730,24 @@ class MainActivity : ComponentActivity() {
             }
             override fun later(delayMs: Long, action: () -> Unit) { mainHandler.postDelayed(action, delayMs) }
             override fun work(action: () -> Unit) {
-                if (!voiceV4Worker.isShutdown) runCatching { voiceV4Worker.execute(action) }
+                // The pool queue is unbounded: execute refuses only after shutdown (onDestroy). Logged, never silent.
+                if (voiceV4Worker.isShutdown) {
+                    android.util.Log.i("BeamioVoiceCall", "voiceV4 enum work result=dropped_after_shutdown")
+                    return
+                }
+                runCatching { voiceV4Worker.execute(action) }.onFailure {
+                    android.util.Log.i("BeamioVoiceCall", "voiceV4 enum work result=dropped_after_shutdown")
+                }
             }
             override fun finishWork(action: () -> Unit) { voiceV4TerminalWorker.execute(action) }
             override fun transport(call: VoiceV4BridgeLedger.Call, peer: String, payer: String, active: () -> Unit,
                                    terminal: (String) -> Unit) = VoiceV4HttpPort(applicationContext, call.eoa, peer, payer,
                 { kind: Int, payload: ByteArray, seq: Long, captureMs: Long ->
-                    if (voiceV4.owns(call.callId, call.sessionId)) mediaFor(call)?.receive(kind, payload, seq, captureMs)
+                    if (voiceV4.owns(call.callId, call.sessionId)) {
+                        earlyVoiceV4Media.offer(call, VoiceV4EarlyMedia.Packet(kind, payload, seq, captureMs)) { p ->
+                            mediaFor(call)?.receive(p.kind, p.payload, p.seq, p.captureMs)
+                        }
+                    }
                 }, active, terminal,
                 { seq: Long -> if (voiceV4.owns(call.callId, call.sessionId)) mediaFor(call)?.markControlSeq(seq) },
                 call.callId)

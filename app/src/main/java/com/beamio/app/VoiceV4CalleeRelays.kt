@@ -54,21 +54,14 @@ internal object VoiceV4CalleeRelays {
             // Callee route comes only from the group route of the verified "to" account (no legacy fallback).
             val account = offer.optString("to")
             val canonical = account.trim().lowercase()
+            // S4: the store is read once before selection, and once more after it as the fail-closed check (two reads in all).
+            // No non-decrypting source of the mailbox and account was found, so the post-selection re-read is kept.
             val bound = BeamioChatPgpStore.load(app) ?: return reject("STORE_MISSING")
             val mailbox = bound.mailboxIp
-            // Fail closed: the original mailbox and the original active account must be unchanged around every step.
-            fun mailboxUnchanged(): Boolean = BeamioChatPgpStore.load(app)?.mailboxIp == mailbox
-            fun accountUnchanged(): Boolean =
-                offer.optString("to") == account &&
-                    BeamioChatPgpStore.load(app)?.eoa?.trim()?.lowercase() == canonical
             if (bound.eoa.trim().lowercase() != canonical) return reject("ACCOUNT_BOUND")
-            if (!mailboxUnchanged()) return reject("MAILBOX_P1")
-            if (!accountUnchanged()) return reject("ACCOUNT_P1")
             val calleeRoute = BeamioChatPgpStore.publicRouteForCallee(app, account) ?: return reject("GROUP_MISSING")
             val callerRoute = BeamioAddressPgp.searchKey(offer.optString("from"))?.routePublicKeyArmored.orEmpty()
             if (callerRoute.isBlank()) return reject("PEER_MISSING")
-            if (!mailboxUnchanged()) return reject("MAILBOX_P2")
-            if (!accountUnchanged()) return reject("ACCOUNT_P2")
             val nodes = BeamioVoiceV3.RelayNodes.all()
             // Own basis: the table IPs serving the callee route plus the stored own address when valid (the set selectFor excludes).
             // Empty means no basis: refuse here, so a pick is never announced that the listen entry cannot resolve.
@@ -76,9 +69,12 @@ internal object VoiceV4CalleeRelays {
             if (ownIps.isEmpty()) return reject("NO_BASIS")
             val selected = selectFor(nodes, calleeRoute, callerRoute, mailbox, BeamioEntryPool.warmIps())
                 ?: return reject("SELECTION_MISSING")
-            if (!mailboxUnchanged()) return reject("MAILBOX_P3")
-            if (!accountUnchanged()) return reject("ACCOUNT_P3")
+            // Fail closed: one re-read after selection must show the same mailbox and the same current account.
+            val after = BeamioChatPgpStore.load(app) ?: return reject("STORE_MISSING_P3")
+            if (after.mailboxIp != mailbox) return reject("MAILBOX_P3")
+            if (after.eoa.trim().lowercase() != canonical || offer.optString("to") != account) return reject("ACCOUNT_P3")
             CallOwnBasis.recordBasis(offer.optString("callId"), canonical, ownIps)
+            Log.i(TAG, "voiceV4 enum relays result=selected")
             selected
         } catch (e: Exception) {
             reject("THROW")

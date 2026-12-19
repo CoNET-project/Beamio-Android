@@ -240,14 +240,20 @@ internal class VoiceV4HttpPort(
         val target = handleOf(relay) ?: return VoiceV4RelayReply.Unknown
         peerRelayDomains += target.domain.uppercase()
         val sender = mediaSender ?: return VoiceV4RelayReply.Unknown
+        // A4: the relay layer is encrypted once per frame; each attempt only wraps it again for its entry.
+        val innerText = runCatching { BeamioNativeRoutePgp.encryptBinaryToRoute(target.armor, literal) }.getOrNull()
+        // R6: no sealed relay layer, no entry is tried (iOS: prepared empty, no send).
+        if (innerText == null) return VoiceV4RelayReply.Unknown
         var armor: String? = null
         val frame = sender.sendFrame(
             post = { entry, connectMs, readMs ->
                 val sealed = armor
                 if (sealed == null) VoiceMediaPostResult(VoiceV4RelayReply.Unknown, 0, null, false, null)
-                else VoiceV4RelayHttp.postDetailed(entry.domain, sealed, routing::connect, connectMs, readMs)
+                // R9: the attempt total is the one limit the sender set (connect and read are both that total).
+                else VoiceV4RelayHttp.postDetailed(entry.domain, sealed, routing::connect, connectMs, readMs,
+                    totalMs = minOf(connectMs, readMs).toLong())
             },
-            prepare = { entry -> armor = routing.sealLiteral(entry, target, literal) },
+            prepare = { entry -> armor = innerText?.let { sealOuter(entry, target, it) } },
         )
         if (frame.terminal) onTerminal("connection_lost")
         return frame.reply
@@ -389,8 +395,19 @@ internal class VoiceV4HttpPort(
 
 /** Outer layer of every relay frame: the entry wraps the sealed text. Never the relay itself, never the same host. */
 internal fun sealVia(entry: BeamioVoiceV3.Relay, relay: BeamioVoiceV3.Relay, inner: () -> String): String? {
-    val entryHost = BeamioSiEndpoint.host(entry.domain) ?: return null
-    val relayHost = BeamioSiEndpoint.host(relay.domain) ?: return null
-    if (entryHost == relayHost || entry.armor.trim() == relay.armor.trim()) return null
-    return runCatching { BeamioNativeRoutePgp.encryptBinaryToRoute(entry.armor, inner().toByteArray(Charsets.UTF_8)) }.getOrNull()
+    if (!outerAllowed(entry, relay)) return null
+    return sealOuter(entry, relay, inner())
+}
+
+/** A4: wraps an already sealed relay layer for one entry (the per-attempt step of a media frame). */
+internal fun sealOuter(entry: BeamioVoiceV3.Relay, relay: BeamioVoiceV3.Relay, innerText: String): String? {
+    if (!outerAllowed(entry, relay)) return null
+    return runCatching { BeamioNativeRoutePgp.encryptBinaryToRoute(entry.armor, innerText.toByteArray(Charsets.UTF_8)) }.getOrNull()
+}
+
+/** The entry must be another host and another key set than the relay. */
+internal fun outerAllowed(entry: BeamioVoiceV3.Relay, relay: BeamioVoiceV3.Relay): Boolean {
+    val entryHost = BeamioSiEndpoint.host(entry.domain) ?: return false
+    val relayHost = BeamioSiEndpoint.host(relay.domain) ?: return false
+    return entryHost != relayHost && entry.armor.trim() != relay.armor.trim()
 }

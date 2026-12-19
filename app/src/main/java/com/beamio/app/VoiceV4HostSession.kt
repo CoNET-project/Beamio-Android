@@ -58,8 +58,8 @@ internal class VoiceV4HostSession(
     }
 
     companion object {
-        /** F3: the longest wait for the page to take over a registered answer, counted from the registration. One constant. */
-        const val PAGE_TAKEOVER_WAIT_MS = 15_000L
+        /** iOS 134: unlock requests are re-sent at these offsets after registration (1, 3, 6, 10 s). */
+        private val UNLOCK_REPLAY_AT_MS = longArrayOf(1_000L, 3_000L, 6_000L, 10_000L)
     }
 
     private class Running(val call: VoiceV4BridgeLedger.Call, val deadline: Long) {
@@ -82,6 +82,9 @@ internal class VoiceV4HostSession(
     }
 
     @Volatile private var current: Running? = null
+    /** S6: each milestone literal is logged at most once per call; the marks of a call are removed when it finishes. */
+    private val enumSeen: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private fun seenOnce(item: Running, mark: String): Boolean = enumSeen.add(item.call.callId + "|" + mark)
     @Volatile private var terminalCall: VoiceV4BridgeLedger.Call? = null
     private var readyAccount: String? = null
 
@@ -214,14 +217,19 @@ internal class VoiceV4HostSession(
     }
 
     @Synchronized fun dial(args: JSONObject): String? {
-        val item = current ?: return "stale_generation"
-        val offer = ledger.retainedOffer(item.call) ?: return "stale_generation"
+        val item = current ?: run { Log.i(TAG, "voiceV4 enum dial result=stale_generation"); return "stale_generation" }
+        val offer = ledger.retainedOffer(item.call) ?: run { Log.i(TAG, "voiceV4 enum dial result=stale_generation"); return "stale_generation" }
         if (!live(item) || offer.optString("from") != item.call.eoa ||
-            !offer.similarTo(args.optJSONObject("offer"))) return "stale_generation"
+            !offer.similarTo(args.optJSONObject("offer"))) {
+            Log.i(TAG, "voiceV4 enum dial result=stale_generation")
+            return "stale_generation"
+        }
         VoiceSystemCallHandoff.v4DialError(args, item.call.eoa, clock(), admission)?.let {
+            Log.i(TAG, "voiceV4 enum dial result=handoff_refused")
             releaseFailedDial(item)
             return it
         }
+        Log.i(TAG, "voiceV4 enum dial result=ok")
         if (!item.systemStarted) {
             item.systemStarted = true
             platform.dial(item.call, offer.getString("to"), args.getString("prepareId"))
@@ -283,17 +291,9 @@ internal class VoiceV4HostSession(
     }
 
     /**
-     * F3: a registered answer waits at most [PAGE_TAKEOVER_WAIT_MS] for the page to take it over. The wait counts from the
-     * registration and does not move the call's own deadline. The page's resume cancels it (it then changes nothing).
+     * S3 (iOS 134): a registered answer has no separate page-takeover wait. Only the call's own deadline (at most 60 s from
+     * the offer) ends an answer the page never takes over.
      */
-    private fun scheduleTakeoverWait(item: Running) {
-        platform.later(PAGE_TAKEOVER_WAIT_MS) {
-            synchronized(this) {
-                if (current === item && !item.pageTookOver) endUnadopted(item)
-            }
-        }
-    }
-
     @Synchronized fun systemAnswer(callId: String, sessionId: String): Boolean {
         val item = current?.takeIf { owns(callId, sessionId) } ?: return false
         if (!live(item)) {
@@ -305,24 +305,25 @@ internal class VoiceV4HostSession(
             return false
         }
         item.registered = true
-        scheduleTakeoverWait(item)
+        if (seenOnce(item, "registered")) Log.i(TAG, "voiceV4 enum systemAnswer result=registered")
         replayUnlock()
-        scheduleUnlockReplay(item)
+        scheduleUnlockReplays(item)
         return true
     }
 
     @Synchronized fun replayUnlock() {
         val item = current ?: return
         if (!live(item) || answer.authorized(item.call)) return
+        if (seenOnce(item, "unlockReplay")) Log.i(TAG, "voiceV4 enum unlock result=replayed")
         answer.request(item.call, clock())?.let { platform.event(it.put("action", "incomingCallUnlockRequest")) }
     }
 
-    private fun scheduleUnlockReplay(item: Running) {
-        platform.later(1_000L) {
-            synchronized(this) {
-                if (current === item && live(item) && !answer.authorized(item.call)) {
-                    replayUnlock()
-                    scheduleUnlockReplay(item)
+    /** S3: unlock requests are re-sent at 1, 3, 6 and 10 s after registration, as iOS 134 does; nothing after that. */
+    private fun scheduleUnlockReplays(item: Running) {
+        for (delayMs in UNLOCK_REPLAY_AT_MS) {
+            platform.later(delayMs) {
+                synchronized(this) {
+                    if (current === item && live(item) && !answer.authorized(item.call)) replayUnlock()
                 }
             }
         }
@@ -357,8 +358,10 @@ internal class VoiceV4HostSession(
         if (!ledger.bindRequest(item.call, id, action)) return refused(ack, "duplicate_request")
         return when (action) {
             "voiceV4ResumeAnswer" -> {
+                if (seenOnce(item, "resumeEntry")) Log.i(TAG, "voiceV4 enum resumeAnswer stage=entry")
                 if (answer.resume(args, clock()) != item.call) refused(ack, "answer_not_authorized")
                 else {
+                    if (seenOnce(item, "resumeAuthorized")) Log.i(TAG, "voiceV4 enum resumeAnswer result=authorized")
                     // F3: the page took the registered answer over; the page-takeover wait is cancelled.
                     item.pageTookOver = true
                     ack.put("ok", true).put("result", JSONObject().put("phase", "answer_authorized"))
@@ -367,11 +370,28 @@ internal class VoiceV4HostSession(
             "voiceV4AcceptReceived" -> {
                 val offer = args.optJSONObject("offer") ?: return refused(ack, "bad_request")
                 val accept = args.optJSONObject("accept") ?: return refused(ack, "bad_request")
-                val error = ledger.acceptReceived(item.call, offer, accept, clock())
-                if (error != null) refused(ack, error)
-                else {
-                    item.verifiedAccept = JSONObject(accept.toString())
+                Log.i(TAG, "voiceV4 enum acceptReceived stage=entry")
+                val already = item.verifiedAccept
+                if (already != null && jsonEqual(already, accept)) {
+                    // S5: a repeated copy of the accept already verified for this call is idempotent; it ends nothing.
+                    Log.i(TAG, "voiceV4 enum acceptReceived result=repeated")
                     ack.put("ok", true).put("result", JSONObject().put("phase", "verified_accept"))
+                } else {
+                    val error = ledger.acceptReceived(item.call, offer, accept, clock())
+                    if (error != null) {
+                        // S5: a refused accept (verification failed) never ends the call; only the reason is recorded.
+                        when (error) {
+                            "runtime_unavailable" -> Log.i(TAG, "voiceV4 enum acceptReceived result=runtime_unavailable")
+                            "stale_generation" -> Log.i(TAG, "voiceV4 enum acceptReceived result=stale_generation")
+                            "replayed_accept" -> Log.i(TAG, "voiceV4 enum acceptReceived result=replayed_accept")
+                            else -> Log.i(TAG, "voiceV4 enum acceptReceived result=refused")
+                        }
+                        refused(ack, error)
+                    } else {
+                        Log.i(TAG, "voiceV4 enum acceptReceived result=verified")
+                        item.verifiedAccept = JSONObject(accept.toString())
+                        ack.put("ok", true).put("result", JSONObject().put("phase", "verified_accept"))
+                    }
                 }
             }
             "voiceV4Hangup" -> {
@@ -389,7 +409,10 @@ internal class VoiceV4HostSession(
     @Synchronized fun afterAck(action: String, args: JSONObject, ack: JSONObject) {
         val item = current ?: return
         if (ack.opt("ok") != true || ack.opt("generation") != item.call.generation || ledger.find(args) != item.call ||
-            !live(item)) return
+            !live(item)) {
+            if (seenOnce(item, "afterAckIgnored")) Log.i(TAG, "voiceV4 enum afterAck result=ignored")
+            return
+        }
         when (action) {
             "voiceV4ResumeAnswer" -> platform.work {
                 val event = callee.build(item.call, clock()) { current === item && live(item) && answer.authorized(item.call) }
@@ -450,15 +473,30 @@ internal class VoiceV4HostSession(
     }
 
     private fun startTransport(item: Running) {
-        val accept = item.verifiedAccept ?: return
-        if (!item.systemStarted || item.constructing) return
-        val offer = ledger.retainedOffer(item.call) ?: return
+        val accept = item.verifiedAccept
+        if (accept == null) {
+            Log.i(TAG, "voiceV4 enum transport state=accept_pending")
+            return
+        }
+        if (!item.systemStarted) {
+            Log.i(TAG, "voiceV4 enum transport state=dial_pending")
+            return
+        }
+        if (item.constructing) {
+            if (seenOnce(item, "constructing")) Log.i(TAG, "voiceV4 enum transport state=constructing")
+            return
+        }
+        val offer = ledger.retainedOffer(item.call) ?: run {
+            Log.i(TAG, "voiceV4 enum transport state=offer_missing")
+            return
+        }
         item.constructing = true
-        platform.work {
+        platform.work { runCatching {
             val peer = if (offer.getString("from") == item.call.eoa) offer.getString("to") else offer.getString("from")
             val port = platform.transport(item.call, peer, accept.getString("from"), active = {
                 synchronized(this) {
                     if (current === item && live(item)) {
+                        if (seenOnce(item, "active")) Log.i(TAG, "voiceV4 enum call state=active")
                         item.active = true
                         platform.markActive(item.call)
                         item.runtime?.let { platform.promote(item.call, peer, it) }
@@ -466,6 +504,7 @@ internal class VoiceV4HostSession(
                     }
                 }
             }, terminal = { cause ->
+                Log.i(TAG, "voiceV4 enum call state=transport_terminal")
                 synchronized(this) { finish(item, cause, "start_transport_terminal") }
             })
             val runtime = VoiceV4CallRuntime.create(offer, accept, item.call.eoa, clock(), offer.getLong("createdAt"),
@@ -495,8 +534,12 @@ internal class VoiceV4HostSession(
                 synchronized(this) { finish(item, "connection_lost", "start_transport_error") }
                 return@work
             }
+            if (seenOnce(item, "started")) Log.i(TAG, "voiceV4 enum transport state=started")
             scheduleTick(item)
-        }
+        }.onFailure {
+            // S5: a transport that cannot be built or started ends the call; it never stays in constructing.
+            synchronized(this) { finish(item, "connection_lost", "start_transport_throw") }
+        } }
     }
 
     /**
@@ -525,9 +568,16 @@ internal class VoiceV4HostSession(
     /** Runs from the runtime's listen callback once both own listens are ready. Emits the callee's accept at most once. */
     private fun emitPendingAccept(item: Running) {
         synchronized(this) {
-            if (current !== item || !live(item)) return
-            val event = item.pendingAccept ?: return
+            if (current !== item || !live(item)) {
+                Log.i(TAG, "voiceV4 enum accept emit=not_live")
+                return
+            }
+            val event = item.pendingAccept ?: run {
+                Log.i(TAG, "voiceV4 enum accept emit=none_pending")
+                return
+            }
             item.pendingAccept = null
+            Log.i(TAG, "voiceV4 enum accept emit=sent")
             platform.event(event)
         }
     }
@@ -549,6 +599,13 @@ internal class VoiceV4HostSession(
 
     private fun finish(item: Running, cause: String, site: String, notify: Boolean = true, delivery: (() -> Unit)? = null) {
         if (current !== item || !ledger.terminal(item.call, cause)) return
+        when (cause) {
+            "local_hangup" -> Log.i(TAG, "voiceV4 enum finish cause=local_hangup")
+            "connection_lost" -> Log.i(TAG, "voiceV4 enum finish cause=connection_lost")
+            "authenticated_peer_end" -> Log.i(TAG, "voiceV4 enum finish cause=authenticated_peer_end")
+            else -> Log.i(TAG, "voiceV4 enum finish cause=other")
+        }
+        enumSeen.removeAll { it.startsWith(item.call.callId + "|") }
         VoiceV4DiagLog.line("voiceV4 finish site=$site cause=$cause notify=$notify")
         platform.markEnded(item.call)
         terminalCall = item.call
@@ -580,7 +637,19 @@ internal class VoiceV4HostSession(
         .put("action", action).put("callId", call.callId).put("sessionId", call.sessionId)
         .put("eoa", call.eoa).put("generation", call.generation)
 
-    private fun refused(ack: JSONObject, error: String) = ack.put("ok", false).put("error", error)
+    private fun refused(ack: JSONObject, error: String): JSONObject {
+        when (error) {
+            "bad_request" -> Log.i(TAG, "voiceV4 enum command result=bad_request")
+            "stale_generation" -> Log.i(TAG, "voiceV4 enum command result=stale_generation")
+            "duplicate_request" -> Log.i(TAG, "voiceV4 enum command result=duplicate_request")
+            "not_active" -> Log.i(TAG, "voiceV4 enum command result=not_active")
+            "answer_not_authorized" -> Log.i(TAG, "voiceV4 enum command result=answer_not_authorized")
+            "unknown_command" -> Log.i(TAG, "voiceV4 enum command result=unknown_command")
+            "runtime_unavailable" -> Log.i(TAG, "voiceV4 enum command result=runtime_unavailable")
+            else -> Log.i(TAG, "voiceV4 enum command result=other")
+        }
+        return ack.put("ok", false).put("error", error)
+    }
 
     private fun JSONObject.similarTo(other: JSONObject?): Boolean =
         other != null && jsonEqual(this, other)

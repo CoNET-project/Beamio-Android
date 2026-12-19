@@ -36,11 +36,14 @@ internal object VoiceV4RelayHttp {
     fun postDetailed(entryDomain: String, armored: String,
                      connect: (URL) -> HttpURLConnection = ::connect,
                      connectTimeoutMs: Int = 6_000,
-                     readTimeoutMs: Int = 6_000): VoiceMediaPostResult {
+                     readTimeoutMs: Int = 6_000,
+                     totalMs: Long = 0L): VoiceMediaPostResult {
         val started = System.nanoTime()
         val url = endpoint(entryDomain) ?: return VoiceMediaPostResult(
             VoiceV4RelayReply.Unknown, elapsedMs(started), null, false, null,
         )
+        // R9: a budgeted media attempt has one total limit; the guard cuts the connection there. Other POSTs pass 0.
+        val guard = if (totalMs > 0L) VoiceV4AttemptGuard(totalMs) else null
         var connection: HttpURLConnection? = null
         var status: Int? = null
         var body = ""
@@ -54,6 +57,7 @@ internal object VoiceV4RelayHttp {
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json")
             }
+            guard?.attach(connection)
             val request = JSONObject().put("data", armored).toString().toByteArray(Charsets.UTF_8)
             connection.outputStream.use { it.write(request) }
             status = connection.responseCode
@@ -65,6 +69,7 @@ internal object VoiceV4RelayHttp {
         } catch (_: Exception) {
             // Retain an HTTP status already received; otherwise this is a no-response transport failure.
         } finally {
+            guard?.finish()
             connection?.disconnect()
         }
         return VoiceMediaPostResult.classify(status, gotResponse, body, elapsedMs(started))

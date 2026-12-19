@@ -99,14 +99,10 @@ internal class VoiceV4MediaEntrySender(
                 val elapsedMs = (clockMs() - frameStartedAt).coerceAtLeast(0L)
                 val remainingMs = (FRAME_BUDGET_MS.toLong() - elapsedMs).coerceAtLeast(0L).toInt()
                 if (remainingMs < MIN_ATTEMPT_BUDGET_MS) break
-                if (remainingMs >= FRAME_BUDGET_MS) {
-                    MEDIA_CONNECT_TIMEOUT_MS to MEDIA_READ_TIMEOUT_MS
-                } else {
-                    val connectMs = (remainingMs * CONNECT_BUDGET_RATIO).toInt()
-                        .coerceIn(1, MEDIA_CONNECT_TIMEOUT_MS)
-                    val readMs = (remainingMs - connectMs).coerceAtMost(MEDIA_READ_TIMEOUT_MS).coerceAtLeast(1)
-                    connectMs to readMs
-                }
+                // A5/R9: one attempt is at most min(1.0 s, remaining - 0.5 s) in total. Connect and read both get that
+                // attempt total; the media POST cuts the connection at the same total (VoiceV4AttemptGuard).
+                val attemptMs = minOf(ATTEMPT_CAP_MS, remainingMs - ATTEMPT_RESERVE_MS)
+                attemptMs to attemptMs
             } else {
                 LEGACY_CONNECT_TIMEOUT_MS to LEGACY_READ_TIMEOUT_MS
             }
@@ -157,12 +153,13 @@ internal class VoiceV4MediaEntrySender(
     companion object {
         const val MAX_MEDIA_ATTEMPTS_PER_FRAME = 3
         const val MAX_INELIGIBLE_SKIPS_PER_FRAME = 6
-        const val MEDIA_CONNECT_TIMEOUT_MS = 800
-        const val MEDIA_READ_TIMEOUT_MS = 1_200
+        /** A5: one attempt is capped at this total (connect plus read)... */
+        const val ATTEMPT_CAP_MS = 1_000
+        /** ...and at the remaining frame time less this reserve. */
+        const val ATTEMPT_RESERVE_MS = 500
         const val FRAME_BUDGET_MS = 2_000
         const val MIN_ATTEMPT_BUDGET_MS = 600
         private const val LEGACY_CONNECT_TIMEOUT_MS = 6_000
         private const val LEGACY_READ_TIMEOUT_MS = 6_000
-        private const val CONNECT_BUDGET_RATIO = 0.4
     }
 }

@@ -293,20 +293,32 @@ internal class VoiceV4CallRuntime private constructor(
     /** Send at [nowMs]: the header captureMs is the send time (BPCM, caps, video and control frames). */
     fun sendMedia(kind: Int, payload: ByteArray, nowMs: Long): Boolean = sendMedia(kind, payload, nowMs, nowMs)
 
-    override fun sendMedia(kind: Int, payload: ByteArray, nowMs: Long, captureMs: Long): Boolean {
+    override fun sendMedia(kind: Int, payload: ByteArray, nowMs: Long, captureMs: Long): Boolean =
+        prepareMedia(kind, payload, captureMs)?.invoke() ?: false
+
+    /**
+     * R1: the sequence number is taken and the literal framed here, on the caller's thread, so the caller's order is the
+     * wire order. The returned action does the seal-and-send and may run on any thread. Null when nothing can be sent.
+     */
+    override fun prepareMedia(kind: Int, payload: ByteArray, captureMs: Long): (() -> Boolean)? {
         // Kind 2 is allowed only for a media caps object; it travels on the voice channel (role 0).
         val caps = kind == 2 && VoiceV4OpusLink.isCapsFrame(payload)
         val routeKind = if (caps) 0 else kind
         val (sid, relay, literal) = synchronized(this) {
-            if (terminalReported.get() || !state.active || (kind !in 0..1 && !caps)) return false
-            val relay = state.peerRelay(routeKind) ?: return false
-            val frame = literal(peerRoles[routeKind], kind, payload, captureMs) ?: return false
+            if (terminalReported.get() || !state.active || (kind !in 0..1 && !caps)) return null
+            val relay = state.peerRelay(routeKind) ?: return null
+            val frame = literal(peerRoles[routeKind], kind, payload, captureMs) ?: return null
             Triple(peer.getJSONObject(peerRoles[routeKind]).getString("sid"), relay, frame)
         }
-        if (terminalReported.get() || port.sendMedia(sid, relay, literal) != VoiceV4RelayReply.Accepted ||
-            terminalReported.get()) return false
-        state.noteAcceptedUplink(clock())
-        return true
+        return {
+            if (terminalReported.get() || port.sendMedia(sid, relay, literal) != VoiceV4RelayReply.Accepted ||
+                terminalReported.get()) {
+                false
+            } else {
+                state.noteAcceptedUplink(clock())
+                true
+            }
+        }
     }
 
     /** Claim local terminal before touching a signer or the network. The host runs delivery after teardown. */

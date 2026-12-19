@@ -7,8 +7,14 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.AudioTrack
+import android.os.Build
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.AutomaticGainControl
+import android.media.audiofx.NoiseSuppressor
+import android.os.Process
 import android.os.SystemClock
+import android.util.Log
 import network.conet.chat.media.Bv01VideoReceiver
 import network.conet.chat.media.Bv01VideoSender
 import network.conet.chat.media.MediaFrameKind
@@ -26,14 +32,24 @@ import java.util.concurrent.atomic.AtomicBoolean
 /** Sends one CVC2 media or caps frame for this call. [VoiceV4CallRuntime] implements it. */
 internal fun interface VoiceV4MediaSender {
     fun sendMedia(kind: Int, payload: ByteArray, nowMs: Long, captureMs: Long): Boolean
+
+    /**
+     * R1: frames the media on the calling thread (the sequence number is taken there) and returns the seal-and-send action.
+     * The default is a deferred send; [VoiceV4CallRuntime] overrides it with the real framing.
+     */
+    fun prepareMedia(kind: Int, payload: ByteArray, captureMs: Long): (() -> Boolean)? =
+        { sendMedia(kind, payload, captureMs, captureMs) }
 }
 
 /** Android device boundary for the PWA's BPCM and BJPG media payloads, and the Opus path when caps agree. */
 internal class VoiceV4AndroidMedia(
     private val runtime: VoiceV4MediaSender,
     private val link: VoiceV4OpusLink,
+    /** V10: the peer's camera state from its enable/disable control (true = on), applied with the same stale rule as iOS. */
+    private val onPeerVideo: (Boolean) -> Unit = {},
     private val onVideo: (android.graphics.Bitmap?) -> Unit,
 ) {
+    private val peerVideoGate = BeamioPeerVideoGate()
     private val closed = AtomicBoolean(false)
     private val captureStarted = AtomicBoolean(false)
     private val outgoingAudio = ArrayBlockingQueue<VoiceV4TimedFrame>(2)
@@ -41,16 +57,61 @@ internal class VoiceV4AndroidMedia(
     private val outgoingVideo = ArrayBlockingQueue<ByteArray>(1)
     /** BV01 frames, whole: a frame is queued or dropped as a unit, and its packets go out in order. */
     private val bvFrames = VoiceV4WholeFrameQueue<List<ByteArray>>()
-    private var bvSender: Bv01VideoSender? = null
-    private var bvDropPending = false
+    /** Q1: the BV01 sender, built on demand; an encode failure discards it and the next frame builds a new one. */
+    private val bvSenderSlot = VoiceV4SenderSlot<Bv01VideoSender>(
+        create = {
+            Bv01VideoSender(
+                codec = VoiceV4Bv01.CODEC_H264, fps = 15, bitrateBps = 400_000, maxEdge = VoiceV4Bv01.MAX_EDGE,
+                onFrame = { packets, _, _, _ -> bvHold.unit(packets) { bvFrames.offer(it) } },
+            )
+        },
+        release = { it.release() },
+    )
+    /** V5: four packet slots are reserved before a BV01 frame is encoded and returned after it is sent or dropped. */
+    private val bvSlots = VoiceV4SlotLedger(4)
+    /** P5: the four-slot reservation of one BV01 frame, with its second-unit guard (see VoiceV4VideoHold). */
+    private val bvHold = VoiceV4VideoHold(bvSlots)
+    /** R2: BV01 packets of one frame are sent concurrently on this pool; the four slots bound the work. */
+    private val videoSendPool = Executors.newFixedThreadPool(4) { task ->
+        Thread(task, "voice-v4-tx-bv01-send").apply { isDaemon = true }
+    }
+    /** R1: eight in-flight audio sends; a frame with no free slot is dropped before any sequence number is taken. */
+    private val audioSlots = VoiceV4SlotLedger(8)
+    private val audioSendPool = Executors.newFixedThreadPool(8) { task ->
+        Thread(task, "voice-v4-tx-audio-send").apply { isDaemon = true }
+    }
+    /** BPCM wire frame: "BPCM", sample rate (little endian), samples. */
+    private fun bpcmFrame(samples: ByteArray): ByteArray =
+        ByteBuffer.allocate(8 + samples.size).order(ByteOrder.LITTLE_ENDIAN)
+            .put(byteArrayOf(66, 80, 67, 77)).putInt(RATE).put(samples).array()
+
+    /** A1: speech effects attached to the call's recorder, released on close. */
+    private val effects = ArrayList<android.media.audiofx.AudioEffect>()
     private val bvReceiver = Bv01VideoReceiver(
         link.callId, link.sessionId, link.localEoa,
         onControl = { obj -> offerLatest(outgoingCaps, obj.toString().toByteArray(Charsets.UTF_8)) },
+        // P3: no picture is made or delivered once the call is closed.
         onPicture = { picture ->
-            onVideo(Bitmap.createBitmap(picture.argb, picture.width, picture.height, Bitmap.Config.ARGB_8888))
+            if (!rxGuard.isClosed()) {
+                rxGuard.picture(Bitmap.createBitmap(picture.argb, picture.width, picture.height, Bitmap.Config.ARGB_8888))
+            }
         },
     )
+    /** P3: the receive guard; decoded pictures reach the screen only through it, and only while the call is open. */
+    private val rxGuard = VoiceV4RxGuard<Bitmap> { bitmap -> onVideo(bitmap) }
+    /** R5c: BV01 accept, tick and release run on this one serial worker; the caller never waits on decode. */
+    private val bvRx = VoiceV4SerialQueue(
+        capacity = BV01_RX_QUEUE_CAPACITY,
+        onOverflow = { requestPeerKeyframe() },
+        executor = Executors.newSingleThreadExecutor { task -> Thread(task, "voice-v4-rx-bv01").apply { isDaemon = true } },
+    )
     private val outgoingCaps = ArrayBlockingQueue<ByteArray>(8)
+    /** P4: BJPG and control frames share one bounded pool; each kind has two slots. BJPG may drop; control waits in its queue. */
+    private val mediaSendPool = Executors.newFixedThreadPool(4) { task ->
+        Thread(task, "voice-v4-tx-media").apply { isDaemon = true }
+    }
+    private val videoSlots = VoiceV4SlotLedger(2)
+    private val capsSlots = VoiceV4SlotLedger(2)
     private var frameId = 0
     private val devices = Any()
     private val reorderLock = Any()
@@ -67,16 +128,22 @@ internal class VoiceV4AndroidMedia(
         scheduleTicks()
         thread("play", ::play)
         thread("tx-audio") {
+            prioritize(Process.THREAD_PRIORITY_MORE_FAVORABLE)
             pumpAudio()
         }
         thread("tx-video") {
-            pump(outgoingVideo, 1)
+            prioritize(Process.THREAD_PRIORITY_MORE_FAVORABLE)
+            pumpVideo()
         }
         thread("tx-bv01") {
+            prioritize(Process.THREAD_PRIORITY_MORE_FAVORABLE)
             pumpBv01()
         }
         thread("tx-caps") {
-            pump(outgoingCaps, 2)
+            prioritize(Process.THREAD_PRIORITY_MORE_FAVORABLE)
+            VoiceV4Uplink.pumpWaiting(outgoingCaps, capsSlots, mediaSendPool, { !closed.get() }) { packet ->
+                runtime.prepareMedia(2, packet, System.currentTimeMillis())?.let { send -> { if (!closed.get()) send() } }
+            }
         }
         capture()
     }
@@ -85,6 +152,7 @@ internal class VoiceV4AndroidMedia(
     fun capture() {
         if (closed.get() || !captureStarted.compareAndSet(false, true)) return
         thread("mic") {
+            prioritize(Process.THREAD_PRIORITY_AUDIO)
             var record: AudioRecord? = null
             try {
                 val min = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
@@ -94,9 +162,12 @@ internal class VoiceV4AndroidMedia(
                 synchronized(devices) {
                     if (record.state != AudioRecord.STATE_INITIALIZED || closed.get()) return@thread
                     recorder = record
+                    attachSpeechEffects(record.audioSessionId)
                     record.startRecording()
                 }
-                val pcm = ByteArray(PCM_BYTES)
+                // R3: 20 ms blocks (640 bytes). Opus takes each block; BPCM accumulates to a 160 ms packet.
+                val pcm = ByteArray(CAPTURE_BLOCK_BYTES)
+                val bpcm = java.io.ByteArrayOutputStream()
                 var lastMutedAt = 0L
                 while (!closed.get()) {
                     val count = record.read(pcm, 0, pcm.size, AudioRecord.READ_BLOCKING)
@@ -113,9 +184,19 @@ internal class VoiceV4AndroidMedia(
                         link.feedCapture(shorts, shorts.size, System.currentTimeMillis()).forEach { offerLatest(outgoingAudio, it) }
                         continue
                     }
-                    val samples = if (muted) ByteArray(320) else pcm.copyOf(count and -2)
-                    offerLatest(outgoingAudio, VoiceV4TimedFrame(-1L, ByteBuffer.allocate(8 + samples.size).order(ByteOrder.LITTLE_ENDIAN)
-                        .put(byteArrayOf(66, 80, 67, 77)).putInt(RATE).put(samples).array()))
+                    if (muted) {
+                        // Silence clears what was accumulated; the heartbeat is the iOS shape: 640 zero bytes, 648 in all.
+                        bpcm.reset()
+                        offerLatest(outgoingAudio, VoiceV4TimedFrame(-1L, bpcmFrame(ByteArray(640))))
+                        continue
+                    }
+                    bpcm.write(pcm, 0, count and -2)
+                    while (bpcm.size() >= PCM_BYTES) {
+                        val all = bpcm.toByteArray()
+                        bpcm.reset()
+                        bpcm.write(all, PCM_BYTES, all.size - PCM_BYTES)
+                        offerLatest(outgoingAudio, VoiceV4TimedFrame(-1L, bpcmFrame(all.copyOf(PCM_BYTES))))
+                    }
                 }
             } finally {
                 synchronized(devices) {
@@ -157,16 +238,26 @@ internal class VoiceV4AndroidMedia(
                 val obj = runCatching { JSONObject(String(payload, Charsets.UTF_8)) }.getOrNull() ?: return
                 if (isVoiceV4PliType(obj.optString("type"))) {
                     // The peer lost a reference: the sender answers with a keyframe, limited to one per second inside the SDK.
-                    synchronized(this) { bvSender?.requestKeyframe(System.currentTimeMillis()) }
+                    synchronized(this) { bvSenderSlot.peek()?.requestKeyframe(System.currentTimeMillis()) }
                     return
+                }
+                // V10: the peer's enable/disable control sets its video state at once (and allows rotation); no picture is added.
+                val peerVideoOn = when (obj.optString("type")) {
+                    "voice_video_enable_v1" -> true
+                    "voice_video_disable_v1" -> false
+                    else -> null
+                }
+                if (peerVideoOn != null && peerVideoGate.apply(enable = peerVideoOn, timestamp = obj.optLong("timestamp", 0L))) {
+                    onPeerVideo(!peerVideoGate.off)
                 }
                 link.onRemoteCaps(obj, System.currentTimeMillis())
             }
             1 -> {
-                // BV01 first: CONSUMED and REJECTED end here; PASSTHROUGH falls through to the BJPG and BJP2 path.
-                when (bvReceiver.accept(VoiceV4Bv01.PEER_DIRECTION, System.currentTimeMillis(), payload)) {
-                    VideoAccept.CONSUMED, VideoAccept.REJECTED -> return
-                    VideoAccept.PASSTHROUGH -> Unit
+                // BV01 (magic checked before queuing) goes to the serial worker and ends here; other payloads fall through
+                // to the BJPG and BJP2 path, as the SDK's PASSTHROUGH does.
+                if (payload.hasMagic("BV01")) {
+                    bvRx.submit { rxGuard.run { bvReceiver.accept(VoiceV4Bv01.PEER_DIRECTION, System.currentTimeMillis(), payload) } }
+                    return
                 }
                 val offset = when {
                     payload.hasMagic("BJPG") -> 12
@@ -219,20 +310,30 @@ internal class VoiceV4AndroidMedia(
     fun bv01Wanted(): Boolean = !closed.get() && link.videoSendCodec() == VoiceV4Bv01.CAPS_H264
 
     /**
-     * One camera frame as NV21 for the BV01 sender. Returns false when H.264 is not agreed. The frame's packets are
-     * queued whole; when the single slot is busy the whole frame is dropped and the sender downgrades and forces a
-     * keyframe after the call returns, never from inside its own callback.
+     * One camera frame as NV21 for the BV01 sender. Returns false when H.264 is not agreed. The frame's packets are queued whole;
+     * when no four slots are free the frame is skipped before encoding. A frame lost after encoding asks for a keyframe, never
+     * from inside the sender's own callback.
      */
     @Synchronized fun sendBv01Frame(nv21: ByteArray, width: Int, height: Int, captureMs: Long): Boolean {
         if (!bv01Wanted()) return false
-        val sender = bvSender ?: Bv01VideoSender(
-            codec = VoiceV4Bv01.CODEC_H264, fps = 15, bitrateBps = 400_000, maxEdge = VoiceV4Bv01.MAX_EDGE,
-            onFrame = { packets, _, _, _ -> if (!bvFrames.offer(packets)) bvDropPending = true },
-        ).also { bvSender = it }
-        sender.submitNv21(nv21, width, height, captureMs)
-        if (bvDropPending) {
-            bvDropPending = false
-            sender.reportBacklog()
+        // V5/R2/P5: four slots are reserved before encoding; with no room the frame is skipped and nothing is encoded.
+        if (!bvHold.reserve()) return true
+        var sender: Bv01VideoSender? = null
+        var failed = false
+        try {
+            val built = bvSenderSlot.get()
+            sender = built
+            built.submitNv21(nv21, width, height, captureMs)
+        } catch (_: Exception) {
+            // Q1: a failed encode drops this sender; the next frame builds a new one, whose first frame is a keyframe.
+            failed = true
+            Log.i("BeamioVoiceCall", "voiceV4 enum videoEncode result=failed")
+        } finally {
+            // Slots not carried by a queued frame go back first. A lost frame then asks for a keyframe, but never through a
+            // sender that has just been discarded.
+            val keyframe = bvHold.finish()
+            if (failed) bvSenderSlot.discard()
+            else if (keyframe) sender?.requestKeyframe(System.currentTimeMillis())
         }
         return true
     }
@@ -241,11 +342,10 @@ internal class VoiceV4AndroidMedia(
         if (!closed.compareAndSet(false, true)) return
         // Revoke the Opus object first: late callbacks return nothing after this point.
         link.close()
-        synchronized(this) {
-            bvSender?.release()
-            bvSender = null
-        }
-        bvReceiver.release()
+        synchronized(this) { bvSenderSlot.discard() }
+        // P3: the guard closes first, so queued work decodes nothing; R5c: release is the final task, exactly once.
+        rxGuard.close()
+        bvRx.close { bvReceiver.release() }
         bvFrames.clear()
         synchronized(devices) {
             runCatching { recorder?.stop() }
@@ -261,6 +361,10 @@ internal class VoiceV4AndroidMedia(
             rxReorder.reset()
         }
         reorderExecutor.shutdownNow()
+        audioSendPool.shutdownNow()
+        videoSendPool.shutdownNow()
+        mediaSendPool.shutdownNow()
+        synchronized(devices) { effects.forEach { runCatching { it.release() } }; effects.clear() }
         outgoingAudio.clear()
         incomingAudio.clear()
         outgoingVideo.clear()
@@ -277,7 +381,7 @@ internal class VoiceV4AndroidMedia(
     private fun capsTick() {
         if (closed.get()) return
         link.takeCapsFrames(System.currentTimeMillis()).forEach { offerLatest(outgoingCaps, it) }
-        bvReceiver.tick(System.currentTimeMillis())
+        bvRx.submit(dropNotice = false) { rxGuard.run { bvReceiver.tick(System.currentTimeMillis()) } }
     }
 
     private fun playoutTick() {
@@ -286,6 +390,7 @@ internal class VoiceV4AndroidMedia(
     }
 
     private fun play() {
+        prioritize(Process.THREAD_PRIORITY_AUDIO)
         val min = AudioTrack.getMinBufferSize(RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
         if (min <= 0) return
         val player = AudioTrack.Builder().setAudioAttributes(AudioAttributes.Builder()
@@ -296,14 +401,48 @@ internal class VoiceV4AndroidMedia(
         try {
             synchronized(devices) {
                 if (closed.get() || player.state != AudioTrack.STATE_INITIALIZED) return
+                // P2/Q3: from API 31 the track starts at one frame, before play(). A failure here must not end the playout thread.
+                if (Build.VERSION.SDK_INT >= 31) runCatching { player.setStartThresholdInFrames(1) }
                 track = player
-                player.play()
+            }
+            // A7/R4: hold 240 ms, at most 160 ms from the first held block; re-buffer only after every written frame has played.
+            val gate = VoicePlayoutGate()
+            val pending = java.io.ByteArrayOutputStream()
+            var startedPlaying = false
+            fun start() {
+                if (!startedPlaying) {
+                    startedPlaying = true
+                    player.play()
+                }
+                val held = pending.toByteArray()
+                pending.reset()
+                gate.startPlayback(player.playbackHeadPosition)
+                writeAllBlocking(player, held)
             }
             while (!closed.get()) {
-                val next = incomingAudio.poll(200, TimeUnit.MILLISECONDS) ?: continue
-                synchronized(devices) {
-                    if (!closed.get()) player.write(next, 0, next.size, AudioTrack.WRITE_NON_BLOCKING)
+                val next = incomingAudio.poll(gate.pollTimeoutMs(SystemClock.elapsedRealtime()), TimeUnit.MILLISECONDS)
+                val now = SystemClock.elapsedRealtime()
+                if (gate.buffering) {
+                    if (next != null) {
+                        pending.write(next)
+                        if (gate.onBlockWhileBuffering(now, (next.size / 2).toLong())) start()
+                    } else if (gate.onTimeout(now)) {
+                        start()
+                    }
+                    continue
                 }
+                if (next == null) {
+                    // Nothing arrived in the window: this is an underrun only when the track has played everything written.
+                    gate.onIdle(player.playbackHeadPosition)
+                    continue
+                }
+                // P1: a block after full playout is held for a fresh start, as iOS does; otherwise it is written at once.
+                if (!gate.onBlockWhilePlaying(player.playbackHeadPosition, (next.size / 2).toLong())) {
+                    writeAllBlocking(player, next)
+                    continue
+                }
+                pending.write(next)
+                if (gate.onBlockWhileBuffering(SystemClock.elapsedRealtime(), (next.size / 2).toLong())) start()
             }
         } finally {
             synchronized(devices) {
@@ -314,18 +453,26 @@ internal class VoiceV4AndroidMedia(
         }
     }
 
-    private fun pump(queue: ArrayBlockingQueue<ByteArray>, kind: Int) {
+    /** P4: BJPG frames; with no free slot the frame is dropped (video may drop). */
+    private fun pumpVideo() {
         while (!closed.get()) {
-            val packet = queue.poll(200, TimeUnit.MILLISECONDS) ?: continue
-            if (!closed.get()) System.currentTimeMillis().let { runtime.sendMedia(kind, packet, it, it) }
+            val packet = outgoingVideo.poll(200, TimeUnit.MILLISECONDS) ?: continue
+            VoiceV4Uplink.submitOne(packet, videoSlots, mediaSendPool) { p ->
+                runtime.prepareMedia(1, p, System.currentTimeMillis())?.let { send -> { if (!closed.get()) send() } }
+            }
         }
     }
 
     private fun pumpBv01() {
         while (!closed.get()) {
             val frame = bvFrames.poll(200L) ?: continue
-            sendVoiceV4WholeFrame(frame, { closed.get() }) { packet ->
-                System.currentTimeMillis().let { runtime.sendMedia(1, packet, it, it) }
+            // R2: packets are framed in order here; they are then sent concurrently and each returns its slot.
+            VoiceV4Uplink.sendFrame(frame, bvSlots, videoSendPool, { packet ->
+                val captureMs = System.currentTimeMillis()
+                runtime.prepareMedia(1, packet, captureMs)?.let { send -> { if (!closed.get()) send() } }
+            }) {
+                // A frame that could not be framed is lost: the next frame is a keyframe.
+                synchronized(this) { bvSenderSlot.peek()?.requestKeyframe(System.currentTimeMillis()) }
             }
         }
     }
@@ -333,12 +480,60 @@ internal class VoiceV4AndroidMedia(
     private fun pumpAudio() {
         while (!closed.get()) {
             val frame = outgoingAudio.poll(200, TimeUnit.MILLISECONDS) ?: continue
-            if (!closed.get()) {
-                val now = System.currentTimeMillis()
+            if (closed.get()) continue
+            // R1: a slot is taken first; with none free the frame is dropped and no sequence number is used.
+            VoiceV4Uplink.submitOne(frame, audioSlots, audioSendPool) { f ->
                 // BOPU frames carry their own captureMs; BPCM frames (captureMs -1) keep the send time.
-                runtime.sendMedia(0, frame.container, now, if (frame.captureMs >= 0L) frame.captureMs else now)
+                val captureMs = if (f.captureMs >= 0L) f.captureMs else System.currentTimeMillis()
+                runtime.prepareMedia(0, f.container, captureMs)?.let { send -> { if (!closed.get()) send() } }
             }
         }
+    }
+
+    /** A7: writes every byte in blocking mode, outside the device lock, so a close can still stop the track. */
+    private fun writeAllBlocking(player: AudioTrack, bytes: ByteArray) {
+        var offset = 0
+        while (offset < bytes.size && !closed.get()) {
+            val n = player.write(bytes, offset, bytes.size - offset, AudioTrack.WRITE_BLOCKING)
+            if (n <= 0) break
+            offset += n
+        }
+    }
+
+    /** A1: echo cancellation, noise suppression and automatic gain on the call's recorder; each result is a fixed literal. */
+    private fun attachSpeechEffects(sessionId: Int) {
+        when (attachEffect { if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(sessionId) else null }) {
+            "on" -> Log.i("BeamioVoiceCall", "voiceV4 enum mediaEffect aec=on")
+            "off" -> Log.i("BeamioVoiceCall", "voiceV4 enum mediaEffect aec=off")
+            else -> Log.i("BeamioVoiceCall", "voiceV4 enum mediaEffect aec=unavailable")
+        }
+        when (attachEffect { if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(sessionId) else null }) {
+            "on" -> Log.i("BeamioVoiceCall", "voiceV4 enum mediaEffect ns=on")
+            "off" -> Log.i("BeamioVoiceCall", "voiceV4 enum mediaEffect ns=off")
+            else -> Log.i("BeamioVoiceCall", "voiceV4 enum mediaEffect ns=unavailable")
+        }
+        when (attachEffect { if (AutomaticGainControl.isAvailable()) AutomaticGainControl.create(sessionId) else null }) {
+            "on" -> Log.i("BeamioVoiceCall", "voiceV4 enum mediaEffect agc=on")
+            "off" -> Log.i("BeamioVoiceCall", "voiceV4 enum mediaEffect agc=off")
+            else -> Log.i("BeamioVoiceCall", "voiceV4 enum mediaEffect agc=unavailable")
+        }
+    }
+
+    /** Creates and enables one effect; returns "on", "off" (created, not enabled) or "unavailable". */
+    private fun attachEffect(create: () -> android.media.audiofx.AudioEffect?): String {
+        val effect = runCatching(create).getOrNull() ?: return "unavailable"
+        val on = runCatching { effect.setEnabled(true); effect.enabled }.getOrDefault(false)
+        effects.add(effect)
+        return if (on) "on" else "off"
+    }
+
+    /** V8: asks the peer for a keyframe through the same PLI message the BV01 path uses; best effort. */
+    fun requestPeerKeyframe() {
+        offerLatest(outgoingCaps, JSONObject().put("type", VoiceV4Bv01.PLI_TYPE).toString().toByteArray(Charsets.UTF_8))
+    }
+
+    private fun prioritize(priority: Int) {
+        runCatching { Process.setThreadPriority(priority) }
     }
 
     private fun thread(name: String, block: () -> Unit) {
@@ -353,8 +548,13 @@ internal class VoiceV4AndroidMedia(
     }
 
     companion object {
+        /** R3: one capture block, 20 ms of 16 kHz mono 16-bit. */
+        internal const val CAPTURE_BLOCK_BYTES = 640
+        /** R5c: waiting BV01 receive tasks before new packets are dropped (the SDK receiver has no bound of its own). */
+        internal const val BV01_RX_QUEUE_CAPACITY = 256
         private const val RATE = 16_000
-        private const val PCM_BYTES = RATE * 2 * 80 / 1_000
+        /** A6: one BPCM packet is 160 ms (5120 bytes), as iOS 134 sends; receivers still accept the older 80 ms packets. */
+        private const val PCM_BYTES = RATE * 2 * 160 / 1_000
 
         private fun ByteArray.hasMagic(magic: String): Boolean =
             size >= magic.length && magic.indices.all { this[it] == magic[it].code.toByte() }

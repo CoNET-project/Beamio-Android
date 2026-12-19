@@ -19,15 +19,39 @@ class VoiceV4HostAcceptTest {
         val wire = JSONObject(javaClass.classLoader!!.getResource("voice-v4/vectors/wire/offer-accept.json")!!.readText())
         val offer: JSONObject = wire.getJSONObject("offer")
         val sample: JSONObject = wire.getJSONObject("accept")
+        /** Virtual clock: the session reads [now]; timers fire only through [advanceTo], in due order. */
         var now = offer.getLong("createdAt") + 2_000L
+        val created: Long = offer.getLong("createdAt")
         val me: String = offer.getString("to")
         val ledger = VoiceV4BridgeLedger(VoiceV4RelayTestFixtures.admission())
         val events = ArrayList<JSONObject>()
         val listens = ArrayList<() -> Unit>()
-        val laters = ArrayList<Pair<Long, () -> Unit>>()
         val marks = ArrayList<String>()
+        val unadopted = ArrayList<VoiceV4BridgeLedger.Call>()
         var activeCb: (() -> Unit)? = null
         var terminalCb: ((String) -> Unit)? = null
+
+        private class Timer(val due: Long, val order: Int, val action: () -> Unit)
+        private val timers = ArrayList<Timer>()
+        private var timerOrder = 0
+
+        /** Fires every timer due at or before [at], earliest first, then leaves the clock at [at]. */
+        fun advanceTo(at: Long) {
+            while (true) {
+                val next = timers.filter { it.due <= at }
+                    .minWithOrNull(compareBy<Timer>({ it.due }, { it.order })) ?: break
+                timers.remove(next)
+                now = next.due
+                next.action()
+            }
+            now = at
+        }
+
+        /** Dues of the timers still pending, relative to the registration clock [base]. */
+        fun pendingDelays(base: Long): List<Long> = timers.map { it.due - base }.sorted()
+
+        /** The call's own 60 s deadline timers still pending (one expected per registered answer). */
+        fun deadlinePending(): Int = timers.count { it.due == created + 60_000L }
 
         private val api = object : VoiceV4CalleeAccept.Api {
             override fun prepare(sid: String): JSONObject {
@@ -70,7 +94,8 @@ class VoiceV4HostAcceptTest {
             override fun stopMedia(call: VoiceV4BridgeLedger.Call) = Unit
             override fun stopCamera(call: VoiceV4BridgeLedger.Call) = Unit
             override fun disconnectTelecom(call: VoiceV4BridgeLedger.Call) = Unit
-            override fun later(delayMs: Long, action: () -> Unit) { laters.add(delayMs to action) }
+            override fun later(delayMs: Long, action: () -> Unit) { timers.add(Timer(now + delayMs, timerOrder++, action)) }
+            override fun answerUnadopted(call: VoiceV4BridgeLedger.Call) { unadopted.add(call) }
             override fun work(action: () -> Unit) = action()
             override fun finishWork(action: () -> Unit) = action()
             override fun transport(call: VoiceV4BridgeLedger.Call, peer: String, payer: String, active: () -> Unit,
@@ -121,23 +146,53 @@ class VoiceV4HostAcceptTest {
 
         fun accepts() = events.count { it.optString("action") == "voiceV4AcceptReady" }
         fun terminals() = events.filter { it.optString("action") == "voiceV4Terminal" }.map { it.getString("cause") }
+        fun unlockRequests() = events.count { it.optString("action") == "incomingCallUnlockRequest" }
 
-        /** The 15 s page-takeover wait (F3), as the host registers it: how many waits and how to fire them. */
-        fun takeoverWaits() = laters.count { it.first == 15_000L }
-        fun fireTakeoverWait() = laters.filter { it.first == 15_000L }.forEach { it.second() }
     }
 
-    /** F3 / T2: the page never takes the answer over, so the 15 s wait ends the call once and nothing else follows. */
-    @Test fun unadoptedAnswerEndsOnceAtFifteenSeconds() {
+    /**
+     * S3 (iOS 134): unlock requests are re-sent 1, 3, 6 and 10 s after registration and nothing else is armed at 15 s.
+     * Expected red before the change: a 15 s timer existed and the re-send ran every second.
+     */
+    @Test fun unlockReplaysFollowIosOffsetsWithoutFifteenSecondWait() {
         val rig = Rig()
         rig.answerRegistered()
-        assertEquals(1, rig.takeoverWaits())
-        rig.now += 15_000L
-        rig.fireTakeoverWait()
+        val delays = rig.pendingDelays(rig.now)
+        assertFalse(delays.contains(15_000L))
+        assertTrue(delays.containsAll(listOf(1_000L, 3_000L, 6_000L, 10_000L)))
+    }
+
+    /**
+     * S3 (aligned with iOS 134): the 15 s page-takeover wait is cancelled. The only end timer of an untaken answer
+     * is the call's own 60 s deadline. Expected red before the change: the 15 s timer existed.
+     */
+    @Test fun unadoptedAnswerEndsOnlyAtSixtySecondDeadline() {
+        val rig = Rig()
+        rig.answerRegistered()
+        assertEquals(1, rig.deadlinePending())
+        assertFalse(rig.pendingDelays(rig.now).contains(15_000L))
+        rig.advanceTo(rig.created + 59_900L)
+        assertEquals(emptyList<String>(), rig.terminals())
+        rig.advanceTo(rig.created + 60_000L)
         assertEquals(listOf("connection_lost"), rig.terminals())
-        rig.fireTakeoverWait()
-        assertEquals(listOf("connection_lost"), rig.terminals())
+        assertEquals(1, rig.unadopted.size)
         assertNull(rig.session.busyCall())
+        rig.advanceTo(rig.created + 61_000L)
+        assertEquals(listOf("connection_lost"), rig.terminals())
+    }
+
+    /** S3 / red test: the page takes the answer at the 16th second after the tap; the call stays and the accept still goes out. */
+    @Test fun pageTakeoverAtSixteenSecondsStillReachesAccept() {
+        val rig = Rig()
+        val request = rig.answerRegistered()
+        rig.advanceTo(rig.now + 16_000L)
+        rig.resumePage(request)
+        assertEquals(emptyList<String>(), rig.terminals())
+        assertNotNull(rig.session.busyCall())
+        assertEquals(2, rig.listens.size)
+        rig.listens[0]()
+        rig.listens[1]()
+        assertEquals(1, rig.accepts())
     }
 
     @Test fun endedCallLogsOneFinishLine() {
@@ -146,9 +201,8 @@ class VoiceV4HostAcceptTest {
         try {
             val rig = Rig()
             rig.answerRegistered()
-            rig.now += 15_000L
-            rig.fireTakeoverWait()
-            rig.fireTakeoverWait()
+            rig.advanceTo(rig.created + 60_000L)
+            rig.advanceTo(rig.created + 60_000L)
             val finishLines = lines.filter { it.startsWith("voiceV4 finish ") }
             assertEquals(1, finishLines.size)
             assertTrue(Regex("^voiceV4 finish site=[a-z_]+ cause=connection_lost notify=(true|false)$").matches(finishLines[0]))
@@ -157,26 +211,25 @@ class VoiceV4HostAcceptTest {
         }
     }
 
-    /** F3 / T9: the page shows its entry but never resumes or answers; the 15 s wait ends the call with no further command. */
-    @Test fun pageShownButNeverResumedEndsAtFifteenSeconds() {
+    /** F3 / T9: the page shows its entry but never resumes or answers; the 60 s deadline ends the call with no further command. */
+    @Test fun pageShownButNeverResumedEndsAtDeadline() {
         val rig = Rig()
         val request = rig.answerRegistered()
         val id = JSONObject().put("eoa", rig.me).put("callId", rig.offer.getString("callId"))
             .put("sessionId", rig.offer.getString("sessionId")).put("generation", request.getString("generation"))
         assertTrue(rig.session.shown(id))
-        assertEquals(1, rig.takeoverWaits())
-        rig.now += 15_000L
-        rig.fireTakeoverWait()
+        rig.advanceTo(rig.created + 59_900L)
+        assertEquals(emptyList<String>(), rig.terminals())
+        rig.advanceTo(rig.created + 60_000L)
         assertEquals(listOf("connection_lost"), rig.terminals())
         assertNull(rig.session.busyCall())
     }
 
-    /** F3 / T3: a resume after the wait has ended is refused, revives nothing, and sends no further signal. */
+    /** F3 / T3: a resume after the deadline has ended is refused, revives nothing, and sends no further signal. */
     @Test fun lateResumeAfterWaitEndIsRefused() {
         val rig = Rig()
         val request = rig.answerRegistered()
-        rig.now += 15_000L
-        rig.fireTakeoverWait()
+        rig.advanceTo(rig.created + 60_000L)
         val before = rig.events.size
         val id = JSONObject().put("eoa", rig.me).put("callId", rig.offer.getString("callId"))
             .put("sessionId", rig.offer.getString("sessionId")).put("generation", request.getString("generation"))
@@ -187,44 +240,95 @@ class VoiceV4HostAcceptTest {
         assertNull(rig.session.busyCall())
     }
 
-    /** F3 / T3b: registered after 50 s, the original 60 s deadline ends the call first, and the wait does not extend it. */
+    /** F3 / T3b: registered after 50 s, the original 60 s deadline ends the call; the registration does not extend it. */
+    /**
+     * A registration at 50 s: the call's 60 s deadline and the 10 s unlock replay fall on the same instant. Whichever fires
+     * first, the call ends once with connection_lost at 60 s, and no unlock request goes out at or after 60 s.
+     */
     @Test fun lateRegistrationKeepsTheSixtySecondDeadline() {
         val rig = Rig()
-        rig.now = rig.offer.getLong("createdAt") + 50_000L
+        rig.now = rig.created + 50_000L
         rig.answerRegistered()
-        assertEquals(1, rig.takeoverWaits())
-        rig.now = rig.offer.getLong("createdAt") + 60_000L
-        rig.laters.first().second()
+        rig.advanceTo(rig.created + 59_900L)
+        assertEquals(emptyList<String>(), rig.terminals())
+        val unlockBefore = rig.unlockRequests()
+        rig.advanceTo(rig.created + 60_000L)
         assertEquals(listOf("connection_lost"), rig.terminals())
-        rig.now = rig.offer.getLong("createdAt") + 65_000L
-        rig.fireTakeoverWait()
+        assertEquals("no unlock request at or after the deadline", unlockBefore, rig.unlockRequests())
+        rig.advanceTo(rig.created + 65_000L)
         assertEquals(listOf("connection_lost"), rig.terminals())
+        assertEquals("no unlock request at or after the deadline", unlockBefore, rig.unlockRequests())
         assertNull(rig.session.busyCall())
     }
 
-    /** F3 / T3c: the page takes the answer over at the 14th second, so the 15th second ends nothing. */
-    @Test fun takeoverAtFourteenSecondsCancelsTheWait() {
+    /** S5 behaviour: a refused accept gets ok=false with an error, and the call is not ended by it. */
+    @Test fun refusedAcceptIsRefusedAndDoesNotEndTheCall() {
         val rig = Rig()
-        val request = rig.answerRegistered()
-        rig.now += 14_000L
-        rig.resumePage(request)
-        assertEquals(1, rig.takeoverWaits())
-        rig.now += 1_000L
-        rig.fireTakeoverWait()
+        val req = rig.answerRegistered()
+        val args = JSONObject().put("eoa", rig.me).put("callId", rig.offer.getString("callId"))
+            .put("sessionId", rig.offer.getString("sessionId")).put("generation", req.getString("generation"))
+            .put("offer", rig.offer).put("accept", JSONObject().put("bogus", true))
+        val ack = rig.session.command("voiceV4AcceptReceived", 3L, args)
+        assertEquals(false, ack.opt("ok"))
+        assertTrue("refused accept must carry an error", ack.optString("error").isNotEmpty())
         assertEquals(emptyList<String>(), rig.terminals())
-        assertNotNull(rig.session.busyCall())
     }
 
-    /** F3 / T5: a repeated answer tap registers once and starts one wait. */
+    /** S3: a page takeover at the 14th second does not move the deadline: the call lives to 59.9 s and ends at 60 s. */
+    @Test fun pageTakeoverDoesNotExtendTheDeadline() {
+        val rig = Rig()
+        val request = rig.answerRegistered()
+        rig.advanceTo(rig.now + 12_000L)
+        rig.resumePage(request)
+        rig.advanceTo(rig.created + 59_900L)
+        assertEquals(emptyList<String>(), rig.terminals())
+        rig.advanceTo(rig.created + 60_000L)
+        assertEquals(listOf("connection_lost"), rig.terminals())
+        assertEquals(0, rig.unadopted.size)
+        assertNull(rig.session.busyCall())
+    }
+
+    /**
+     * S3: the page takes the answer over and never connects. The 60 s deadline ends the call once; no extra signal is sent to
+     * the caller by this host. The caller side learns the end only through its own deadline.
+     */
+    @Test fun pageTakenOverButNeverConnectedEndsAtDeadline() {
+        val rig = Rig()
+        val request = rig.answerRegistered()
+        rig.advanceTo(rig.now + 10_000L)
+        rig.resumePage(request)
+        rig.advanceTo(rig.created + 60_000L)
+        assertEquals(listOf("connection_lost"), rig.terminals())
+        assertEquals(0, rig.unadopted.size)
+    }
+
+    /** S3: once connected (active), the deadline no longer ends the call. The deadline path is identified by its site. */
+    @Test fun connectedCallIsNotEndedByTheDeadline() {
+        val lines = mutableListOf<String>()
+        VoiceV4DiagLog.sink = { lines.add(it) }
+        try {
+            val rig = Rig()
+            rig.answerAndResume()
+            rig.listens[0](); rig.listens[1]()
+            rig.activeCb!!.invoke()
+            rig.advanceTo(rig.created + 60_000L)
+            assertFalse(lines.any { it.contains("site=end_unadopted") })
+            assertNotNull(rig.session.busyCall())
+        } finally {
+            VoiceV4DiagLog.sink = {}
+        }
+    }
+
+    /** F3 / T5: a repeated answer tap registers once and keeps one deadline. */
     @Test fun repeatedAnswerTapRegistersOnce() {
         val rig = Rig()
         rig.answerRegistered()
         assertFalse(rig.session.systemAnswer(rig.offer.getString("callId"), rig.offer.getString("sessionId")))
-        assertEquals(1, rig.takeoverWaits())
+        assertEquals(1, rig.deadlinePending())
         assertEquals(1, rig.events.count { it.optString("action") == "incomingCallUnlockRequest" })
     }
 
-    /** S1-c / T7: ending twice, and a wait that fires afterwards, end the call once. */
+    /** S1-c / T7: ending twice, and a deadline that fires afterwards, end the call once. */
     @Test fun endingTwiceEndsOnce() {
         val rig = Rig()
         rig.answerRegistered()
@@ -232,13 +336,12 @@ class VoiceV4HostAcceptTest {
         val sessionId = rig.offer.getString("sessionId")
         assertTrue(rig.session.localEnd(callId, sessionId, false))
         assertFalse(rig.session.localEnd(callId, sessionId, false))
-        rig.now += 15_000L
-        rig.fireTakeoverWait()
+        rig.advanceTo(rig.created + 60_000L)
         assertEquals(listOf("local_hangup"), rig.terminals())
         assertEquals(1, rig.marks.count { it == "ended:" + callId })
     }
 
-    /** S1-d: once the wait has ended the busy state clears, so a dial prepared at once is not refused as busy. */
+    /** S1-d: once the deadline has ended the call the busy state clears, so a dial prepared at once is not refused as busy. */
     @Test fun endedWaitClearsTheBusyStateForTheNextDial() {
         val rig = Rig()
         val saved = BeamioNativeBusy.occupantSource
@@ -249,8 +352,7 @@ class VoiceV4HostAcceptTest {
             }
             rig.answerRegistered()
             assertTrue(BeamioNativeBusy.isBusy())
-            rig.now += 15_000L
-            rig.fireTakeoverWait()
+            rig.advanceTo(rig.created + 60_000L)
             assertFalse(BeamioNativeBusy.isBusy())
         } finally {
             BeamioNativeBusy.occupantSource = saved
@@ -291,8 +393,7 @@ class VoiceV4HostAcceptTest {
         val rig = Rig()
         rig.answerAndResume()
         rig.listens[0]()
-        rig.now = rig.offer.getLong("createdAt") + 60_000L
-        rig.laters.first().second()
+        rig.advanceTo(rig.created + 60_000L)
         assertEquals(listOf("connection_lost"), rig.terminals())
         rig.listens[1]()
         assertEquals(0, rig.accepts())
@@ -302,7 +403,7 @@ class VoiceV4HostAcceptTest {
         val rig = Rig()
         rig.answerAndResume()
         rig.listens[0]()
-        rig.now = rig.offer.getLong("createdAt") + 60_000L
+        rig.advanceTo(rig.created + 60_000L)
         rig.listens[1]()
         assertEquals(0, rig.accepts())
     }
