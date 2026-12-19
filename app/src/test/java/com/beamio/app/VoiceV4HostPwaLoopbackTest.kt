@@ -5,7 +5,9 @@ import network.conet.chat.passcode.PasscodeLayer
 import org.json.JSONObject
 import org.json.JSONArray
 import org.junit.Assert.*
+import org.junit.After
 import org.junit.Assume.assumeTrue
+import org.junit.Before
 import org.junit.Test
 import java.io.File
 import java.net.HttpURLConnection
@@ -17,6 +19,10 @@ import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
 class VoiceV4HostPwaLoopbackTest {
+    /** The port's sends take their addresses from the SDK roster; this loopback uses the https-only seam. */
+    @Before fun httpsAddressesOnly() = RelayHttpTestSeams.httpsOnly()
+    @After fun restoreSeams() = RelayHttpTestSeams.reset()
+
     private fun withEndpoints(locked: Boolean, test: (Endpoint, Endpoint) -> Unit) {
         val siPort = System.getenv("V4_SI_PGP_TEST_PORT")?.toIntOrNull()
         val domain = System.getenv("V4_SI_RELAY_ID")

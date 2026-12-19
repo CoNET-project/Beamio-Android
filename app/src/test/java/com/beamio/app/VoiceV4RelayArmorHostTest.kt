@@ -60,7 +60,8 @@ class VoiceV4RelayArmorHostTest {
         val picked = checkNotNull(VoiceV4CalleeRelays.selectFor(
             nodes, ownRoute = "-----BEGIN PGP PUBLIC KEY BLOCK-----\nown\n-----END PGP PUBLIC KEY BLOCK-----",
             callerRoute = "-----BEGIN PGP PUBLIC KEY BLOCK-----\ncaller\n-----END PGP PUBLIC KEY BLOCK-----",
-            mailboxIp = null, warm = emptyList()))
+            // Every table IP is warm, so the pick never probes: no network in a unit test.
+            mailboxIp = null, warm = nodes.map { it.ip }))
         assertTrue(picked.first.contains("BEGIN PGP PUBLIC KEY"))
         assertTrue(picked.second.contains("BEGIN PGP PUBLIC KEY"))
         assertNull(VoiceV4RelayKeyIds.of(picked.first)?.takeIf { it == picked.first })

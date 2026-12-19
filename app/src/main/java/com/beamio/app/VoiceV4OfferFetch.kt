@@ -102,7 +102,10 @@ internal object VoiceV4OfferFetch {
         val excluded = BeamioVoiceV3.RelayNodes.ipsOf(mailboxArmor) + setOfNotNull(
             BeamioSiCipherPost.normalizeIp(secrets.mailboxIp),
         )
-        val entry = BeamioSiCipherPost.getRandomNode(entries, excluded) ?: return null
+        // The mailbox's key ID (domain) excludes its other IPs too; the pick warms or probes once, no full-roster fallback.
+        val mailboxKeyIds = cachedNodes.values.filter { it.ip in excluded }.map { it.domain.uppercase() }.toSet()
+        val entry = BeamioSiCipherPost.getRandomNode(entries.filter { it.domain.uppercase() !in mailboxKeyIds }, excluded)
+            ?: return null
         return fetch(wake, entry.domain, entry.armoredPublicKey, mailboxArmor) { armor, now ->
             VoiceOfferDecrypt.decryptVerifiedV4Offer(app, armor, eoa, now)
         }

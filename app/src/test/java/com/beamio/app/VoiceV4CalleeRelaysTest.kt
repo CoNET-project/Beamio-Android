@@ -27,23 +27,26 @@ class VoiceV4CalleeRelaysTest {
         assertEquals(listOf("ALPHA"), VoiceV4CalleeRelays.eligible(nodes, excludeIps, excludeArmors).map { it.domain })
     }
 
+    /** Every table IP counts as warm here, so no live probe runs: the picks come from the warm pool only. */
+    private fun allWarm(table: List<BeamioVoiceV3.Relay>) = table.map { it.ip }
+
     /** Voice and video both get the eligible node's armor. */
     @Test fun voiceAndVideoBothComeFromTheEligiblePool() {
         assertEquals("ARMOR-ALPHA" to "ARMOR-ALPHA",
-            checkNotNull(VoiceV4CalleeRelays.choose(nodes, excludeIps, excludeArmors, emptyList())))
+            checkNotNull(VoiceV4CalleeRelays.choose(nodes, excludeIps, excludeArmors, allWarm(nodes))))
     }
 
     /** With two eligible nodes, each pick is one of their armors and never an excluded one. */
     @Test fun twoEligibleNodesGiveTwoPicksFromThePool() {
         val pool = nodes + BeamioVoiceV3.Relay("ZULU", "10.0.0.9", "ARMOR-ZULU")
-        val pair = checkNotNull(VoiceV4CalleeRelays.choose(pool, excludeIps, excludeArmors, emptyList()))
+        val pair = checkNotNull(VoiceV4CalleeRelays.choose(pool, excludeIps, excludeArmors, allWarm(pool)))
         assertTrue(pair.first in setOf("ARMOR-ALPHA", "ARMOR-ZULU") && pair.second in setOf("ARMOR-ALPHA", "ARMOR-ZULU"))
     }
 
     /** Negative: when only mailbox nodes are left, no node can be chosen. B6 §3 then treats the accept as not announced. */
     @Test fun onlyMailboxNodesLeftMeansNoChoice() {
         val mailboxOnly = nodes.filter { it.domain != "ALPHA" }
-        assertNull(VoiceV4CalleeRelays.choose(mailboxOnly, excludeIps, excludeArmors, emptyList()))
+        assertNull(VoiceV4CalleeRelays.choose(mailboxOnly, excludeIps, excludeArmors, allWarm(mailboxOnly)))
     }
 
     /** Negative: an empty table gives no choice. */
@@ -80,7 +83,7 @@ class VoiceV4CalleeRelaysTest {
             BeamioVoiceV3.Relay("CALLERBOX", "10.0.0.21", callerRoute),
             BeamioVoiceV3.Relay("FREE", "10.0.0.30", "ARMOR-FREE"),
         )
-        assertEquals("ARMOR-FREE" to "ARMOR-FREE", VoiceV4CalleeRelays.selectFor(table, ownRoute, callerRoute, null, emptyList()))
+        assertEquals("ARMOR-FREE" to "ARMOR-FREE", VoiceV4CalleeRelays.selectFor(table, ownRoute, callerRoute, null, allWarm(table)))
     }
 
     /** The callee's own mailbox IP from the chain record excludes the node on that IP even when its armor differs. */
@@ -89,6 +92,6 @@ class VoiceV4CalleeRelaysTest {
             BeamioVoiceV3.Relay("MAILIP", "10.0.0.40", "ARMOR-MAILIP"),
             BeamioVoiceV3.Relay("FREE", "10.0.0.30", "ARMOR-FREE"),
         )
-        assertEquals("ARMOR-FREE" to "ARMOR-FREE", VoiceV4CalleeRelays.selectFor(table, ownRoute, callerRoute, "10.0.0.40", emptyList()))
+        assertEquals("ARMOR-FREE" to "ARMOR-FREE", VoiceV4CalleeRelays.selectFor(table, ownRoute, callerRoute, "10.0.0.40", allWarm(table)))
     }
 }

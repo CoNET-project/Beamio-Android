@@ -180,12 +180,16 @@ object BeamioNativeVoiceChannel {
     ): VoiceV4MediaEntrySender = VoiceV4MediaEntrySender(
         eligibleEntries = { blocked ->
             val current = BeamioVoiceV3.RelayNodes.all().associateBy { it.ip }
-            roster.mapNotNull { stored ->
+            // Media refills use warm nodes only: no probe on the frame thread. Empty asks the SDK to refresh.
+            val warm = network.conet.chat.BeamioEntryPool.warmIps()
+            val picked = roster.mapNotNull { stored ->
                 val ip = BeamioSiCipherPost.normalizeIp(stored.ip) ?: return@mapNotNull null
                 val latest = current[ip] ?: return@mapNotNull null
                 if (BeamioSiEndpoint.host(stored.domain) != BeamioSiEndpoint.host(latest.domain)) return@mapNotNull null
                 BeamioVoiceV3.Relay(latest.domain, ip, stored.armoredPublicKey)
-            }.filter { it.domain.uppercase() !in blocked && it.ip !in blocked }
+            }.filter { it.domain.uppercase() !in blocked && it.ip !in blocked && it.ip in warm }
+            if (picked.isEmpty()) VoiceEntryWarmGate.request()
+            picked
         },
         excludedKeys = { exclude },
     )
@@ -552,7 +556,7 @@ object BeamioNativeVoiceChannel {
         if (!genOk() || !running.get()) return
         val url = BeamioSiEndpoint.postUrl(entry.domain)?.let(BeamioSiEndpoint::parsePostUrl) ?: return
         val body = JSONObject().put("data", encrypted).toString()
-        Log.i(TAG, "v3 listen entry=$entryIp video=$video session=${own.channel.sid.take(8)}")
+        Log.i(TAG, "v3 listen video=$video session=${own.channel.sid.take(8)}")
         var conn: HttpURLConnection? = null
         val started = System.currentTimeMillis()
         try {
@@ -676,7 +680,7 @@ object BeamioNativeVoiceChannel {
         val exclude = setOfNotNull(own.relay?.ip, BeamioSiCipherPost.normalizeIp(secrets.mailboxIp))
         val avoid = listOf(BeamioChatPgpStore.publicRouteForCallee(app, secrets.eoa.trim().lowercase()).orEmpty(), live.offer.callerRouteArmored)
         val next = BeamioVoiceV3.RelayNodes.pick(exclude, avoid) ?: return
-        Log.w(TAG, "v3 ${if (video) "video" else "voice"} relay ${own.relay?.domain ?: "-"} did not answer; moving to ${next.domain}")
+        Log.w(TAG, "v3 ${if (video) "video" else "voice"} relay did not answer; moving to next node")
         val moved = if (video) v3.copy(ownVideo = own.copy(relay = next)) else v3.copy(ownVoice = own.copy(relay = next))
         val updated = live.copy(v3 = moved)
         activeRef.set(updated)
@@ -764,7 +768,7 @@ object BeamioNativeVoiceChannel {
         activeRef.set(live.copy(v3 = updatedV3))
         BeamioNativeVoiceSignaling.updateV3Call(live.offer.callId, updatedV3)
         BeamioCallTiming.mark("channel-ready-rx")
-        Log.i(TAG, "v3 peer relays voice=${voice?.domain ?: "-"} video=${video?.domain ?: "-"} first=$first")
+        Log.i(TAG, "v3 peer relays voice=${voice != null} video=${video != null} first=$first")
         // Entries must avoid the new relays: rebuild the route.
         uplinkRoute.set(null)
         maybeSendV3ChannelReady()
@@ -1759,19 +1763,14 @@ object BeamioNativeVoiceChannel {
         return (v3.peerVoice.relay?.armor.orEmpty()) to v3UplinkExcludes(active, peer, own)
     }
 
-    /** SDK pick first; else any roster node outside [exclude] and not marked unreachable. */
+    /**
+     * One entry from the verified [roster]: a warm node first, else one live probe ([BeamioSiCipherPost.getRandomNode]).
+     * Nodes sharing a mailbox's key ID (domain) are excluded with the mailbox IPs. No full-roster fallback.
+     */
     private fun pickEntry(roster: List<BeamioChatPgpStore.SiNode>, exclude: Set<String>): BeamioChatPgpStore.SiNode? {
-        // getRandomNode takes a warm entry from the SDK pool first (no probe here).
-        runCatching { BeamioSiCipherPost.getRandomNode(roster, exclude) }.getOrNull()
-            ?.let { return it }
-        return roster.asSequence()
-            .mapNotNull { node ->
-                val ip = BeamioSiCipherPost.normalizeIp(node.ip) ?: return@mapNotNull null
-                if (ip in exclude || BeamioSiCipherPost.isMarkedUnreachable(ip) ||
-                    BeamioSiEndpoint.host(node.domain) == null) null else node.copy(ip = ip)
-            }
-            .toList()
-            .randomOrNull()
+        val mailboxKeyIds = BeamioVoiceV3.RelayNodes.all().filter { it.ip in exclude }.map { it.domain.uppercase() }.toSet()
+        val usable = roster.filter { it.domain.uppercase() !in mailboxKeyIds }
+        return runCatching { BeamioSiCipherPost.getRandomNode(usable, exclude) }.getOrNull()
     }
 
     /**
@@ -1815,11 +1814,12 @@ object BeamioNativeVoiceChannel {
         return result.ok
     }
 
-    private fun postDirectDetailed(armor: String, entry: BeamioChatPgpStore.SiNode): VoiceMediaPostResult =
-        postDirectDetailed(armor, BeamioVoiceV3.Relay(entry.domain, entry.ip, entry.armoredPublicKey))
+    private fun postDirectDetailed(armor: String, entry: BeamioChatPgpStore.SiNode, singleAttempt: Boolean = false): VoiceMediaPostResult =
+        postDirectDetailed(armor, BeamioVoiceV3.Relay(entry.domain, entry.ip, entry.armoredPublicKey), singleAttempt)
 
-    private fun postDirectDetailed(armor: String, entry: BeamioVoiceV3.Relay): VoiceMediaPostResult {
-        val result = VoiceV4RelayHttp.postDetailed(entry.domain, armor)
+    /** [singleAttempt] for media frames only: one address of the node, no second try on it. */
+    private fun postDirectDetailed(armor: String, entry: BeamioVoiceV3.Relay, singleAttempt: Boolean = false): VoiceMediaPostResult {
+        val result = VoiceV4RelayHttp.postDetailed(entry.domain, armor, singleAttempt = singleAttempt)
         lastPostError.set(result.businessError.orEmpty())
         return result
     }
@@ -2060,7 +2060,7 @@ object BeamioNativeVoiceChannel {
                             VoiceV4MediaEntrySender.FrameResult(accepted, false, 1,
                                 if (accepted) VoiceV4RelayReply.Accepted else VoiceV4RelayReply.Unknown)
                         }
-                        else -> route.mediaSender.sendFrame { entry -> postDirectDetailed(armor, entry) }
+                        else -> route.mediaSender.sendFrame { entry -> postDirectDetailed(armor, entry, singleAttempt = true) }
                     }
                     val ok = frame.ok
                     val postMs = System.currentTimeMillis() - postStarted

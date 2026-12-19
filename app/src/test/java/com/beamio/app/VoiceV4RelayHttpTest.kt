@@ -14,10 +14,15 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import org.json.JSONObject
+import org.junit.After
 import org.junit.Assert.*
+import org.junit.Before
 import org.junit.Test
 
 class VoiceV4RelayHttpTest {
+    @Before fun httpsAddressesOnly() = RelayHttpTestSeams.httpsOnly()
+    @After fun restoreSeams() = RelayHttpTestSeams.reset()
+
     @Test fun p52_postDetailedAppliesGivenTimeouts() {
         val shortTimeouts = CapturingHttpConnection()
         val shortResult = VoiceV4RelayHttp.postDetailed(

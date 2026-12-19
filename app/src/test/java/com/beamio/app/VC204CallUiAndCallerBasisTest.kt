@@ -50,15 +50,15 @@ class VC204CallUiAndCallerBasisTest {
     @Before fun setUp() {
         VoiceV4RelayTestFixtures.install()
         dir = Files.createTempDirectory("vc204-call").toFile()
-        val rows = JSONArray()
-        VoiceV4RelayTestFixtures.hostRelays.forEach {
-            rows.put(JSONObject().put("ip", it.ip).put("domain", it.domain).put("armor", it.armor))
-        }
-        BeamioVoiceV3.RelayNodes.saveFromBridge(FakeContext(MapPrefs(mapOf("recipientEoaWeb" to account)), dir),
-            JSONObject().put("nodes", rows).toString())
+        // The context carries the verified table: the node table is read from its prefs, never from a stale empty one.
+        BeamioVoiceV3.RelayNodes.attach(
+            FakeContext(MapPrefs(mapOf("recipientEoaWeb" to account, "siNodesJson" to VoiceV4RelayTestFixtures.siNodesJson())), dir),
+        )
+        VoiceV4RelayTestFixtures.refreshNodeTable()
     }
 
     @After fun tearDown() {
+        VoiceV4RelayTestFixtures.restoreNodeTableClock()
         InCallScreenModel.end()
         VoiceV4RelayTestFixtures.clear()
         dir.deleteRecursively()
@@ -66,13 +66,19 @@ class VC204CallUiAndCallerBasisTest {
 
     /** The stored prefs: active account, stored own address ("" = blank), and the account's group route (null = none). */
     private fun prefs(acct: String, storedIp: String, route: String?): MutableMap<String, String> {
-        val map = mutableMapOf("recipientEoaWeb" to acct, "mailboxIp" to storedIp)
+        val map = mutableMapOf(
+            "recipientEoaWeb" to acct,
+            "mailboxIp" to storedIp,
+            "siNodesJson" to VoiceV4RelayTestFixtures.siNodesJson(),
+        )
         if (route != null) map["mailboxRoutePublicArmor"] = route
         return map
     }
 
     /** Builds a voice transport: [prefs] is the stored state, [transport] the account the transport was built for. */
     private fun routing(prefs: Map<String, String>, transport: String, call: String, callee: Boolean): Any {
+        // The same map object, not a copy: a test that edits its map after building the transport sees the edit.
+        // Every caller's map carries siNodesJson (see prefs()).
         val ctx = FakeContext(MapPrefs(prefs), dir)
         val cls = Class.forName("com.beamio.app.VoiceV4HttpPort\$AndroidRouting")
         val ctor = cls.getDeclaredConstructor(Context::class.java, String::class.java, String::class.java, String::class.java,

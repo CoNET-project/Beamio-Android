@@ -22,6 +22,7 @@ class VoiceV4AttemptGuardTest {
 
     @Before
     fun start() {
+        RelayHttpTestSeams.httpsOnly()
         server = HttpServer.create(InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 0)
         server.createContext("/") { exchange ->
             Thread.sleep(delaysMs.poll() ?: 0L)
@@ -34,6 +35,7 @@ class VoiceV4AttemptGuardTest {
 
     @After
     fun stop() {
+        RelayHttpTestSeams.reset()
         server.stop(0)
     }
 

@@ -54,20 +54,19 @@ class CalleeOwnBasisTest {
     @Before fun setUp() {
         VoiceV4RelayTestFixtures.install()
         dir = Files.createTempDirectory("callee-own-basis").toFile()
-        val rows = JSONArray()
-        VoiceV4RelayTestFixtures.hostRelays.forEach {
-            rows.put(JSONObject().put("ip", it.ip).put("domain", it.domain).put("armor", it.armor))
-        }
-        BeamioVoiceV3.RelayNodes.saveFromBridge(context(mapOf("recipientEoaWeb" to account)),
-            JSONObject().put("nodes", rows).toString())
+        BeamioVoiceV3.RelayNodes.attach(context(mapOf("recipientEoaWeb" to account)))
+        VoiceV4RelayTestFixtures.refreshNodeTable()
     }
 
     @After fun tearDown() {
+        VoiceV4RelayTestFixtures.restoreNodeTableClock()
         VoiceV4RelayTestFixtures.clear()
         dir.deleteRecursively()
     }
 
-    private fun context(prefs: Map<String, String>): Context = FakeContext(MapPrefs(prefs), dir)
+    /** Every context carries the verified table in its prefs, the only node source the shell reads. */
+    private fun context(prefs: Map<String, String>): Context =
+        FakeContext(MapPrefs(prefs + ("siNodesJson" to VoiceV4RelayTestFixtures.siNodesJson())), dir)
 
     /**
      * Builds the routing for a transport. [callee] is the construction-time identity (the real code derives it from payer and

@@ -4,6 +4,7 @@ import network.conet.chat.BeamioChatPgpStore
 import org.json.JSONObject
 import org.junit.rules.ExternalResource
 import java.util.Base64
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Installs the voice-v4 conformance export's synthetic infrastructure node table and
@@ -35,6 +36,61 @@ object VoiceV4RelayTestFixtures {
 
     val hostRelays: List<BeamioVoiceV3.Relay> by lazy {
         nodes.map { BeamioVoiceV3.Relay(domain = it.domain, ip = it.ip, armor = it.armoredPublicKey) }
+    }
+
+    /** The SDK-verified table as the prefs hold it (`siNodesJson`): the shell reads only this table. */
+    fun siNodesJson(): String {
+        val arr = org.json.JSONArray()
+        nodes.forEach {
+            arr.put(JSONObject().put("ip", it.ip).put("domain", it.domain).put("region", it.region)
+                .put("armoredPublicKey", it.armoredPublicKey))
+        }
+        return arr.toString()
+    }
+
+    /** Each [refreshNodeTable] moves the node-table clock this far on, so the table published before is always past its TTL. */
+    private const val NODE_TABLE_STEP_MS = 2L * 3_600_000L
+    private val nodeTableClock = AtomicLong(System.currentTimeMillis())
+
+    /**
+     * Test-only: moves the [BeamioVoiceV3.RelayNodes] clock past the table TTL, so the next read starts one refresh, then
+     * waits until `all()` shows this fixture's table. Use [restoreNodeTableClock] when the test ends.
+     */
+    fun refreshNodeTable(timeoutMs: Long = 5_000L) {
+        nodeTableClock.addAndGet(NODE_TABLE_STEP_MS)
+        BeamioVoiceV3.RelayNodes.clock = nodeTableClock::get
+        awaitNodeTable(timeoutMs)
+    }
+
+    /** Test-only: puts back the real clock and the SDK loader, so no test-injected clock or loader outlives its test. */
+    fun restoreNodeTableClock() {
+        BeamioVoiceV3.RelayNodes.clock = System::currentTimeMillis
+        BeamioVoiceV3.RelayNodes.loader = null
+    }
+
+    /**
+     * Polls `all()` until it shows this fixture's table; fails with the reason after [timeoutMs]. Every 500 ms without
+     * it, the test clock moves one step on, so a refresh that recorded an old table as fresh is answered by a new one.
+     */
+    private fun awaitNodeTable(timeoutMs: Long) {
+        // The SDK's parseSiNodes trims domain, region and armoredPublicKey; the expected table mirrors that.
+        val trimmed = nodes.map {
+            it.copy(domain = it.domain.trim(), region = it.region.trim(), armoredPublicKey = it.armoredPublicKey.trim())
+        }
+        val expected = BeamioVoiceV3.RelayNodes.relaysFrom(trimmed)
+        val end = System.currentTimeMillis() + timeoutMs
+        var nextStep = System.currentTimeMillis() + 500L
+        while (BeamioVoiceV3.RelayNodes.all() != expected) {
+            val nowMs = System.currentTimeMillis()
+            if (nowMs >= end) {
+                org.junit.Assert.fail("RelayNodes table did not show the fixture table within ${timeoutMs} ms after the clock moved")
+            }
+            if (nowMs >= nextStep) {
+                nodeTableClock.addAndGet(NODE_TABLE_STEP_MS)
+                nextStep = nowMs + 500L
+            }
+            Thread.sleep(10)
+        }
     }
 
     val mailboxKeyIds: Set<String> by lazy {

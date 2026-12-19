@@ -21,6 +21,8 @@ internal class VoiceV4CallRuntime private constructor(
     private val onHandleLost: () -> Unit = {},
     /** Callee, before its accept is sent: the own receive relays by role after one re-choice. False ends the call. */
     private val onOwnRelaysChanged: (Map<String, String>) -> Boolean = { true },
+    /** One inbound worker per call: inbound media and audio-control marks run here, in arrival order, off the call monitor. */
+    private val inboundWorker: VoiceV4InboundWorker,
 ) : VoiceV4MediaSender {
     interface Port {
         /** A qualifying relay id for one of this device's receive channels, not in [exclude]. Null when none qualifies. */
@@ -82,6 +84,8 @@ internal class VoiceV4CallRuntime private constructor(
     private val listenGen = java.util.concurrent.ConcurrentHashMap<String, Int>()
     private val terminalReported = AtomicBoolean(false)
     private val portClosed = AtomicBoolean(false)
+    /** Set by [stop] only: queued inbound tasks are dropped once it is set. A terminal does not set it. */
+    private val stopped = AtomicBoolean(false)
 
     @Synchronized fun start(nowMs: Long): Boolean {
         if (started || terminalReported.get() || nowMs >= deadlineMs) return false
@@ -277,9 +281,11 @@ internal class VoiceV4CallRuntime private constructor(
             return
         }
         when (val received = state.receive(sid, blob, nowMs)) {
-            is VoiceV4ChannelState.Receive.Media -> if (state.active) port.media(received.kind, received.payload, received.seq, received.captureMs)
+            is VoiceV4ChannelState.Receive.Media -> if (state.active) enqueueInbound {
+                port.media(received.kind, received.payload, received.seq, received.captureMs)
+            }
             is VoiceV4ChannelState.Receive.Ready -> {
-                if (sid == state.ownVoiceSid) received.headerSeq?.let(port::markAudioControlSeq)
+                if (sid == state.ownVoiceSid) received.headerSeq?.let { seq -> enqueueInbound { port.markAudioControlSeq(seq) } }
                 if (senderRole == 1) callerReadySeen = true
                 reportActive()
             }
@@ -336,8 +342,27 @@ internal class VoiceV4CallRuntime private constructor(
 
     /** Local disposal, without sending any peer control or fabricating a terminal cause. */
     fun stop() {
+        stopped.set(true)
         terminalReported.set(true)
+        releaseInbound()
         if (portClosed.compareAndSet(false, true)) port.close()
+    }
+
+    /**
+     * Queues one inbound task on the call's worker. A task that is still queued when [stop] runs is dropped; a throwing
+     * task is contained, so the worker keeps going with the next one.
+     */
+    private fun enqueueInbound(task: () -> Unit) {
+        runCatching {
+            inboundWorker.execute {
+                if (!stopped.get()) runCatching(task)
+            }
+        }
+    }
+
+    /** No further inbound tasks are accepted; the worker thread exits once the queued tasks have run. */
+    private fun releaseInbound() {
+        runCatching { inboundWorker.shutdown() }
     }
 
     private fun controlLiteral(role: String, type: String, nowMs: Long): ByteArray? {
@@ -381,13 +406,37 @@ internal class VoiceV4CallRuntime private constructor(
                    onOwnListensReady: () -> Unit = {},
                    onHandleLost: () -> Unit = {},
                    onOwnRelaysChanged: (Map<String, String>) -> Boolean = { true },
-                   admission: VoiceV4Admission): VoiceV4CallRuntime? {
+                   admission: VoiceV4Admission,
+                   inboundWorker: VoiceV4InboundWorker? = null): VoiceV4CallRuntime? {
             val state = VoiceV4ChannelState.create(offer, accept, localEoa, nowMs, admission, port::isKnown) ?: return null
             if (startedAtMs !in 0..9007199254740991L || startedAtMs > nowMs) return null
             val deadline = minOf(offer.getLong("expiresAt"), startedAtMs + 60_000L)
             if (nowMs >= deadline) return null
             return VoiceV4CallRuntime(JSONObject(offer.toString()), JSONObject(accept.toString()), localEoa,
-                state, port, signer, deadline, clock, onOwnListensReady, onHandleLost, onOwnRelaysChanged)
+                state, port, signer, deadline, clock, onOwnListensReady, onHandleLost, onOwnRelaysChanged,
+                inboundWorker ?: VoiceV4ThreadInboundWorker())
         }
+    }
+}
+
+/** The inbound worker of one call. Tasks run one at a time, in submission order. The queue is unbounded: nothing is dropped for size. */
+internal interface VoiceV4InboundWorker {
+    fun execute(task: () -> Unit)
+    /** Accepts no further tasks. Tasks already queued still run. */
+    fun shutdown()
+}
+
+/** Production worker: one daemon thread that exits when idle, so a call that is never stopped leaves no thread behind. */
+internal class VoiceV4ThreadInboundWorker : VoiceV4InboundWorker {
+    private val executor = java.util.concurrent.ThreadPoolExecutor(
+        1, 1, 1L, java.util.concurrent.TimeUnit.SECONDS, java.util.concurrent.LinkedBlockingQueue(),
+    ) { task -> Thread(task, "voice-v4-rx-media").apply { isDaemon = true } }.apply { allowCoreThreadTimeOut(true) }
+
+    override fun execute(task: () -> Unit) {
+        executor.execute { task() }
+    }
+
+    override fun shutdown() {
+        executor.shutdown()
     }
 }

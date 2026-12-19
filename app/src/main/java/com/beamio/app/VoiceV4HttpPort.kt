@@ -36,9 +36,36 @@ internal class VoiceV4HttpPort(
         }
         /** Both current mailbox node identities where they can be resolved from the local roster. */
         fun mailboxExclusionKeys(): Set<String> = emptySet()
+        /** The routing material of one V4 media frame: exclusion keys and candidates, from one read. */
+        fun mediaFrame(knownDomains: Set<String>): MediaFrameSnapshot {
+            val current = candidates()
+            val frameExcluded = buildSet {
+                addAll(mailboxExclusionKeys())
+                addAll(knownDomains)
+                current.filter { it.domain.uppercase() in knownDomains }.forEach { add(it.ip) }
+            }
+            return MediaFrameSnapshot(frameExcluded, eligibleEntries(frameExcluded))
+        }
         /** Re-reads the persisted node table once (relay announce §3: refresh before judging a relay unknown). */
         fun refresh() = Unit
         fun entry(relay: BeamioVoiceV3.Relay): BeamioVoiceV3.Relay?
+        /**
+         * Warm-only entry: never probes. Used where the caller holds the call lock or may run on the main thread
+         * (the hangup path), so a cold pool yields null instead of a network probe.
+         */
+        fun warmEntry(relay: BeamioVoiceV3.Relay): BeamioVoiceV3.Relay? = entry(relay)
+        /**
+         * The entry source of one hangup delivery. [entryPick] runs under the call lock and must only capture data;
+         * [warm] and [probe] run later on the delivery thread (the terminal worker), outside any call lock.
+         */
+        interface EntryPick {
+            fun warm(): BeamioVoiceV3.Relay?
+            fun probe(): BeamioVoiceV3.Relay?
+        }
+        fun entryPick(relay: BeamioVoiceV3.Relay): EntryPick = object : EntryPick {
+            override fun warm() = warmEntry(relay)
+            override fun probe() = entry(relay)
+        }
         fun tempSig(sid: String, text: String): String?
         fun forget(sid: String)
         fun timestampSeconds(): Long = System.currentTimeMillis() / 1_000L
@@ -84,7 +111,16 @@ internal class VoiceV4HttpPort(
     private fun newMediaSender() = VoiceV4MediaEntrySender(
         eligibleEntries = routing::eligibleEntries,
         excludedKeys = ::mediaExclusionKeys,
+        frameSnapshot = ::mediaFrameSnapshot,
     )
+
+    /** The V4 frame's routing material: one read of the stored secrets, with the peers this transport has seen. */
+    private fun mediaFrameSnapshot(): MediaFrameSnapshot {
+        val knownDomains = synchronized(this) {
+            listenRelay.values.map { it.domain.uppercase() }.toSet() + peerRelayDomains
+        }
+        return routing.mediaFrame(knownDomains)
+    }
 
     private fun mediaExclusionKeys(): Set<String> {
         val knownDomains = synchronized(this) {
@@ -251,7 +287,7 @@ internal class VoiceV4HttpPort(
                 if (sealed == null) VoiceMediaPostResult(VoiceV4RelayReply.Unknown, 0, null, false, null)
                 // R9: the attempt total is the one limit the sender set (connect and read are both that total).
                 else VoiceV4RelayHttp.postDetailed(entry.domain, sealed, routing::connect, connectMs, readMs,
-                    totalMs = minOf(connectMs, readMs).toLong())
+                    totalMs = minOf(connectMs, readMs).toLong(), singleAttempt = true)
             },
             prepare = { entry -> armor = innerText?.let { sealOuter(entry, target, it) } },
         )
@@ -262,10 +298,15 @@ internal class VoiceV4HttpPort(
     /** Snapshot of the announced relay and one entry, taken now. The returned sender works after close. */
     override fun endDelivery(sid: String, relay: String): ((ByteArray) -> Unit)? {
         val target = handleOf(relay) ?: return null
-        val entry = routing.entry(target) ?: return null
+        // Under the call lock: snapshot only, no network. The sender runs later on the terminal worker, after port.close():
+        // it touches routing alone, never this port's closed handles.
+        val pick = routing.entryPick(target)
         return { literal ->
-            val armor = routing.sealLiteral(entry, target, literal)
-            if (armor != null) VoiceV4RelayHttp.post(entry.domain, armor, routing::connect)
+            val entry = pick.warm() ?: pick.probe()
+            if (entry != null) {
+                val armor = routing.sealLiteral(entry, target, literal)
+                if (armor != null) VoiceV4RelayHttp.post(entry.domain, armor, routing::connect)
+            }
         }
     }
 
@@ -362,9 +403,15 @@ internal class VoiceV4HttpPort(
             return picked
         }
 
-        override fun eligibleEntries(exclude: Set<String>): List<BeamioVoiceV3.Relay> = candidates().filter {
-            it.domain.uppercase() !in exclude && it.ip !in exclude &&
-                !BeamioSiCipherPost.isMarkedUnreachable(it.ip)
+        /** Media entries: warm nodes only, never a live probe. An empty pool asks the SDK to refresh. */
+        override fun eligibleEntries(exclude: Set<String>): List<BeamioVoiceV3.Relay> {
+            val warm = network.conet.chat.BeamioEntryPool.warmIps()
+            val picked = candidates().filter {
+                it.ip in warm && it.domain.uppercase() !in exclude && it.ip !in exclude &&
+                    !BeamioSiCipherPost.isMarkedUnreachable(it.ip)
+            }
+            if (picked.isEmpty()) VoiceEntryWarmGate.request()
+            return picked
         }
 
         override fun mailboxExclusionKeys(): Set<String> {
@@ -376,15 +423,79 @@ internal class VoiceV4HttpPort(
             }
         }
 
+        /** One read of the stored secrets for the whole frame; candidates and exclusions come from that same read. */
+        override fun mediaFrame(knownDomains: Set<String>): MediaFrameSnapshot {
+            val sec = secrets()
+            val isUnreachable: (String) -> Boolean = { ip -> BeamioSiCipherPost.isMarkedUnreachable(ip) }
+            if (sec == null) {
+                logPick(PickCause.ACCOUNT_UNAVAILABLE)
+                return MediaFrameSnapshot(knownDomains, emptyList(), isUnreachable)
+            }
+            BeamioVoiceV3.RelayNodes.attach(app)
+            val blockedIps = excluded(sec)
+            val all = BeamioVoiceV3.RelayNodes.all()
+            // Warm nodes only: a frame never probes. An empty pool asks the SDK to refresh, for later frames.
+            val warm = network.conet.chat.BeamioEntryPool.warmIps()
+            val candidates: List<BeamioVoiceV3.Relay> = if (blockedIps == null) emptyList<BeamioVoiceV3.Relay>() else
+                warmMediaCandidates(all, blockedIps, warm).filter { BeamioSiEndpoint.host(it.domain) != null }
+            if (blockedIps != null && candidates.isEmpty()) {
+                logPick(PickCause.NO_CANDIDATE)
+                VoiceEntryWarmGate.request()
+            }
+            val frameExcluded = buildSet {
+                if (blockedIps != null) {
+                    addAll(blockedIps)
+                    all.filter { it.ip in blockedIps }.forEach { add(it.domain.uppercase()) }
+                }
+                addAll(knownDomains)
+                candidates.filter { it.domain.uppercase() in knownDomains }.forEach { add(it.ip) }
+            }
+            return MediaFrameSnapshot(frameExcluded, candidates, isUnreachable)
+        }
+
+        /** Roster rows that are on a live relay table entry and not on a mailbox node's key ID. Shared by both entries. */
+        private fun eligibleRoster(sec: BeamioChatPgpStore.Secrets, blocked: Set<String>):
+            Pair<Map<String, BeamioVoiceV3.Relay>, List<BeamioChatPgpStore.SiNode>> {
+            val routes = BeamioVoiceV3.RelayNodes.all().associateBy { it.ip }
+            // Mailbox nodes are excluded by IP and by key ID (domain), the same as the pick above.
+            val mailboxDomains = routes.values.filter { it.ip in blocked }.map { it.domain.uppercase() }.toSet()
+            val eligible = BeamioNativeVoiceSignaling.rosterOf(sec).mapNotNull { node ->
+                val cached = routes[node.ip] ?: return@mapNotNull null
+                if (BeamioSiEndpoint.host(node.domain) == BeamioSiEndpoint.host(cached.domain) &&
+                    cached.domain.uppercase() !in mailboxDomains) node else null
+            }
+            return routes to eligible
+        }
+
         override fun entry(relay: BeamioVoiceV3.Relay): BeamioVoiceV3.Relay? {
             val sec = secrets() ?: return null
             val blocked = excluded(sec) ?: return null
-            val routes = BeamioVoiceV3.RelayNodes.all().associateBy { it.ip }
-            val eligible = BeamioNativeVoiceSignaling.rosterOf(sec).mapNotNull { node ->
-                val cached = routes[node.ip] ?: return@mapNotNull null
-                if (BeamioSiEndpoint.host(node.domain) == BeamioSiEndpoint.host(cached.domain)) node else null
-            }
+            val (routes, eligible) = eligibleRoster(sec, blocked)
             return BeamioSiCipherPost.getRandomNode(eligible, blocked + relay.ip)?.let { routes[it.ip] }
+        }
+
+        /**
+         * Snapshot only: the account's exclusions and the eligible roster are read now, nothing is probed. The send
+         * later takes a warm entry, and only when none is warm probes once (hangup delivery).
+         */
+        override fun entryPick(relay: BeamioVoiceV3.Relay): Routing.EntryPick {
+            val sec = secrets()
+            val blocked = sec?.let { excluded(it) }
+            if (sec == null || blocked == null) return object : Routing.EntryPick {
+                override fun warm(): BeamioVoiceV3.Relay? = null
+                override fun probe(): BeamioVoiceV3.Relay? = null
+            }
+            val (routes, eligible) = eligibleRoster(sec, blocked)
+            val avoid = blocked + relay.ip
+            val warmSet = eligible.map { it.ip }.toSet()
+            return object : Routing.EntryPick {
+                override fun warm(): BeamioVoiceV3.Relay? {
+                    val ip = network.conet.chat.BeamioEntryPool.take(warmSet, avoid) ?: return null
+                    return routes[ip]
+                }
+                override fun probe(): BeamioVoiceV3.Relay? =
+                    BeamioSiCipherPost.getRandomNode(eligible, avoid)?.let { routes[it.ip] }
+            }
         }
 
         override fun tempSig(sid: String, text: String) =
@@ -404,6 +515,13 @@ internal fun sealOuter(entry: BeamioVoiceV3.Relay, relay: BeamioVoiceV3.Relay, i
     if (!outerAllowed(entry, relay)) return null
     return runCatching { BeamioNativeRoutePgp.encryptBinaryToRoute(entry.armor, innerText.toByteArray(Charsets.UTF_8)) }.getOrNull()
 }
+
+/**
+ * Media candidates are warm nodes only: a media frame never probes. [blockedIps] are excluded first.
+ * An empty result means the frame has no entry; the caller asks the SDK pool to refresh, and never probes here.
+ */
+internal fun warmMediaCandidates(all: List<BeamioVoiceV3.Relay>, blockedIps: Set<String>, warm: Set<String>): List<BeamioVoiceV3.Relay> =
+    all.filter { it.ip !in blockedIps && it.ip in warm }
 
 /** The entry must be another host and another key set than the relay. */
 internal fun outerAllowed(entry: BeamioVoiceV3.Relay, relay: BeamioVoiceV3.Relay): Boolean {

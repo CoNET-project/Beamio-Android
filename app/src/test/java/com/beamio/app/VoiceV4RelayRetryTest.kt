@@ -3,7 +3,9 @@ package com.beamio.app
 import com.sun.net.httpserver.HttpServer
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.After
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
@@ -17,6 +19,10 @@ import java.util.concurrent.CopyOnWriteArrayList
  * a re-listen is preceded by voice_unlisten to the relay that still holds the sid (F1).
  */
 class VoiceV4RelayRetryTest {
+    /** Sends take addresses from the SDK roster, which a unit test lacks: install the https-only seam. */
+    @Before fun httpsAddressesOnly() = RelayHttpTestSeams.httpsOnly()
+    @After fun restoreSeams() = RelayHttpTestSeams.reset()
+
     private val sid = "a".repeat(32)
     private val relayA = BeamioVoiceV3.Relay("RELAY-A", "10.0.0.1", "armor-relay-a")
     private val relayB = BeamioVoiceV3.Relay("RELAY-B", "10.0.0.2", "armor-relay-b")

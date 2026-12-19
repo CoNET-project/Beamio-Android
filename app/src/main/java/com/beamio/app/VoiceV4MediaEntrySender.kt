@@ -35,15 +35,38 @@ internal data class VoiceMediaPostResult(
     }
 }
 
+/** One media frame's view of the routing material: read once per frame and used by every attempt of that frame. */
+internal class MediaFrameSnapshot(
+    val excluded: Set<String>,
+    val candidates: List<BeamioVoiceV3.Relay>,
+    val isUnreachable: (String) -> Boolean = { false },
+)
+
 /** Per-call SDK pool and bounded, serial media-frame sender shared by V4 and V3. */
 internal class VoiceV4MediaEntrySender(
     private val eligibleEntries: (Set<String>) -> List<BeamioVoiceV3.Relay>,
     private val excludedKeys: () -> Set<String>,
     private val clockMs: () -> Long = System::currentTimeMillis,
+    /** V4 frames: one snapshot read per frame. Null keeps the per-attempt reads of the V3 path. */
+    val frameSnapshot: (() -> MediaFrameSnapshot)? = null,
 ) {
+    /**
+     * The snapshot of the V4 frame this thread is sending. The pool refills synchronously on the calling thread, so a
+     * refill inside a V4 frame reads this snapshot and never the stored secrets. Set around one frame only.
+     */
+    private val frameInScope = ThreadLocal<MediaFrameSnapshot?>()
+
     private val pool = VoiceEntryPool<ShellEntryNode>({ count, excluded ->
-        val blocked = excluded + excludedKeys()
-        eligibleEntries(blocked).asSequence()
+        val frame = frameInScope.get()
+        val blocked = excluded + (frame?.excluded ?: excludedKeys())
+        val eligible = if (frame != null) {
+            frame.candidates.filter {
+                it.domain.uppercase() !in blocked && it.ip !in blocked && !frame.isUnreachable(it.ip)
+            }
+        } else {
+            eligibleEntries(blocked)
+        }
+        eligible.asSequence()
             .distinctBy { it.domain.uppercase() }
             .shuffled()
             .take(count)
@@ -73,6 +96,10 @@ internal class VoiceV4MediaEntrySender(
         prepare: (BeamioVoiceV3.Relay) -> Unit = {},
     ): FrameResult {
         val frameStartedAt = if (useFrameBudget) clockMs() else 0L
+        // A V4 frame reads its routing material once, here, and every attempt and refill of the frame uses that snapshot.
+        val frame: MediaFrameSnapshot? = if (useFrameBudget) frameSnapshot?.invoke() else null
+        val previousFrame = frameInScope.get()
+        frameInScope.set(frame)
         val tried = linkedSetOf<String>()
         val pendingTransportFailures = ArrayList<Pair<String, VoiceMediaPostResult>>(3)
         var posts = 0
@@ -80,70 +107,80 @@ internal class VoiceV4MediaEntrySender(
         var succeeded = false
         var terminal = false
         var finalReply: VoiceV4RelayReply = VoiceV4RelayReply.Unknown
-        while (posts < MAX_MEDIA_ATTEMPTS_PER_FRAME && invalidSkips < MAX_INELIGIBLE_SKIPS_PER_FRAME) {
-            val now = clockMs()
-            val node = pool.next(excludedKeys() + tried, now) ?: break
-            val domain = node.domain()
-            tried += domain
-            val current = eligibleEntries(excludedKeys()).firstOrNull {
-                it.domain.equals(node.relay.domain, ignoreCase = true) && it.ip == node.relay.ip
-            }
-            if (current == null || isExcluded(current, excludedKeys())) {
-                pool.disqualify(domain)
-                invalidSkips++
-                continue
-            }
-
-            if (useFrameBudget) prepare(current)
-            val (connectTimeoutMs, readTimeoutMs) = if (useFrameBudget) {
-                val elapsedMs = (clockMs() - frameStartedAt).coerceAtLeast(0L)
-                val remainingMs = (FRAME_BUDGET_MS.toLong() - elapsedMs).coerceAtLeast(0L).toInt()
-                if (remainingMs < MIN_ATTEMPT_BUDGET_MS) break
-                // A5/R9: one attempt is at most min(1.0 s, remaining - 0.5 s) in total. Connect and read both get that
-                // attempt total; the media POST cuts the connection at the same total (VoiceV4AttemptGuard).
-                val attemptMs = minOf(ATTEMPT_CAP_MS, remainingMs - ATTEMPT_RESERVE_MS)
-                attemptMs to attemptMs
-            } else {
-                LEGACY_CONNECT_TIMEOUT_MS to LEGACY_READ_TIMEOUT_MS
-            }
-
-            posts++
-            val result = post(current, connectTimeoutMs, readTimeoutMs)
-            finalReply = result.reply
-            val recordMs = if (result.ok) result.elapsedMs.toDouble() else 0.0
-            val businessError = result.businessError
-            if (result.ok) {
-                succeeded = true
-                pool.record(domain, recordMs, true, 200, true, null, false, clockMs())
-                break
-            }
-            if (result.gotResponse && result.httpStatus == 200 && !businessError.isNullOrBlank()) {
-                pool.record(domain, 0.0, false, 200, true, businessError, false, clockMs())
-                when (businessError) {
-                    "target_voice_session_not_found", "voice_temp_reused" -> {
-                        terminal = businessError == "voice_temp_reused"
-                        break
+        try {
+            while (posts < MAX_MEDIA_ATTEMPTS_PER_FRAME && invalidSkips < MAX_INELIGIBLE_SKIPS_PER_FRAME) {
+                val now = clockMs()
+                val node = pool.next((frame?.excluded ?: excludedKeys()) + tried, now) ?: break
+                val domain = node.domain()
+                tried += domain
+                val current = if (frame != null) {
+                    frame.candidates.firstOrNull {
+                        it.domain.equals(node.relay.domain, ignoreCase = true) && it.ip == node.relay.ip
+                    }?.takeUnless { frame.isUnreachable(it.ip) }
+                } else {
+                    eligibleEntries(excludedKeys()).firstOrNull {
+                        it.domain.equals(node.relay.domain, ignoreCase = true) && it.ip == node.relay.ip
                     }
-                    "target_voice_session_closed", "session_conflict", "pool_full", "no_route", "unavailable" -> continue
-                    else -> break
                 }
-            } else {
-                pendingTransportFailures += domain to result
+                if (current == null || isExcluded(current, frame?.excluded ?: excludedKeys())) {
+                    pool.disqualify(domain)
+                    invalidSkips++
+                    continue
+                }
+
+                if (useFrameBudget) prepare(current)
+                val (connectTimeoutMs, readTimeoutMs) = if (useFrameBudget) {
+                    val elapsedMs = (clockMs() - frameStartedAt).coerceAtLeast(0L)
+                    val remainingMs = (FRAME_BUDGET_MS.toLong() - elapsedMs).coerceAtLeast(0L).toInt()
+                    if (remainingMs < MIN_ATTEMPT_BUDGET_MS) break
+                    // One attempt is at most min(1.0 s, remaining - 0.5 s) in total. Connect and read both get that
+                    // attempt total; the media POST cuts the connection at the same total (VoiceV4AttemptGuard).
+                    val attemptMs = minOf(ATTEMPT_CAP_MS, remainingMs - ATTEMPT_RESERVE_MS)
+                    attemptMs to attemptMs
+                } else {
+                    LEGACY_CONNECT_TIMEOUT_MS to LEGACY_READ_TIMEOUT_MS
+                }
+
+                posts++
+                val result = post(current, connectTimeoutMs, readTimeoutMs)
+                finalReply = result.reply
+                val recordMs = if (result.ok) result.elapsedMs.toDouble() else 0.0
+                val businessError = result.businessError
+                if (result.ok) {
+                    succeeded = true
+                    pool.record(domain, recordMs, true, 200, true, null, false, clockMs())
+                    break
+                }
+                if (result.gotResponse && result.httpStatus == 200 && !businessError.isNullOrBlank()) {
+                    pool.record(domain, 0.0, false, 200, true, businessError, false, clockMs())
+                    when (businessError) {
+                        "target_voice_session_not_found", "voice_temp_reused" -> {
+                            terminal = businessError == "voice_temp_reused"
+                            break
+                        }
+                        "target_voice_session_closed", "session_conflict", "pool_full", "no_route", "unavailable" -> continue
+                        else -> break
+                    }
+                } else {
+                    pendingTransportFailures += domain to result
+                }
             }
+            pendingTransportFailures.forEach { (domain, result) ->
+                pool.record(
+                    domain = domain,
+                    ms = 0.0,
+                    ok = false,
+                    httpStatus = result.httpStatus,
+                    gotResponse = result.gotResponse,
+                    businessError = null,
+                    frameHadOtherSuccess = succeeded,
+                    nowMs = clockMs(),
+                )
+            }
+        } finally {
+            if (previousFrame == null) frameInScope.remove() else frameInScope.set(previousFrame)
         }
 
-        pendingTransportFailures.forEach { (domain, result) ->
-            pool.record(
-                domain = domain,
-                ms = 0.0,
-                ok = false,
-                httpStatus = result.httpStatus,
-                gotResponse = result.gotResponse,
-                businessError = null,
-                frameHadOtherSuccess = succeeded,
-                nowMs = clockMs(),
-            )
-        }
         return FrameResult(succeeded, terminal, posts, finalReply)
     }
 

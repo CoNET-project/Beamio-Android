@@ -18,21 +18,30 @@ internal object VoiceV4CalleeRelays {
 
     private fun norm(value: String) = value.replace("\r", "").trim()
 
-    /** Nodes that are label-valid, not on an excluded IP, and not serving an excluded mailbox armor. */
+    /**
+     * Nodes that are label-valid, not on an excluded IP, not serving an excluded mailbox armor, and not sharing an excluded
+     * node's key ID (its domain). A node on another IP with a mailbox's domain is that mailbox too.
+     */
     fun eligible(nodes: List<BeamioVoiceV3.Relay>, excludeIps: Set<String>, excludeArmors: List<String>): List<BeamioVoiceV3.Relay> {
         val avoid = excludeArmors.map(::norm).filter { it.isNotEmpty() }.toSet()
-        return nodes.filter { relayLabel.matches(it.domain) && it.ip !in excludeIps && norm(it.armor) !in avoid }
+        val excludedKeyIds = nodes.filter { it.ip in excludeIps || norm(it.armor) in avoid }
+            .map { it.domain.uppercase() }.toSet()
+        return nodes.filter {
+            relayLabel.matches(it.domain) && it.ip !in excludeIps && norm(it.armor) !in avoid &&
+                it.domain.uppercase() !in excludedKeyIds
+        }
     }
 
     /**
-     * Two picks from the eligible pool, voice first then video, warm nodes preferred. Null when the pool is empty.
-     * Returns **OpenPGP public armors** (B6 `relayArmor`), not domain/keyID labels — AcceptFactory and offer auth
-     * sign the armor; Port/listen still resolve keyID via [VoiceV4RelayKeyIds].
+     * Two picks from the eligible pool, voice first then video. Each pick takes a warm node first, else one live probe
+     * ([BeamioVoiceV3.RelayNodes.liveOne]); null when neither finds a node. Returns **OpenPGP public armors** (`relayArmor`),
+     * not domain/keyID labels — AcceptFactory and offer auth sign the armor; Port/listen still resolve keyID via [VoiceV4RelayKeyIds].
      */
     fun choose(nodes: List<BeamioVoiceV3.Relay>, excludeIps: Set<String>, excludeArmors: List<String>,
                warm: Collection<String>): Pair<String, String>? {
         val pool = eligible(nodes, excludeIps, excludeArmors)
-        fun pick() = pool.filter { it.ip in warm }.randomOrNull() ?: pool.randomOrNull()
+        val warmIps = warm.toSet()
+        fun pick() = pool.filter { it.ip in warmIps }.randomOrNull() ?: BeamioVoiceV3.RelayNodes.liveOne(pool, excludeIps)
         val voice = pick() ?: return null
         val video = pick() ?: return null
         return voice.armor to video.armor

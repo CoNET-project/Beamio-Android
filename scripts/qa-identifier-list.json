@@ -41,7 +41,7 @@
     "files": [
       {
         "path": "app/build.gradle.kts",
-        "sha256": "17bd69df3b914ab888c537d07563e84ac35e4a2e74873945e1e8c55c7e4e2f59",
+        "sha256": "aabeb70657ba6b166b2159c3a79711b974b495159fd579a53fbd70a4a770e033",
         "reason": "detection gradle: loads GATE tokens from identifier list to refuse QA -P inputs in verifyShellPwaVersion (present at baseline 6033eda); not a QA build mode switch; also invokes the frozen-source checker and its controls before formal release/store builds",
         "entries": [
           {
@@ -111,7 +111,7 @@
       },
       {
         "path": "app/src/test/java/com/beamio/app/ChatSdkLockTest.kt",
-        "sha256": "5749f59779b532aaf7c50de3fafb44392774bb01becf76899895327d32295f90",
+        "sha256": "d57b0f366ed6b525e026cb440ef7ffc95cd0446df82fc93cea02923365e1d30b",
         "reason": "negative assertion test: chat SDK lock path must not accept chat_sdk_qa",
         "entries": [
           {

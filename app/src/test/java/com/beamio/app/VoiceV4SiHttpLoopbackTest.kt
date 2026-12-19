@@ -2,7 +2,9 @@ package com.beamio.app
 
 import org.json.JSONObject
 import org.junit.Assert.*
+import org.junit.After
 import org.junit.Assume.assumeTrue
+import org.junit.Before
 import org.junit.Test
 import java.net.HttpURLConnection
 import java.net.URI
@@ -12,6 +14,9 @@ import java.util.concurrent.TimeUnit
 
 /** Starts against scripts/voice-v4-si-local.cjs, which loads original SI voiceForward.ts. */
 class VoiceV4SiHttpLoopbackTest {
+    @Before fun httpsAddressesOnly() = RelayHttpTestSeams.httpsOnly()
+    @After fun restoreSeams() = RelayHttpTestSeams.reset()
+
     @Test fun twoDirectionsTraverseRealLocalHttpSseAndOriginalSiFunctions() {
         val portNumber = System.getenv("V4_SI_TEST_PORT")?.toIntOrNull()
         assumeTrue("V4_SI_TEST_PORT is required for the isolated SI run", portNumber != null)

@@ -9,12 +9,12 @@ import network.conet.chat.BeamioConetChatSignBroker
 import network.conet.chat.BeamioOpenPgpHost
 import network.conet.chat.BeamioSiCipherPost
 import network.conet.chat.BeamioSiEndpoint
-import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.security.SecureRandom
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Voice protocol v3: paid temporary channels (wire spec: CoNET-SI `voiceForward.ts`,
@@ -243,55 +243,102 @@ object BeamioVoiceV3 {
 
     object RelayNodes {
         private val lock = Any()
-        @Volatile private var cache: List<Relay>? = null
-        @Volatile private var dir: File? = null
+        /** Legacy web-written cache file, deleted once on the first attach. */
+        private const val LEGACY_FILE = "beamio-voice-relays.json"
+        /** The SDK-verified table is refreshed at most this often. */
+        private const val TABLE_TTL_MS = 30_000L
+        /** An empty table is not a normal table: it is retried after this, not after [TABLE_TTL_MS] (first install). */
+        private const val EMPTY_RETRY_MS = 1_000L
+        /** One published table, with the time it was loaded. */
+        private class Snapshot(val relays: List<Relay>, val loadedAtMs: Long)
+        @Volatile private var snapshot: Snapshot? = null
+        /** True while the one background refresh runs; no second refresh starts meanwhile. */
+        private val refreshing = AtomicBoolean(false)
+        @Volatile private var legacyRemoved = false
+        /** Injection points for unit tests: the clock, and the table loader (null means [BeamioChatPgpStore.loadSiNodes]). */
+        @Volatile internal var clock: () -> Long = System::currentTimeMillis
+        @Volatile internal var loader: ((Context) -> List<BeamioChatPgpStore.SiNode>)? = null
 
         fun attach(context: Context) {
             val app = context.applicationContext
             appContext = app
-            dir = app.filesDir
+            if (!legacyRemoved) {
+                legacyRemoved = true
+                runCatching { File(app.filesDir, LEGACY_FILE).delete() }
+            }
         }
 
-        private fun file(): File? = dir?.let { File(it, "beamio-voice-relays.json") }
+        /**
+         * Relays from the SDK-verified node table ([BeamioChatPgpStore.loadSiNodes]). A row needs a route key and a valid
+         * domain; a row without a key never becomes a relay, because the wrap needs the key.
+         */
+        internal fun relaysFrom(nodes: List<BeamioChatPgpStore.SiNode>): List<Relay> = nodes.mapNotNull { n ->
+            val ip = BeamioSiCipherPost.normalizeIp(n.ip) ?: return@mapNotNull null
+            val domain = n.domain.trim()
+            val armor = n.armoredPublicKey
+            if (BeamioSiEndpoint.host(domain) == null || !armor.contains("BEGIN PGP PUBLIC KEY")) null
+            else Relay(domain.uppercase(), ip, armor)
+        }
 
+        /**
+         * Bridge nudge (`setNativeVoiceRelayNodes`): the page's list is ignored. Nothing is stored or written; only the
+         * SDK refreshes its verified table. The kick is asynchronous and the SDK writes its table later, so the
+         * table is not reset here: a read before that write would publish the old table as fresh for [TABLE_TTL_MS].
+         * The new table is picked up at the next TTL refresh after the SDK writes it.
+         */
+        @Suppress("UNUSED_PARAMETER")
         fun saveFromBridge(context: Context, json: String) {
             attach(context)
-            val rows = runCatching { JSONObject(json).optJSONArray("nodes") }.getOrNull() ?: return
-            val out = mutableListOf<Relay>()
-            for (i in 0 until rows.length()) {
-                val n = rows.optJSONObject(i) ?: continue
-                val ip = BeamioSiCipherPost.normalizeIp(n.optString("ip")) ?: continue
-                val domain = n.optString("domain")
-                val armor = n.optString("armor")
-                if (BeamioSiEndpoint.host(domain) == null || !armor.contains("BEGIN PGP PUBLIC KEY")) continue
-                out.add(Relay(domain.uppercase(), ip, armor))
-            }
-            if (out.isEmpty()) return
-            synchronized(lock) { cache = out }
-            val arr = JSONArray()
-            out.forEach { arr.put(JSONObject().put("ip", it.ip).put("domain", it.domain).put("armor", it.armor)) }
-            runCatching { file()?.writeText(arr.toString()) }
-            Log.i(TAG, "relay nodes cached n=${out.size}")
+            BeamioGuardianRoster.kick(context.applicationContext)
         }
 
+        /**
+         * The current relays. A published table is returned at once, even when stale. A stale table (older than
+         * [TABLE_TTL_MS], an empty one older than [EMPTY_RETRY_MS], or one loaded at a later clock time, which means
+         * the clock went back) also starts one background refresh, and never a second one at the same time. Only the
+         * first read, with no table published yet, loads synchronously. The media path calls this every frame, so a
+         * frame never waits for a table load.
+         */
         fun all(): List<Relay> {
-            cache?.let { return it }
+            val current = snapshot ?: return readFirst()
+            val age = clock() - current.loadedAtMs
+            val expired = if (current.relays.isEmpty()) age >= EMPTY_RETRY_MS else age >= TABLE_TTL_MS
+            val stale = age < 0 || expired
+            if (stale) startRefresh()
+            return current.relays
+        }
+
+        private fun readFirst(): List<Relay> {
             synchronized(lock) {
-                cache?.let { return it }
-                val text = runCatching { file()?.readText() }.getOrNull() ?: return emptyList()
-                val arr = runCatching { JSONArray(text) }.getOrNull() ?: return emptyList()
-                val loaded = (0 until arr.length()).mapNotNull { i ->
-                    val o = arr.optJSONObject(i) ?: return@mapNotNull null
-                    val domain = o.optString("domain")
-                    val ip = BeamioSiCipherPost.normalizeIp(o.optString("ip")) ?: return@mapNotNull null
-                    val armor = o.optString("armor")
-                    if (BeamioSiEndpoint.host(domain) == null || !armor.contains("BEGIN PGP PUBLIC KEY")) null
-                    else Relay(domain.uppercase(), ip, armor)
-                }
-                cache = loaded
+                snapshot?.let { return it.relays }
+                val ctx = appContext ?: return emptyList()
+                val loaded = load(ctx)
+                snapshot = Snapshot(loaded, clock())
                 return loaded
             }
         }
+
+        private fun startRefresh() {
+            if (!refreshing.compareAndSet(false, true)) return
+            val ctx = appContext
+            if (ctx == null) {
+                refreshing.set(false)
+                return
+            }
+            Thread({
+                try {
+                    val loaded = load(ctx)
+                    synchronized(lock) { snapshot = Snapshot(loaded, clock()) }
+                } catch (_: Exception) {
+                    // Keep the table already published; the next stale read tries again.
+                } finally {
+                    refreshing.set(false)
+                }
+            }, "relay-table-refresh").apply { isDaemon = true }.start()
+        }
+
+        private fun load(ctx: Context): List<Relay> =
+            relaysFrom(loader?.invoke(ctx) ?: BeamioChatPgpStore.loadSiNodes(ctx))
 
         fun node(domain: String): Relay? {
             val want = domain.uppercase()
@@ -300,13 +347,27 @@ object BeamioVoiceV3 {
 
         private fun norm(s: String) = s.replace("\r", "").trim()
 
-        /** A random relay that is none of [excludeIps] and serves none of [excludeArmors]. */
+        /**
+         * One relay from [pool]: a warm node first (no probe), else one live probe through the SDK ([BeamioSiCipherPost.getRandomNode]).
+         * Null when the pool is empty or nothing answers. Never returns a node that was not probed or warm.
+         */
+        internal fun liveOne(pool: List<Relay>, excludeIps: Set<String>): Relay? {
+            if (pool.isEmpty()) return null
+            val warm = network.conet.chat.BeamioEntryPool.warmIps()
+            pool.filter { it.ip in warm }.randomOrNull()?.let { return it }
+            val probed = BeamioSiCipherPost.getRandomNode(
+                pool.map { BeamioChatPgpStore.SiNode(it.ip, it.domain, "", it.armor) },
+                excludeIps,
+            ) ?: return null
+            val ip = BeamioSiCipherPost.normalizeIp(probed.ip) ?: return null
+            return pool.firstOrNull { it.ip == ip }
+        }
+
+        /** A relay that is none of [excludeIps] and serves none of [excludeArmors]. Warm first, then one live probe. */
         fun pick(excludeIps: Set<String>, excludeArmors: List<String>): Relay? {
             val avoid = excludeArmors.map { norm(it) }.filter { it.isNotEmpty() }.toSet()
             val pool = all().filter { it.ip !in excludeIps && norm(it.armor) !in avoid }
-            // Prefer a relay the SDK pool saw alive lately (answers at once); still random.
-            val warm = network.conet.chat.BeamioEntryPool.warmIps()
-            return pool.filter { it.ip in warm }.randomOrNull() ?: pool.randomOrNull()
+            return liveOne(pool, excludeIps)
         }
 
         /** IPs of the nodes serving [routeArmor] (a mailbox). */
