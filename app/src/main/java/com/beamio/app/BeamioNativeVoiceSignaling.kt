@@ -94,7 +94,7 @@ object BeamioNativeVoiceSignaling {
     }
 
     fun rememberOffer(incoming: BeamioVoiceOfferIdentity.ResolvedIdentity) {
-        if (incoming.callId.isBlank() || !incoming.answerable) return
+        if (incoming.callId.isBlank() || !incoming.cacheable) return
         val resolved = incoming
         // Only a shell-verified offer contributes the caller's verified from to the title source.
         if (resolved.verified) VerifiedCallerRegistry.put(resolved.callId, resolved.sessionId, resolved.callerEoa)

@@ -41,7 +41,7 @@
     "files": [
       {
         "path": "app/build.gradle.kts",
-        "sha256": "bfb5ec99f391f651c81adb66ebb1ffef4510968129ec98e459a85e8f23187857",
+        "sha256": "d4fc79c84d26451f108fc4b7b1dd0d247433054a103f63a04fbaaa085c5ab404",
         "reason": "detection gradle: loads GATE tokens from identifier list to refuse QA -P inputs in verifyShellPwaVersion (present at baseline 6033eda); not a QA build mode switch; also invokes the frozen-source checker and its controls before formal release/store builds",
         "entries": [
           {

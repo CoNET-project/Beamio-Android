@@ -48,6 +48,8 @@ internal class ChatStartCore(
      */
     fun onPageAck(command: String, ack: JSONObject, expectedReqId: String?) {
         val key = ChatStartKeys.startKey(command, ack, expectedReqId) ?: return
+        // An ok pwaWalletSync ack that the shell accepted: a qualified mnemonic reached this process (VC202 plan A).
+        port.noteMnemonicAccepted()
         startOnce(scoped(key))
     }
 
@@ -68,7 +70,10 @@ internal class ChatStartCore(
     /** Submits the start for [key] unless it was already acted on. Returns true when it was submitted. */
     private fun startOnce(key: String): Boolean {
         if (!gate.claim(key)) return false
-        port.runOffMain { port.startFromStore(REASON_ACK) }
+        port.runOffMain {
+            // A start the SDK did not report gives the key back, so the next trigger may start again (VC202 plan C).
+            if (port.startFromStore(REASON_ACK)) port.replayPendingPushBind() else gate.release(key)
+        }
         return true
     }
 
@@ -82,10 +87,13 @@ internal class ChatStartCore(
             var started = false
             try {
                 val eoa = port.storedEoa().trim().lowercase()
-                if (VoiceV4Wire.address.matches(eoa)) started = port.startFromStore(REASON_COLD)
+                val legal = VoiceV4Wire.address.matches(eoa)
+                port.noteStoredEoaLegal(legal)
+                if (legal) started = port.startFromStore(REASON_COLD)
             } finally {
                 retry.recordResult(started)
             }
+            if (started) port.replayPendingPushBind()
         }
     }
 
@@ -114,4 +122,13 @@ internal interface ChatStartPort {
 
     /** The SDK's `startFromStore(reason)`. True only when the SDK reports the start; a failure is logged and gives false. */
     fun startFromStore(reason: String): Boolean
+
+    /** Records whether the stored eoa is a legal address (VC202 plan A signal). Default: nothing. */
+    fun noteStoredEoaLegal(legal: Boolean) {}
+
+    /** Records that an ok pwaWalletSync ack was accepted by the shell (VC202 plan A signal). Default: nothing. */
+    fun noteMnemonicAccepted() {}
+
+    /** Replays the pending bindPushIdentity after a successful start (VC202 plan A replay). Default: nothing. */
+    fun replayPendingPushBind() {}
 }

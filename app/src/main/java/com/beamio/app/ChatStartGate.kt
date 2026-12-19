@@ -19,6 +19,12 @@ internal class StartOnceGate(private val capacity: Int = 64) {
         seen[key] = true
         return true
     }
+
+    /** Gives [key] back after its start was not reported, so the next trigger may start again (VC202 plan C). */
+    @Synchronized
+    fun release(key: String) {
+        seen.remove(key)
+    }
 }
 
 /**

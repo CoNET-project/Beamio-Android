@@ -28,8 +28,7 @@ object ShellNoKeyGate {
         "clearOfflineChatAlerts", "notifyBackgroundChat",
         // PGP material
         "postPgpCiphertext", // setNativeChatPgpSecrets removed
-        // node configuration
-        "setNativeVoiceRelayNodes", "setNativeSiNodeRoster",
+        // node configuration: setNativeVoiceRelayNodes and setNativeSiNodeRoster moved out of the gate by vc202 B (approved 2026-12-18)
         // signing reply, push binding
         "chatModuleSignResponse", "bindPushIdentity",
         // scanRecoveryQr removed from the shell
@@ -59,7 +58,8 @@ object ShellNoKeyGate {
         if (entry !in GATED) return null
         if (backend.sessionReady() == true) return null
         return when {
-            backend.hasKey() == false -> NO_KEY
+            // VC202 plan A: a shell signal (accepted mnemonic or legal stored eoa) is a key for the gate; no key means onboarding.
+            backend.hasKey() == false -> if (NativeMnemonicAcceptance.hasKeySignal()) NOT_READY else NO_KEY
             backend.hasKey() == true && backend.sessionReady() == false -> NOT_READY
             else -> null
         }

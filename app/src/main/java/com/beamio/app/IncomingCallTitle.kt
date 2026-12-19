@@ -12,8 +12,25 @@ object IncomingCallTitle {
     fun title(verifiedAddress: String): String =
         if (verifiedAddress.isBlank()) "" else BeamioVoiceOfferIdentity.shortAddress(verifiedAddress.trim())
 
-    /** Title for a call from its verified address (blank when unknown; the caller then uses its default). */
-    fun forCall(callId: String, sessionId: String): String = title(VerifiedCallerRegistry.addressFor(callId, sessionId))
+    /**
+     * Title for a call (blank when unknown; the caller then uses its default). The verified exact-address BeamioTag
+     * wins once adopted (vc202 F); before that, the verified address short form.
+     */
+    fun forCall(callId: String, sessionId: String): String =
+        VerifiedCallerRegistry.tagFor(callId, sessionId).ifBlank {
+            title(VerifiedCallerRegistry.addressFor(callId, sessionId))
+        }
+
+    /**
+     * vc202 F: the exact-address BeamioTag becomes the title only while the call still rings. The claimed tag from a
+     * push payload never comes through here; it stays the labelled secondary line. Returns true when adopted.
+     */
+    fun adoptVerifiedTag(callId: String, sessionId: String, tag: String, stillRinging: Boolean): Boolean {
+        val t = tag.trim()
+        if (!stillRinging || t.isEmpty() || (callId.isBlank() && sessionId.isBlank())) return false
+        VerifiedCallerRegistry.putTag(callId, sessionId, t)
+        return true
+    }
 
     /** Secondary line: the labelled claimed tag, or null when there is none. */
     fun secondary(claimedTag: String): String? =
@@ -27,6 +44,8 @@ object IncomingCallTitle {
  */
 object VerifiedCallerRegistry {
     private val byKey = java.util.concurrent.ConcurrentHashMap<String, String>()
+    /** The verified exact-address BeamioTag per call (vc202 F); never a push-payload claimed tag. */
+    private val tagByKey = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val ADDRESS = Regex("^0x[0-9a-f]{40}$")
 
     fun put(callId: String, sessionId: String, from: String) {
@@ -40,8 +59,22 @@ object VerifiedCallerRegistry {
     fun addressFor(callId: String, sessionId: String): String =
         byKey[callId] ?: byKey[sessionId] ?: ""
 
+    /** Records the verified exact-address tag for the call (vc202 F). */
+    fun putTag(callId: String, sessionId: String, tag: String) {
+        val t = tag.trim()
+        if (t.isEmpty()) return
+        if (callId.isNotBlank()) tagByKey[callId] = t
+        if (sessionId.isNotBlank()) tagByKey[sessionId] = t
+    }
+
+    /** The verified tag for the call, or "" when none has been adopted. */
+    fun tagFor(callId: String, sessionId: String): String =
+        tagByKey[callId] ?: tagByKey[sessionId] ?: ""
+
     fun remove(callId: String, sessionId: String) {
         if (callId.isNotBlank()) byKey.remove(callId)
         if (sessionId.isNotBlank()) byKey.remove(sessionId)
+        if (callId.isNotBlank()) tagByKey.remove(callId)
+        if (sessionId.isNotBlank()) tagByKey.remove(sessionId)
     }
 }

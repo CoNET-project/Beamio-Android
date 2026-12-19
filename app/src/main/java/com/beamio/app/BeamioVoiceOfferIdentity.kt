@@ -59,6 +59,13 @@ object BeamioVoiceOfferIdentity {
             get() = proto == 3 &&
                 callerPgpArmored.contains("BEGIN PGP PUBLIC KEY") &&
                 callerRouteArmored.contains("BEGIN PGP PUBLIC KEY")
+
+        /**
+         * Worth caching for the peer of its end frame (VC202 plan D): an answerable v3 offer, or a shell-verified v4 offer
+         * from the push wake. An unverified offer is never cacheable.
+         */
+        val cacheable: Boolean
+            get() = answerable || (verified && proto == 4)
     }
 
     /** base64 armored public key → armor, or "" when absent / not a public key. */
@@ -195,8 +202,9 @@ object BeamioVoiceOfferIdentity {
                     }
                     OfferRoute.CONTINUE -> {
                         identity = resolved
+                        // VC202 plan D: a verified v4 push offer is cached too, so the peer of its end frame is known. It does not ring here.
+                        if (resolved.cacheable) BeamioNativeVoiceSignaling.rememberOffer(resolved)
                         if (resolved.answerable) {
-                            BeamioNativeVoiceSignaling.rememberOffer(resolved)
                             // The push already rang this device: wake receipt to the caller.
                             BeamioNativeVoiceSignaling.sendRingingIfNeeded(app, resolved)
                         }

@@ -190,13 +190,16 @@ internal object VoiceV4ColdOffer {
             main.post {
                 // F5: only the call that is still the held one refreshes its banner, overlay and page. A result for an
                 // answered, declined, cancelled or ended call, or for a pair that is not the held call, is dropped.
-                if (BeamioTelecomService.isIncomingClosed(callId, sessionId) ||
-                    !MainActivity.ownsVoiceV4(callId, sessionId)) {
+                val ringing = !BeamioTelecomService.isIncomingClosed(callId, sessionId) &&
+                    MainActivity.ownsVoiceV4(callId, sessionId)
+                if (!IncomingCallTitle.adoptVerifiedTag(callId, sessionId, tag, ringing)) {
                     android.util.Log.i("BeamioVoiceCall", "Caller tag DROP")
                     return@post
                 }
                 android.util.Log.i("BeamioVoiceCall", "Caller tag HIT")
-                BeamioTelecomService.showIncomingCallNotification(app, callId, caller, "", sessionId, claimedTag = tag)
+                // vc202 F: the verified tag is the title (IncomingCallTitle.forCall), so it is not repeated as a labelled line.
+                BeamioTelecomService.showIncomingCallNotification(app, callId, caller, "", sessionId)
+                InCallActivity.refreshIdentityIfShowing(callId, sessionId, tag = tag, address = caller)
             }
         }
     }

@@ -30,7 +30,8 @@ class NativeKeyImportTest {
         "prepareSystemCall", "cancelPreparedSystemCall", "startSystemCall", "reportIncomingSystemCall", "endSystemCall",
         "voiceV4AcceptReceived", "voiceV4ResumeAnswer", "voiceV4Hangup", "voiceV4CreateOffer", "voiceV4DecryptInner",
         "clearOfflineChatAlerts", "notifyBackgroundChat", "postPgpCiphertext", // setNativeChatPgpSecrets removed
-        "setNativeVoiceRelayNodes", "setNativeSiNodeRoster", "chatModuleSignResponse", "bindPushIdentity",
+        // setNativeVoiceRelayNodes and setNativeSiNodeRoster moved out of the gate by vc202 B (approved 2026-12-18)
+        "chatModuleSignResponse", "bindPushIdentity",
         "registerPushDeviceHttp", "saveRecoveryQrToPhotos", "scanRecoveryQr",
         // (2026-11-14): call-related entries added to the gate
         "notifyVoiceMicReady", "queryIncomingCallOutcome", "startNativeVoiceMic", "cacheCallerAvatars",
@@ -87,8 +88,9 @@ class NativeKeyImportTest {
                 continue
             }
             // postPgpCiphertext also passes its payload so the refusal can echo requestId.
+            // bindPushIdentity passes its payload so a not_ready refusal can be replayed (vc202 A).
             assertTrue(e, first == "if (shellNoKey(\"$e\")) return" || first == "if (shellNoKey(\"$e\")) return false" ||
-                (e == "postPgpCiphertext" && first == "if (shellNoKey(\"$e\", json)) return"))
+                ((e == "postPgpCiphertext" || e == "bindPushIdentity") && first == "if (shellNoKey(\"$e\", json)) return"))
         }
         println("EVIDENCE gate-first-statement entries=${ShellNoKeyGate.GATED.size}")
     }

@@ -778,7 +778,7 @@ class InCallActivity : ComponentActivity() {
             return
         }
         if (!InCallScreenModel.isConnected()) {
-            val prepared = InCallScreenModel.isPrepared()
+            val prepared = InCallScreenModel.isPrepared() || InCallScreenModel.isIncomingConnecting()
             val wake = if (prepared) InCallScreenModel.PeerWake.WAITING else InCallScreenModel.peerWake()
             val calling = InCallScreenModel.prepareError().ifEmpty {
                 getString(
@@ -876,6 +876,15 @@ class InCallActivity : ComponentActivity() {
             val activity = instance?.get() ?: return
             if (activity.isFinishing) return
             activity.runOnUiThread { activity.applyPeerVideoFrame(bitmap) }
+        }
+
+        /**
+         * vc202: NEEDS_UNLOCK collapses a connecting window through the existing minimize path (minimizeCall), so the
+         * app's unlock entry is not covered. The call is not ended. Nothing happens when no such window is showing.
+         */
+        fun minimizeIncomingConnecting(callId: String, sessionId: String) {
+            if (!InCallScreenModel.isIncomingConnecting() || !InCallScreenModel.matches(callId, sessionId)) return
+            instance?.get()?.takeIf { !it.isFinishing }?.minimizeCall()
         }
 
         fun present(

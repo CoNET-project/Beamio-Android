@@ -2,6 +2,7 @@ package com.beamio.app
 
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -105,6 +106,8 @@ class ColdOfferUnadoptedAnswerTest {
         val body = cold.substringAfter("fun refreshVerifiedTag(").substringBefore("\n    }\n")
         assertTrue(body.contains("BeamioCallerAvatarStore.tagFor(app, caller)"))
         assertTrue(body.contains("BeamioVoiceOfferIdentity.fetchExactTag(caller)"))
-        assertTrue(body.contains("showIncomingCallNotification(app, callId, caller, \"\", sessionId, claimedTag = tag)"))
+        assertTrue(body.contains("IncomingCallTitle.adoptVerifiedTag(callId, sessionId, tag, ringing)"))
+        assertTrue(body.contains("showIncomingCallNotification(app, callId, caller, \"\", sessionId)"))
+        assertFalse(body.contains("claimedTag = tag"))
     }
 }

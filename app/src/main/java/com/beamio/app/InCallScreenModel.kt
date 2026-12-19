@@ -17,6 +17,8 @@ object InCallScreenModel {
     private val speakerFlag = AtomicBoolean(false)
     /** False while an outgoing call is still ringing (dialer, before Accept). */
     private val connectedFlag = AtomicBoolean(true)
+    /** vc202 E: incoming answer accepted, Call active not yet. Shown with the existing connecting line. */
+    private val incomingConnectingFlag = AtomicBoolean(false)
     private val state = AtomicReference(State())
 
     data class State(
@@ -37,6 +39,21 @@ object InCallScreenModel {
     fun isSpeakerOn(): Boolean = speakerFlag.get()
 
     fun isConnected(): Boolean = connectedFlag.get()
+
+    fun isIncomingConnecting(): Boolean = incomingConnectingFlag.get()
+
+    /**
+     * vc202 E: the callee tapped Answer. The in-call window opens at once in the connecting state, before Call active.
+     * Reuses the live state and the existing connecting line. Returns true when the state changed.
+     */
+    fun beginIncomingConnecting(callId: String, sessionId: String, address: String): Boolean {
+        if (callId.isBlank() && sessionId.isBlank()) return false
+        if (matches(callId, sessionId)) return false
+        begin(callId, sessionId, "", address)
+        connectedFlag.set(false)
+        incomingConnectingFlag.set(true)
+        return true
+    }
 
     /**
      * Dialer wake receipt: RINGING once the callee's device sends
@@ -73,6 +90,8 @@ object InCallScreenModel {
         ) previous.tag else ""
         preparedId.set("")
         begin(callId, sessionId, tag = preparedTag, address = address, presentImmediately = true)
+        // vc202 E: an outgoing dial is never the incoming connecting state, also for the same call id.
+        incomingConnectingFlag.set(false)
         if (!sameLiveCall) {
             connectedFlag.set(false)
             peerWake.set(PeerWake.WAITING)
@@ -160,6 +179,8 @@ object InCallScreenModel {
         // begin() keeps old ids when the new ones are blank; a prepared screen has none.
         state.set(state.get().copy(callId = "", sessionId = ""))
         connectedFlag.set(false)
+        // vc202 E: a prepared dial is never the incoming connecting state.
+        incomingConnectingFlag.set(false)
         peerWake.set(PeerWake.WAITING)
         prepareError.set("")
         BeamioCallTonePlayer.resetForNewDial()
@@ -221,6 +242,7 @@ object InCallScreenModel {
         val current = state.get()
         if (callId.isNotBlank() && current.callId.isNotBlank() && callId != current.callId) return false
         connectedFlag.set(true)
+        incomingConnectingFlag.set(false)
         BeamioCallTonePlayer.stopRingback("connected")
         state.set(current.copy(answeredAtMs = System.currentTimeMillis()))
         android.util.Log.i("BeamioInCall", "outgoing connected callId=${current.callId.take(12)}")
@@ -278,6 +300,7 @@ object InCallScreenModel {
         state.set(next)
         if (!sameLiveCall) {
             connectedFlag.set(true)
+            incomingConnectingFlag.set(false)
             reconnectingFlag.set(false)
             connectionLostFlag.set(false)
             busyFlag.set(false)
@@ -357,6 +380,7 @@ object InCallScreenModel {
         BeamioCallTonePlayer.stopBusy("screen closed")
         presentedFlag.set(false)
         connectedFlag.set(true)
+        incomingConnectingFlag.set(false)
         prepareError.set("")
         reconnectingFlag.set(false)
         connectionLostFlag.set(false)

@@ -241,6 +241,17 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        /**
+         * vc202 E: the in-call window opens in the connecting state for an answered incoming call: cold ACCEPTED, and the
+         * hot or cold ALLOW verdict. The peer is the verified address only. Idempotent: a live matching call is left alone.
+         */
+        internal fun presentIncomingConnecting(context: Context, callId: String, sessionId: String) {
+            val peer = VerifiedCallerRegistry.addressFor(callId, sessionId)
+            if (InCallScreenModel.beginIncomingConnecting(callId, sessionId, peer)) {
+                InCallActivity.present(context, callId, sessionId, "", peer)
+            }
+        }
+
         internal fun onVoiceV4SystemAction(
             context: Context, action: String, callId: String, sessionId: String, answerAccepted: () -> Unit = {},
         ): Boolean {
@@ -263,6 +274,8 @@ class MainActivity : ComponentActivity() {
                         VoiceV4ColdOfferSlot.Answer.ACCEPTED -> {
                             // The held intent stays in the cold slot until the page can register it.
                             answerAccepted()
+                            // vc202 E: the in-call window opens at Answer in the connecting state, not at Call active.
+                            presentIncomingConnecting(context, callId, sessionId)
                             adoptColdVoiceV4()
                         }
                         VoiceV4ColdOfferSlot.Answer.NOT_PENDING -> {
@@ -778,7 +791,8 @@ class MainActivity : ComponentActivity() {
         android.util.Log.i("BeamioVoiceCall", "Answer authorization verdict=${verdict?.name ?: "NONE"}")
         when (VoiceV4AnswerPresentation.afterRegistration(VoiceV4AnswerPresentation.Registration.REGISTERED, verdict)) {
             VoiceV4AnswerPresentation.Step.CLOSE_AND_FOREGROUND -> closeIncomingAndRaise(callId, sessionId)
-            VoiceV4AnswerPresentation.Step.KEEP_WAIT -> Unit
+            // vc202 E: ALLOW (KEEP_WAIT here only comes from ALLOW, PENDING never reaches this function).
+            VoiceV4AnswerPresentation.Step.KEEP_WAIT -> presentIncomingConnecting(applicationContext, callId, sessionId)
             VoiceV4AnswerPresentation.Step.END_EXPLICIT -> endAnswerExplicitly(callId, sessionId, AnswerFailure.ANSWER_EMPTY)
         }
     }
@@ -789,6 +803,8 @@ class MainActivity : ComponentActivity() {
         mainHandler.post {
             IncomingCallActivity.finishIfMatching(callId, sessionId)
             bringAppTaskForward(app)
+            // vc202: the call window shares this task, so it is collapsed (call stays live) to uncover the unlock entry.
+            InCallActivity.minimizeIncomingConnecting(callId, sessionId)
         }
     }
 
@@ -1268,6 +1284,11 @@ class MainActivity : ComponentActivity() {
 
     private fun shellNoKey(entry: String, payload: String = ""): Boolean {
         val code = ShellNoKeyGate.answer(entry) ?: return false
+        // vc202 A: a push identity refused as not_ready is kept in memory and replayed once the start succeeds.
+        // The payload is never logged.
+        if (entry == "bindPushIdentity" && code == ShellNoKeyGate.NOT_READY && payload.isNotBlank()) {
+            PendingPushIdentity.save(payload)
+        }
         // Fixed reason log for release builds too: entry name and refusal code only, never payloads.
         android.util.Log.i("BeamioShellGate", "entry=$entry code=$code")
         val reply = ShellNoKeyGate.refusalReply(entry, code, payload)
@@ -2131,7 +2152,7 @@ class MainActivity : ComponentActivity() {
          * Payload: JSON string `{ eoa, pgpKeyId? }`.
          */
         open fun bindPushIdentity(json: String) {
-            if (shellNoKey("bindPushIdentity")) return
+            if (shellNoKey("bindPushIdentity", json)) return
             runOnUiThread {
                 CashTreesPushRegistration.bindIdentityFromJson(this@MainActivity, json)
             }
@@ -2141,14 +2162,12 @@ class MainActivity : ComponentActivity() {
 
         /** Voice v3: route keys of all nodes (public), cached for picking relays. */
         open fun setNativeVoiceRelayNodes(json: String) {
-            if (shellNoKey("setNativeVoiceRelayNodes")) return
             val app = applicationContext
             Thread { BeamioVoiceV3.RelayNodes.saveFromBridge(app, json) }.start()
         }
 
         /** Persist Guardian IP roster without re-sending the user PGP private key. */
         open fun setNativeSiNodeRoster(json: String) {
-            if (shellNoKey("setNativeSiNodeRoster")) return
             val ok = BeamioChatPgpStore.upsertRoster(this@MainActivity, json)
             Log.i(TAG, "setNativeSiNodeRoster ok=$ok")
         }

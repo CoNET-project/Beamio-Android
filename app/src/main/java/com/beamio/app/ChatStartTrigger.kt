@@ -5,6 +5,8 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import network.conet.chat.BeamioChatPgpStore
+import com.beamio.app.nativekey.NativeMnemonicAcceptance
+import com.beamio.app.nativekey.ShellNoKeyGate
 import network.conet.chat.BeamioConetChatModule
 import org.json.JSONObject
 import java.util.concurrent.ExecutorService
@@ -98,5 +100,24 @@ internal object ChatStartTrigger {
             runCatching { BeamioConetChatModule.startFromStore(context, reason) }
                 .onFailure { Log.w(TAG, "startFromStore($reason) failed ${it.javaClass.simpleName}") }
                 .getOrDefault(false)
+
+        override fun noteStoredEoaLegal(legal: Boolean) {
+            NativeMnemonicAcceptance.storedEoaLegal = legal
+        }
+
+        override fun noteMnemonicAccepted() {
+            NativeMnemonicAcceptance.accepted = true
+        }
+
+        /**
+         * Replays the saved bindPushIdentity after a successful start. It goes through the same gate: a replay that is still
+         * refused keeps the payload for the next successful start.
+         */
+        override fun replayPendingPushBind() {
+            val json = PendingPushIdentity.peek() ?: return
+            if (ShellNoKeyGate.answer("bindPushIdentity") != null) return
+            PendingPushIdentity.clear()
+            postMain { CashTreesPushRegistration.bindIdentityFromJson(context, json) }
+        }
     }
 }
