@@ -1,6 +1,7 @@
 package com.beamio.app
 
 import android.content.Context
+import android.util.Log
 import network.conet.chat.BeamioChatPgpStore
 import network.conet.chat.BeamioEntryPool
 import network.conet.chat.BeamioSiCipherPost
@@ -12,6 +13,7 @@ import org.json.JSONObject
  * (uppercase, `^[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?$`). If no node is left, nothing is announced.
  */
 internal object VoiceV4CalleeRelays {
+    private const val TAG = "BeamioVoiceCall"
     private val relayLabel = Regex("^[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?$")
 
     private fun norm(value: String) = value.replace("\r", "").trim()
@@ -89,12 +91,17 @@ internal object VoiceV4CalleeRelays {
      */
     fun forCaller(app: Context, callerEoa: String, calleeEoa: String): Pair<String, String>? {
         BeamioVoiceV3.RelayNodes.attach(app)
+        val ownRoute = BeamioChatPgpStore.publicRouteForCallee(app, callerEoa.trim().lowercase())
+        ?: run { Log.i(TAG, "voiceV4 enum offerSub cause=route_own_missing"); return null }
         val secrets = BeamioChatPgpStore.load(app) ?: return null
-        if (!secrets.hasRoutePublic) return null
         val calleeRoute = BeamioAddressPgp.searchKey(calleeEoa)?.routePublicKeyArmored.orEmpty()
-        if (calleeRoute.isBlank()) return null
-        return selectFor(BeamioVoiceV3.RelayNodes.all(), secrets.routePublicKeyArmor, calleeRoute, secrets.mailboxIp,
+        if (calleeRoute.isBlank()) {
+            Log.i(TAG, "voiceV4 enum offerSub cause=callee_route_missing")
+            return null
+        }
+        return selectFor(BeamioVoiceV3.RelayNodes.all(), ownRoute, calleeRoute, secrets.mailboxIp,
             BeamioEntryPool.warmIps())
+        ?: run { Log.i(TAG, "voiceV4 enum offerSub cause=selection_missing"); null }
     }
 
     /**

@@ -5,6 +5,9 @@ import network.conet.chat.VoiceV4Wire as SdkWire
 import org.json.JSONObject
 import java.security.SecureRandom
 import java.util.concurrent.Executors
+import android.util.Log
+
+private const val TAG = "BeamioVoiceCall"
 
 /** Host-owned caller offer. No account or ephemeral private key is returned to the page. */
 internal class VoiceV4CallerOffer(
@@ -48,7 +51,10 @@ internal class VoiceV4CallerOffer(
                 val c = JSONObject(prepared.toString()).put("relayArmor", relayArmor)
                 val auth = JSONObject().put("from", eoa).put("validUntil", expires)
                 c.put("auth", auth)
-                val sig = api.sign(eoa, SdkWire.authCanonical(ids[0], ids[1], role, c)) ?: return null
+                val sig = api.sign(eoa, SdkWire.authCanonical(ids[0], ids[1], role, c)) ?: run {
+                    Log.i(TAG, "voiceV4 enum offerSub cause=sign_failed")
+                    return null
+                }
                 auth.put("sig", sig)
                 return c
             }
@@ -59,7 +65,11 @@ internal class VoiceV4CallerOffer(
                 .put("callId", ids[0]).put("sessionId", ids[1]).put("from", eoa).put("to", to)
                 .put("codec", "opus").put("createdAt", nowMs).put("expiresAt", expires)
                 .put("timestamp", nowMs).put("cv", cv).put("cV", cV)
-            offer.put("sig", api.sign(eoa, SdkWire.offerCanonical(offer)) ?: return null)
+            val offerSig = api.sign(eoa, SdkWire.offerCanonical(offer)) ?: run {
+                Log.i(TAG, "voiceV4 enum offerSub cause=sign_failed")
+                return null
+            }
+            offer.put("sig", offerSig)
             if (admission.offerError(offer, to, nowMs) != null) return null
             val call = ledger.openCaller(eoa, offer, nowMs) ?: return null
             synchronized(this) {

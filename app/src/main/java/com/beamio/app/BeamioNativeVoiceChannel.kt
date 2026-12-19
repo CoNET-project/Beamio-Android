@@ -674,7 +674,7 @@ object BeamioNativeVoiceChannel {
         val secrets = BeamioChatPgpStore.load(app) ?: return
         BeamioVoiceV3.RelayNodes.attach(app)
         val exclude = setOfNotNull(own.relay?.ip, BeamioSiCipherPost.normalizeIp(secrets.mailboxIp))
-        val avoid = listOf(secrets.routePublicKeyArmor, live.offer.callerRouteArmored)
+        val avoid = listOf(BeamioChatPgpStore.publicRouteForCallee(app, secrets.eoa.trim().lowercase()).orEmpty(), live.offer.callerRouteArmored)
         val next = BeamioVoiceV3.RelayNodes.pick(exclude, avoid) ?: return
         Log.w(TAG, "v3 ${if (video) "video" else "voice"} relay ${own.relay?.domain ?: "-"} did not answer; moving to ${next.domain}")
         val moved = if (video) v3.copy(ownVideo = own.copy(relay = next)) else v3.copy(ownVoice = own.copy(relay = next))

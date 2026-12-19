@@ -1,6 +1,9 @@
 package com.beamio.app
 
+import android.util.Log
 import org.json.JSONObject
+
+private const val TAG = "BeamioVoiceCall"
 
 /** Diagnostic lines of the V4 host: fixed fields only (site, cause, class names). Default is a no-op; MainActivity sets the sink. */
 internal object VoiceV4DiagLog {
@@ -83,11 +86,16 @@ internal class VoiceV4HostSession(
     private var readyAccount: String? = null
 
     @Synchronized fun ready(account: String): Boolean {
-        if (platform.account() != account || !VoiceV4Wire.address.matches(account)) return false
+        if (platform.account() != account || !VoiceV4Wire.address.matches(account)) {
+            Log.i(TAG, "voiceV4 enum runtime state=skip_no_account")
+            return false
+        }
         if (readyAccount != account) {
-            invalidate()
+            if (readyAccount != null) Log.i(TAG, "voiceV4 enum runtime state=cleared_by_account_change")
+            dropRuntime()
             ledger.setRuntimeReady(account, true)
             readyAccount = account
+            Log.i(TAG, "voiceV4 enum runtime state=ready_set")
         }
         platform.event(JSONObject().put("action", "voiceV4NativeReady").put("eoa", account).put("ready", true))
         replayUnlock()
@@ -95,6 +103,11 @@ internal class VoiceV4HostSession(
     }
 
     @Synchronized fun invalidate() {
+        if (readyAccount != null) Log.i(TAG, "voiceV4 enum runtime state=cleared_by_invalidate")
+        dropRuntime()
+    }
+
+    private fun dropRuntime() {
         current?.let { finish(it, "connection_lost", "invalidate", false) }
         readyAccount = null
         ledger.invalidateRuntime()
@@ -146,26 +159,58 @@ internal class VoiceV4HostSession(
 
     fun createOffer(reqId: Any, args: JSONObject): JSONObject {
         val ack = BeamioShellChannel.ack("voiceV4CreateOffer", reqId)
-        if (current != null || args.opt("eoa") != platform.account()) return refused(ack, "runtime_unavailable")
-        val eoa = args.opt("eoa") as? String ?: return refused(ack, "bad_request")
-        val to = args.opt("to") as? String ?: return refused(ack, "bad_request")
-        val relays = callerRelays(eoa, to) ?: return refused(ack, "offer_unavailable")
+        Log.i(TAG, "voiceV4 enum createOffer stage=entry")
+        if (current != null || args.opt("eoa") != platform.account()) return offerRuntimeUnavailable(ack)
+        val eoa = args.opt("eoa") as? String ?: return offerBadRequest(ack)
+        val to = args.opt("to") as? String ?: return offerBadRequest(ack)
+        val relays = callerRelays(eoa, to) ?: return offerUnavailable(ack)
         val signed = VoiceV4BridgeAction.createOffer(reqId, args, ledger, caller, clock(), relays)
-        if (signed.opt("ok") != true) return signed
+        if (signed.opt("ok") != true) {
+            when (signed.optString("error")) {
+                "runtime_unavailable" -> Log.i(TAG, "voiceV4 enum createOffer result=runtime_unavailable")
+                "bad_request" -> Log.i(TAG, "voiceV4 enum createOffer result=bad_request")
+                "offer_unavailable" -> Log.i(TAG, "voiceV4 enum createOffer result=offer_unavailable")
+                "duplicate_request" -> Log.i(TAG, "voiceV4 enum createOffer result=duplicate_request")
+                "stale_generation" -> Log.i(TAG, "voiceV4 enum createOffer result=stale_generation")
+                else -> Log.i(TAG, "voiceV4 enum createOffer result=other")
+            }
+            return signed
+        }
         val offer = signed.getJSONObject("result").getJSONObject("offer")
         val identity = JSONObject().put("callId", offer.getString("callId")).put("sessionId", offer.getString("sessionId"))
             .put("eoa", offer.getString("from")).put("generation", signed.getString("generation"))
-        val call = ledger.find(identity) ?: return refused(ack, "stale_generation")
+        val call = ledger.find(identity) ?: return offerStaleGeneration(ack)
         synchronized(this) {
             if (current != null || platform.account() != call.eoa || ledger.retainedOffer(call) == null) {
                 ledger.terminal(call, "local_hangup")
                 platform.markEnded(call)
                 caller.end(call)
-                return refused(ack, "runtime_unavailable")
+                return offerRuntimeUnavailable(ack)
             }
             retain(call, offer)
         }
+        Log.i(TAG, "voiceV4 enum createOffer result=ok")
         return signed
+    }
+
+    private fun offerRuntimeUnavailable(ack: JSONObject): JSONObject {
+        Log.i(TAG, "voiceV4 enum createOffer result=runtime_unavailable")
+        return refused(ack, "runtime_unavailable")
+    }
+
+    private fun offerBadRequest(ack: JSONObject): JSONObject {
+        Log.i(TAG, "voiceV4 enum createOffer result=bad_request")
+        return refused(ack, "bad_request")
+    }
+
+    private fun offerUnavailable(ack: JSONObject): JSONObject {
+        Log.i(TAG, "voiceV4 enum createOffer result=offer_unavailable")
+        return refused(ack, "offer_unavailable")
+    }
+
+    private fun offerStaleGeneration(ack: JSONObject): JSONObject {
+        Log.i(TAG, "voiceV4 enum createOffer result=stale_generation")
+        return refused(ack, "stale_generation")
     }
 
     @Synchronized fun dial(args: JSONObject): String? {

@@ -742,13 +742,43 @@ class MainActivity : ComponentActivity() {
         },
         callerRelays = { eoa, to -> VoiceV4CalleeRelays.forCaller(applicationContext, eoa, to) }) }
 
-    private fun voiceV4BridgeReady(epoch: Long) {
-        if (epoch != voiceV4PageEpoch || !::embeddedPwaHost.isInitialized || !shellTrusted()) return
+    private fun voiceV4BridgeReady(epoch: Long, trigger: String) {
+        logBridgeTrigger(trigger)
+        if (epoch != voiceV4PageEpoch) {
+            Log.i(TAG, "voiceV4 enum bridgeReady result=skip_epoch")
+            return
+        }
+        if (!::embeddedPwaHost.isInitialized) {
+            Log.i(TAG, "voiceV4 enum bridgeReady result=skip_not_initialised")
+            return
+        }
+        if (!shellTrusted()) {
+            Log.i(TAG, "voiceV4 enum bridgeReady result=skip_untrusted")
+            return
+        }
         runOnUiThread {
-            if (epoch != voiceV4PageEpoch || activeInstance !== this || embeddedTopOrigin != ChatOriginGate.TRUSTED)
+            if (epoch != voiceV4PageEpoch || activeInstance !== this) {
+                Log.i(TAG, "voiceV4 enum bridgeReady result=skip_epoch")
                 return@runOnUiThread
-            val account = voiceV4Account() ?: return@runOnUiThread
-            if (voiceV4.ready(account)) adoptVoiceV4ColdOffer()
+            }
+            if (embeddedTopOrigin != ChatOriginGate.TRUSTED) {
+                Log.i(TAG, "voiceV4 enum bridgeReady result=skip_untrusted")
+                return@runOnUiThread
+            }
+            val account = voiceV4Account()
+            if (account == null || !voiceV4.ready(account)) {
+                Log.i(TAG, "voiceV4 enum bridgeReady result=skip_no_account")
+                return@runOnUiThread
+            }
+            Log.i(TAG, "voiceV4 enum bridgeReady result=ready")
+            adoptVoiceV4ColdOffer()
+        }
+    }
+
+    private fun logBridgeTrigger(trigger: String) {
+        when (trigger) {
+            "hello_ack" -> Log.i(TAG, "voiceV4 enum bridgeReady trigger=hello_ack")
+            else -> Log.i(TAG, "voiceV4 enum bridgeReady trigger=init_ack")
         }
     }
 
@@ -2540,7 +2570,7 @@ class MainActivity : ComponentActivity() {
                 reply(raw)
                 val event = raw.optJSONObject("event") ?: raw
                 if (event.opt("type") == "ack" && event.opt("reqId") == id && event.opt("ok") == true) {
-                    runCatching { voiceV4Worker.execute { voiceV4BridgeReady(epoch) } }
+                    runCatching { voiceV4Worker.execute { voiceV4BridgeReady(epoch, if (command == "hello") "hello_ack" else "init_ack") } }
                 }
             }
         } else BeamioConetChatModule.handleCommand(applicationContext, body, reply)

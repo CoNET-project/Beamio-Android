@@ -85,8 +85,8 @@ internal object VoiceV4OfferFetch {
     private fun fetchVia(app: Context, wake: Wake): JSONObject? {
         val secrets = BeamioChatPgpStore.load(app) ?: return null
         val eoa = secrets.eoa.trim().lowercase()
-        if (eoa != wake.calleeEoa || !secrets.hasRoutePublic) return null
-        val mailboxArmor = secrets.routePublicKeyArmor
+        if (eoa != wake.calleeEoa) return null
+        val mailboxArmor = BeamioChatPgpStore.publicRouteForCallee(app, eoa) ?: return null
         val mailboxFingerprint = VoicePgpArmorFingerprint.of(mailboxArmor) ?: return null
         BeamioVoiceV3.RelayNodes.attach(app)
         val cachedNodes = BeamioVoiceV3.RelayNodes.all().associateBy { it.ip }

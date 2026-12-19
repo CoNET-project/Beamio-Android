@@ -774,7 +774,7 @@ object BeamioNativeVoiceSignaling {
                 val secrets = BeamioChatPgpStore.load(app) ?: return@execute
                 val exclude = setOfNotNull(BeamioSiCipherPost.normalizeIp(secrets.mailboxIp))
                 val calleeRoute = BeamioAddressPgp.searchKey(cur.peerEoa)?.routePublicKeyArmored.orEmpty()
-                val avoid = listOf(secrets.routePublicKeyArmor, calleeRoute)
+                val avoid = listOf(BeamioChatPgpStore.publicRouteForCallee(app, secrets.eoa.trim().lowercase()).orEmpty(), calleeRoute)
                 val voiceRelay = BeamioVoiceV3.RelayNodes.pick(exclude, avoid)
                 val videoRelay = BeamioVoiceV3.RelayNodes.pick(exclude, avoid)
                 if (voiceRelay == null || videoRelay == null) {
@@ -1358,7 +1358,7 @@ object BeamioNativeVoiceSignaling {
         BeamioVoiceV3.RelayNodes.attach(app)
         val secrets = BeamioChatPgpStore.load(app) ?: return
         val exclude = setOfNotNull(BeamioSiCipherPost.normalizeIp(secrets.mailboxIp))
-        val avoid = listOf(secrets.routePublicKeyArmor, offer.callerRouteArmored)
+        val avoid = listOf(BeamioChatPgpStore.publicRouteForCallee(app, secrets.eoa.trim().lowercase()).orEmpty(), offer.callerRouteArmored)
         val voiceRelay = BeamioVoiceV3.RelayNodes.pick(exclude, avoid)
         val videoRelay = BeamioVoiceV3.RelayNodes.pick(exclude, avoid)
         if (voiceRelay == null || videoRelay == null) {

@@ -106,7 +106,8 @@ object BeamioVoiceOfferIdentity {
                     Log.w(TAG, "no stored user PGP; skip resolve")
                     return@execute
                 }
-                if (!secrets.hasRoutePublic) {
+                val ownRoute = BeamioChatPgpStore.publicRouteForCallee(app, secrets.eoa.trim().lowercase())
+                if (ownRoute == null) {
                     Log.w(TAG, "no mailbox route public; skip resolve")
                     return@execute
                 }
@@ -125,7 +126,7 @@ object BeamioVoiceOfferIdentity {
                 var armor: String? = null
                 var encryptError: String? = null
                 BeamioNativeRoutePgp.encryptToRouteAsync(app, 
-                    secrets.routePublicKeyArmor,
+                    ownRoute,
                     command.toString(),
                 ) { result ->
                     result.onSuccess { armor = it }
