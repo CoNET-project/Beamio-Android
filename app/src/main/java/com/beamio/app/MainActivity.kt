@@ -682,7 +682,7 @@ class MainActivity : ComponentActivity() {
                         InCallScreenModel.begin(call.callId, call.sessionId, "", peer)
                         InCallActivity.present(this@MainActivity, call.callId, call.sessionId, "", peer)
                     }
-                    InCallScreenModel.markConnected(call.callId)
+                    InCallScreenModel.markConnected(call.callId, call.sessionId)
                     InCallActivity.refreshStateIfShowing()
                     val link = VoiceV4OpusLink(
                         call.callId, call.sessionId, call.eoa, peer, VoiceV4OpusLink.sdkFactory(),

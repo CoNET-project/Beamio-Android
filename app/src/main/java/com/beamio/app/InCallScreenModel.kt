@@ -236,11 +236,20 @@ object InCallScreenModel {
     fun wasPrepareCancelled(prepareId: String): Boolean =
         prepareId.isNotBlank() && cancelledPrepareIds.contains(prepareId.trim())
 
-    /** Dialer: the callee accepted. Returns true when this changed the state. */
-    fun markConnected(callId: String): Boolean {
+    /**
+     * Dialer: the callee accepted. Returns true when this changed the state.
+     *
+     * The incoming screen may be registered under the session id, so the two ids are matched as a pair. When [callId]
+     * differs from the registered call id, [sessionId] must be non-blank and equal to the registered session id. A call
+     * that passes only [callId] behaves as before.
+     */
+    fun markConnected(callId: String, sessionId: String = ""): Boolean {
         if (!liveFlag.get() || connectedFlag.get()) return false
         val current = state.get()
-        if (callId.isNotBlank() && current.callId.isNotBlank() && callId != current.callId) return false
+        if (callId.isNotBlank() && current.callId.isNotBlank() && callId != current.callId) {
+            val want = sessionId.trim()
+            if (want.isEmpty() || want != current.sessionId.trim()) return false
+        }
         connectedFlag.set(true)
         incomingConnectingFlag.set(false)
         BeamioCallTonePlayer.stopRingback("connected")

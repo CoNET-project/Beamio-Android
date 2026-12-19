@@ -217,14 +217,15 @@ class CalleeOwnBasisTest {
         assertFalse(VoiceV4CalleeRelays.isCalleeTransport("", account))
     }
 
-    /** Pure helper, four combinations: callee uses only the same-call basis; caller uses only the stored address. */
+    /** Pure helper, four combinations: callee uses only the same-call basis; caller uses only its group-route basis. */
     @Test fun ownBasisFourCombinations() {
         val basis = setOf("203.0.113.9")
-        val stored = nodes[0].ip
-        assertEquals(basis, VoiceV4CalleeRelays.ownBasis(true, basis, stored))
-        assertNull(VoiceV4CalleeRelays.ownBasis(true, null, stored))
-        assertNull(VoiceV4CalleeRelays.ownBasis(true, emptySet(), stored))
-        assertEquals(setOf(BeamioSiCipherPost.normalizeIp(stored)), VoiceV4CalleeRelays.ownBasis(false, basis, stored))
-        assertNull(VoiceV4CalleeRelays.ownBasis(false, basis, ""))
+        val callerSet = setOf(nodes[0].ip)
+        assertEquals(basis, VoiceV4CalleeRelays.ownBasis(true, basis, callerSet))
+        assertNull(VoiceV4CalleeRelays.ownBasis(true, null, callerSet))
+        assertNull(VoiceV4CalleeRelays.ownBasis(true, emptySet(), callerSet))
+        assertEquals(callerSet, VoiceV4CalleeRelays.ownBasis(false, basis, callerSet))
+        assertNull(VoiceV4CalleeRelays.ownBasis(false, basis, null))
+        assertNull(VoiceV4CalleeRelays.ownBasis(false, basis, emptySet()))
     }
 }

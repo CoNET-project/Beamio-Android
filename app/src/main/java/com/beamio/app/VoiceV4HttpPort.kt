@@ -1,6 +1,7 @@
 package com.beamio.app
 
 import android.content.Context
+import android.util.Log
 import network.conet.chat.BeamioChatPgpStore
 import network.conet.chat.BeamioSiCipherPost
 import network.conet.chat.BeamioSiEndpoint
@@ -9,6 +10,8 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+
+private const val TAG = "BeamioVoiceCall"
 
 /** SI's existing HTTP /post and paid v:3 SSE are the only V4 transport. */
 internal class VoiceV4HttpPort(
@@ -287,27 +290,70 @@ internal class VoiceV4HttpPort(
     private class AndroidRouting(private val app: Context, private val account: String, private val peer: String,
                                  private val callId: String, private val callee: Boolean) : Routing {
         @Volatile private var verifiedPeerMailbox: BeamioAddressPgp.Keys? = null
+        /** The caller's own group route, read once per transport and kept. Every use is still behind [secrets]' account check. */
+        @Volatile private var verifiedOwnRoute: String? = null
+        /** The enumerated pick failure is logged at most once per transport. */
+        private val pickLogged = AtomicBoolean(false)
+
+        private enum class PickCause { ACCOUNT_UNAVAILABLE, OWN_BASIS_MISSING, PEER_MAILBOX_MISSING, NO_CANDIDATE }
+
+        /** Fixed literals only: no account, call id, session id, address, route, domain or count. */
+        private fun logPick(cause: PickCause) {
+            if (!pickLogged.compareAndSet(false, true)) return
+            when (cause) {
+                PickCause.ACCOUNT_UNAVAILABLE -> Log.i(TAG, "voiceV4 enum relayPick cause=account_unavailable")
+                PickCause.OWN_BASIS_MISSING -> Log.i(TAG, "voiceV4 enum relayPick cause=own_basis_missing")
+                PickCause.PEER_MAILBOX_MISSING -> Log.i(TAG, "voiceV4 enum relayPick cause=peer_mailbox_missing")
+                PickCause.NO_CANDIDATE -> Log.i(TAG, "voiceV4 enum relayPick cause=no_candidate")
+            }
+        }
 
         private fun secrets() = BeamioChatPgpStore.load(app)?.takeIf { it.eoa.lowercase() == account }
+
+        /**
+         * The caller's own basis: the table IPs serving the current account's group route, plus the stored own address
+         * when it is valid. The route is read with the account-checked callee lookup.
+         */
+        private fun callerOwnIps(sec: BeamioChatPgpStore.Secrets): Set<String> {
+            val route = verifiedOwnRoute
+                ?: BeamioChatPgpStore.publicRouteForCallee(app, account.trim().lowercase())?.also { verifiedOwnRoute = it }
+            return VoiceV4CalleeRelays.ownBasisIps(BeamioVoiceV3.RelayNodes.all(), route.orEmpty(), sec.mailboxIp)
+        }
+
         private fun excluded(sec: BeamioChatPgpStore.Secrets): Set<String>? {
-            // A callee transport takes only the same-call basis and refuses without it; a caller transport takes only the stored own address.
+            // A callee transport takes only the same-call basis; a caller transport takes only its group-route basis. Either refuses when empty.
             val own: Set<String> = VoiceV4CalleeRelays.ownBasis(callee,
                 if (callee) VoiceV4CalleeRelays.CallOwnBasis.basisFor(callId, account.trim().lowercase()) else null,
-                sec.mailboxIp) ?: return null
+                if (callee) null else callerOwnIps(sec)) ?: run {
+                logPick(PickCause.OWN_BASIS_MISSING)
+                return null
+            }
             val peerMailbox = verifiedPeerMailbox ?: synchronized(this) {
                 verifiedPeerMailbox ?: BeamioAddressPgp.searchKey(peer)?.also { verifiedPeerMailbox = it }
-            } ?: return null
+            } ?: run {
+                logPick(PickCause.PEER_MAILBOX_MISSING)
+                return null
+            }
             val roster = BeamioNativeVoiceSignaling.rosterOf(sec)
             val peerIps = BeamioVoiceV3.RelayNodes.ipsOf(peerMailbox.routePublicKeyArmored) +
                 setOfNotNull(BeamioAddressPgp.mailboxIp(peerMailbox.routePgpKeyID, roster))
-            return peerIps.takeIf { it.isNotEmpty() }?.plus(own)
+            if (peerIps.isEmpty()) {
+                logPick(PickCause.PEER_MAILBOX_MISSING)
+                return null
+            }
+            return peerIps + own
         }
 
         override fun candidates(): List<BeamioVoiceV3.Relay> {
-            val sec = secrets() ?: return emptyList()
+            val sec = secrets() ?: run {
+                logPick(PickCause.ACCOUNT_UNAVAILABLE)
+                return emptyList()
+            }
             BeamioVoiceV3.RelayNodes.attach(app)
             val excluded = excluded(sec) ?: return emptyList()
-            return BeamioVoiceV3.RelayNodes.all().filter { it.ip !in excluded && BeamioSiEndpoint.host(it.domain) != null }
+            val picked = BeamioVoiceV3.RelayNodes.all().filter { it.ip !in excluded && BeamioSiEndpoint.host(it.domain) != null }
+            if (picked.isEmpty()) logPick(PickCause.NO_CANDIDATE)
+            return picked
         }
 
         override fun eligibleEntries(exclude: Set<String>): List<BeamioVoiceV3.Relay> = candidates().filter {

@@ -155,14 +155,14 @@ internal object VoiceV4CalleeRelays {
     }
 
     /**
-     * The own basis an exclusion uses. A callee takes only [callBasis] and refuses when it is null or empty, never reading
-     * [storedIp]. A caller takes only the normalized [storedIp] and refuses when it is invalid.
+     * The own basis an exclusion uses. A callee takes only [callBasis], the same-call record, and refuses when it is null
+     * or empty. A caller takes only [callerBasis], the set from the current account's group route, and refuses when it is
+     * null or empty.
      */
-    internal fun ownBasis(callee: Boolean, callBasis: Set<String>?, storedIp: String?): Set<String>? =
-        if (callee) callBasis?.takeIf { it.isNotEmpty() }
-        else BeamioSiCipherPost.normalizeIp(storedIp)?.let { setOf(it) }
+    internal fun ownBasis(callee: Boolean, callBasis: Set<String>?, callerBasis: Set<String>?): Set<String>? =
+        (if (callee) callBasis else callerBasis)?.takeIf { it.isNotEmpty() }
 
-    /** The callee's own basis: the table IPs serving [ownRoute] plus the stored own address when it is valid. */
+    /** The own basis on either side: the table IPs serving [ownRoute] plus the stored own address when it is valid. */
     internal fun ownBasisIps(nodes: List<BeamioVoiceV3.Relay>, ownRoute: String, mailboxIp: String?): Set<String> =
         ipsOfRoute(nodes, ownRoute) + setOfNotNull(BeamioSiCipherPost.normalizeIp(mailboxIp))
 
