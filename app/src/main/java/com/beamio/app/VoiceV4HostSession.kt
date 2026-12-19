@@ -2,6 +2,12 @@ package com.beamio.app
 
 import org.json.JSONObject
 
+/** Diagnostic lines of the V4 host: fixed fields only (site, cause, class names). Default is a no-op; MainActivity sets the sink. */
+internal object VoiceV4DiagLog {
+    @Volatile var sink: (String) -> Unit = {}
+    fun line(text: String) = sink(text)
+}
+
 /** Owns the single V4 call of a trusted WebView. Telecom and the bridge enter the same ledger. */
 internal class VoiceV4HostSession(
     private val admission: VoiceV4Admission,
@@ -89,7 +95,7 @@ internal class VoiceV4HostSession(
     }
 
     @Synchronized fun invalidate() {
-        current?.let { finish(it, "connection_lost", false) }
+        current?.let { finish(it, "connection_lost", "invalidate", false) }
         readyAccount = null
         ledger.invalidateRuntime()
         caller.invalidate()
@@ -118,7 +124,7 @@ internal class VoiceV4HostSession(
     @Synchronized fun requestSystemHangup(call: VoiceV4BridgeLedger.Call, dispatch: (JSONObject) -> Unit): Boolean {
         val item = current?.takeIf { it.call == call && it.active && it.systemEnd == null } ?: return false
         if (!live(item)) {
-            finish(item, "connection_lost", false)
+            finish(item, "connection_lost", "system_hangup_not_live", false)
             return false
         }
         val at = clock()
@@ -129,7 +135,7 @@ internal class VoiceV4HostSession(
                 ending.stopped = true
                 if (current === item) {
                     platform.later(2_000L) {
-                        synchronized(this) { finish(item, "local_hangup", delivery = ending.delivery) }
+                        synchronized(this) { finish(item, "local_hangup", "system_hangup_ending", delivery = ending.delivery) }
                     }
                     dispatch(NativeCallHangupEvent.forVoiceV4(call, at))
                 }
@@ -186,7 +192,7 @@ internal class VoiceV4HostSession(
      */
     private fun releaseFailedDial(item: Running) {
         if (current !== item || item.active || item.systemStarted) return
-        finish(item, "local_hangup")
+        finish(item, "local_hangup", "release_failed_dial")
     }
 
     @Synchronized fun incoming(args: JSONObject): String? {
@@ -227,7 +233,7 @@ internal class VoiceV4HostSession(
      */
     private fun endUnadopted(item: Running) {
         if (current !== item || item.active) return
-        finish(item, AnswerFailure.WAIT_EXPIRED.cause)
+        finish(item, AnswerFailure.WAIT_EXPIRED.cause, "end_unadopted")
         if (current !== item && item.registered && !item.pageTookOver) platform.answerUnadopted(item.call)
     }
 
@@ -246,11 +252,11 @@ internal class VoiceV4HostSession(
     @Synchronized fun systemAnswer(callId: String, sessionId: String): Boolean {
         val item = current?.takeIf { owns(callId, sessionId) } ?: return false
         if (!live(item)) {
-            finish(item, "connection_lost", false)
+            finish(item, "connection_lost", "system_answer_not_live", false)
             return false
         }
         if (answer.answer(item.call, clock()) == null) {
-            if (answer.request(item.call, clock()) == null) finish(item, "connection_lost")
+            if (answer.request(item.call, clock()) == null) finish(item, "connection_lost", "system_answer_request_failed")
             return false
         }
         item.registered = true
@@ -327,7 +333,7 @@ internal class VoiceV4HostSession(
                 if (!item.active || item.systemEnd?.stopped == false) return refused(ack, "not_active")
                 val delivery = item.systemEnd?.delivery ?: item.runtime?.takeLocalHangup(clock())
                     ?: return refused(ack, "stale_generation")
-                finish(item, "local_hangup", delivery = delivery)
+                finish(item, "local_hangup", "hangup_command", delivery = delivery)
                 ack.put("ok", true).put("result", JSONObject())
             }
             else -> refused(ack, "unknown_command")
@@ -348,7 +354,7 @@ internal class VoiceV4HostSession(
                         return@synchronized
                     }
                     if (event == null || !live(item)) {
-                        finish(item, "connection_lost")
+                        finish(item, "connection_lost", "after_ack")
                         return@synchronized
                     }
                     if (item.verifiedAccept != null) return@synchronized
@@ -364,14 +370,14 @@ internal class VoiceV4HostSession(
 
     @Synchronized fun localEnd(callId: String, sessionId: String, beforeConnectOnly: Boolean): Boolean {
         val item = current?.takeIf { owns(callId, sessionId) } ?: return false
-        if (!beforeConnectOnly || !item.active) finish(item, "local_hangup")
+        if (!beforeConnectOnly || !item.active) finish(item, "local_hangup", "local_end")
         return true
     }
 
     /** The answer could not be registered or was refused. Ends the held call once, and the page is told. */
     @Synchronized fun failAnswer(callId: String, sessionId: String, failure: AnswerFailure): Boolean {
         val item = current?.takeIf { owns(callId, sessionId) } ?: return false
-        finish(item, failure.cause)
+        finish(item, failure.cause, "fail_answer")
         return true
     }
 
@@ -415,7 +421,7 @@ internal class VoiceV4HostSession(
                     }
                 }
             }, terminal = { cause ->
-                synchronized(this) { finish(item, cause) }
+                synchronized(this) { finish(item, cause, "start_transport_terminal") }
             })
             val runtime = VoiceV4CallRuntime.create(offer, accept, item.call.eoa, clock(), offer.getLong("createdAt"),
                 port, { platform.sign(item.call.eoa, it) }, clock,
@@ -432,7 +438,7 @@ internal class VoiceV4HostSession(
             val installed = synchronized(this) {
                 if (current !== item || !live(item) || runtime == null) {
                     port.close()
-                    if (current === item) finish(item, "connection_lost")
+                    if (current === item) finish(item, "connection_lost", "start_transport_lost")
                     false
                 } else {
                     item.runtime = runtime
@@ -441,7 +447,7 @@ internal class VoiceV4HostSession(
             }
             if (!installed || runtime == null) return@work
             if (runCatching { runtime.start(clock()) }.getOrNull() != true) {
-                synchronized(this) { finish(item, "connection_lost") }
+                synchronized(this) { finish(item, "connection_lost", "start_transport_error") }
                 return@work
             }
             scheduleTick(item)
@@ -484,7 +490,7 @@ internal class VoiceV4HostSession(
     private fun scheduleTick(item: Running) {
         platform.later(1_000) {
             if (current === item) {
-                if (!live(item)) synchronized(this) { finish(item, "connection_lost") }
+                if (!live(item)) synchronized(this) { finish(item, "connection_lost", "tick_not_live") }
                 else {
                     platform.work { if (current === item) item.runtime?.tick(clock()) }
                     scheduleTick(item)
@@ -496,8 +502,9 @@ internal class VoiceV4HostSession(
     private fun live(item: Running): Boolean =
         (item.active || clock() < item.deadline) && platform.account() == item.call.eoa && ledger.retainedOffer(item.call) != null
 
-    private fun finish(item: Running, cause: String, notify: Boolean = true, delivery: (() -> Unit)? = null) {
+    private fun finish(item: Running, cause: String, site: String, notify: Boolean = true, delivery: (() -> Unit)? = null) {
         if (current !== item || !ledger.terminal(item.call, cause)) return
+        VoiceV4DiagLog.line("voiceV4 finish site=$site cause=$cause notify=$notify")
         platform.markEnded(item.call)
         terminalCall = item.call
         current = null

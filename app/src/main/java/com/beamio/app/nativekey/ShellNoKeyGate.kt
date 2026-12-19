@@ -9,8 +9,8 @@ import org.json.JSONObject
  * does not parse adds no requestId and never throws, so the refusal still goes out.
  *
  * - G0 (no native record): `no_key`.
- * - G1 (a record, this session not initialised) should answer `not_ready`, but the SDK of that time does not expose the
- *   session state to the shell, so G1 and G2 both pass through here. Recorded as a gap for the SDK line.
+ * - G1 (a record, this session not initialised) answers `not_ready`.
+ * - Ready session (G2): passes whatever the vault holds; see [answer].
  * - Unknown (chat SDK without native key support): pass through, the behaviour before this change.
  *
  * `saveRecoveryQrToPhotos` and `registerPushDeviceHttp` from the iOS list have no Android entry; `scanRecoveryQr` was
@@ -48,10 +48,16 @@ object ShellNoKeyGate {
         return reply
     }
 
-    /** The refusal code for [entry], or `null` to let it run. */
+    /**
+     * The refusal code for [entry], or `null` to let it run.
+     *
+     * A ready SDK session passes at once and the vault is not read: the page's own sync of the unlocked wallet makes the
+     * session ready, while the native vault is written only by a native import or an older migration and may be empty.
+     * Otherwise the G0 / G1 rules apply (spec §25.26.4c).
+     */
     fun answer(entry: String, backend: NativeKeyBackend = NativeKeyBackends.current): String? {
         if (entry !in GATED) return null
-        // Spec §25.26.4c: G1 (record present, session not initialised) answers not_ready; the SDK reports the session state.
+        if (backend.sessionReady() == true) return null
         return when {
             backend.hasKey() == false -> NO_KEY
             backend.hasKey() == true && backend.sessionReady() == false -> NOT_READY

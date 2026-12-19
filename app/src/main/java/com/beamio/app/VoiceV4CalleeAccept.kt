@@ -48,6 +48,7 @@ internal class VoiceV4CalleeAccept(
     /** Returns null on any missing authorization or signature; no event may be emitted then. */
     fun build(call: VoiceV4BridgeLedger.Call, nowMs: Long, authorized: () -> Boolean): JSONObject? {
         fun reject(category: String): Nothing? {
+            VoiceV4DiagLog.line("voiceV4 accept rejected class=$category")
             return null
         }
         synchronized(this) {

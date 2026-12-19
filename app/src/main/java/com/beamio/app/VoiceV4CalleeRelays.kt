@@ -43,6 +43,7 @@ internal object VoiceV4CalleeRelays {
      */
     fun forOffer(app: Context, offer: JSONObject): Pair<String, String>? {
         fun reject(category: String): Nothing? {
+            VoiceV4DiagLog.line("voiceV4 relays rejected class=$category")
             CallOwnBasis.clear(offer.optString("callId"))
             return null
         }

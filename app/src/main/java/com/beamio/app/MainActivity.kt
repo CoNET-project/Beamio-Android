@@ -1268,8 +1268,8 @@ class MainActivity : ComponentActivity() {
 
     private fun shellNoKey(entry: String, payload: String = ""): Boolean {
         val code = ShellNoKeyGate.answer(entry) ?: return false
-        // Debug builds only (audit, review): names and codes, never payloads.
-        if (BuildConfig.DEBUG) android.util.Log.i("BeamioShellGate", "entry=$entry code=$code")
+        // Fixed reason log for release builds too: entry name and refusal code only, never payloads.
+        android.util.Log.i("BeamioShellGate", "entry=$entry code=$code")
         val reply = ShellNoKeyGate.refusalReply(entry, code, payload)
         runOnUiThread {
             dispatchAndroidBridgeJsonToWeb(reply)
@@ -1752,7 +1752,7 @@ class MainActivity : ComponentActivity() {
             val prepareId = runCatching { JSONObject(json) }.getOrNull()?.optString("prepareId")?.trim().orEmpty()
             if (prepareId.isEmpty()) return shellNoKey("prepareSystemCall")
             val code = ShellNoKeyGate.answer("prepareSystemCall") ?: return false
-            if (BuildConfig.DEBUG) android.util.Log.i("BeamioShellGate", "entry=prepareSystemCall code=$code")
+            android.util.Log.i("BeamioShellGate", "entry=prepareSystemCall code=$code")
             MainActivity.dispatchSystemCallAction("callDialerFailed", "", "", prepareId = prepareId)
             return true
         }
@@ -2308,7 +2308,10 @@ class MainActivity : ComponentActivity() {
     private fun handleShellCall(bridge: CashTreesJsBridge, c: BeamioShellChannel.Decision.Call, gate: String?): JSONObject {
         val ack = BeamioShellChannel.ack(c.action, c.reqId)
         gate?.let { code ->
-            if (BuildConfig.DEBUG) android.util.Log.i("BeamioShellGate", "entry=${c.action} code=$code channel=BeamioShell")
+            android.util.Log.i("BeamioShellGate", "entry=${c.action} code=$code channel=BeamioShell")
+            ShellGateDialReply.prepareIdToFail(c.action, code, c.args.optString("prepareId"))?.let { prepareId ->
+                MainActivity.dispatchSystemCallAction("callDialerFailed", "", "", prepareId = prepareId)
+            }
             return ack.put("ok", false).put("error", code)
         }
         val url = when (c.action) {
@@ -3994,6 +3997,7 @@ class MainActivity : ComponentActivity() {
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
+        VoiceV4DiagLog.sink = { android.util.Log.i("BeamioVoiceCall", it) }
         val wakeForCall = intent?.getBooleanExtra(BeamioTelecomService.EXTRA_WAKE_FOR_CALL, false) == true
         if (wakeForCall) {
             setTheme(R.style.Theme_CaehTrees_IncomingCall)

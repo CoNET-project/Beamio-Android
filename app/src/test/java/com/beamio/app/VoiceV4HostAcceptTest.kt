@@ -140,6 +140,23 @@ class VoiceV4HostAcceptTest {
         assertNull(rig.session.busyCall())
     }
 
+    @Test fun endedCallLogsOneFinishLine() {
+        val lines = mutableListOf<String>()
+        VoiceV4DiagLog.sink = { lines.add(it) }
+        try {
+            val rig = Rig()
+            rig.answerRegistered()
+            rig.now += 15_000L
+            rig.fireTakeoverWait()
+            rig.fireTakeoverWait()
+            val finishLines = lines.filter { it.startsWith("voiceV4 finish ") }
+            assertEquals(1, finishLines.size)
+            assertTrue(Regex("^voiceV4 finish site=[a-z_]+ cause=connection_lost notify=(true|false)$").matches(finishLines[0]))
+        } finally {
+            VoiceV4DiagLog.sink = {}
+        }
+    }
+
     /** F3 / T9: the page shows its entry but never resumes or answers; the 15 s wait ends the call with no further command. */
     @Test fun pageShownButNeverResumedEndsAtFifteenSeconds() {
         val rig = Rig()

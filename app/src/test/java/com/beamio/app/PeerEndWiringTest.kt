@@ -77,6 +77,6 @@ class PeerEndWiringTest {
         assertFalse("no peer-cancel cause", body.contains("authenticated_peer_end"))
         assertFalse("no peer-cancel lookup", body.contains("takePeerCancel"))
         val session = src("VoiceV4HostSession.kt")
-        assertTrue("localEnd ends with local_hangup", session.contains("finish(item, \"local_hangup\")"))
+        assertTrue("localEnd ends with local_hangup", session.contains("finish(item, \"local_hangup\", \"local_end\")"))
     }
 }

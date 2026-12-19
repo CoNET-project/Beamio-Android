@@ -145,6 +145,7 @@ object BeamioShellChannel {
                         main.post {
                             if (epoch == pageEpoch())
                                 runCatching { reply.postMessage(ack.toString()) }.onSuccess { afterReply(d, ack) }
+                            else android.util.Log.i("BeamioShellGate", "dropped reason=stale_epoch entry=${d.action}")
                         }
                     }
                 } else {
@@ -153,7 +154,10 @@ object BeamioShellChannel {
                     gateExecutor.execute {
                         val gate = runCatching { gateFor(d.action) }
                         main.post {
-                            if (epoch != pageEpoch()) return@post
+                            if (epoch != pageEpoch()) {
+                                android.util.Log.i("BeamioShellGate", "dropped reason=stale_epoch entry=${d.action}")
+                                return@post
+                            }
                             val ack = runCatching { onCall(d, gate.getOrThrow()) }.getOrElse { ack(d.action, d.reqId).put("ok", false).put("error", "internal_error") }
                             runCatching { reply.postMessage(ack.toString()) }.onSuccess { afterReply(d, ack) }
                         }
