@@ -61,16 +61,16 @@ class ChatSdkLockTest {
     }
 
     /**
-     * Pins the AAR of SDK 0.2.59 (formal chat-sdk-android source commit b5816f6b, code commit
-     * a8d292f6 = git rev-parse SOURCE:chat), as committed in app/chat-sdk.lock. The method name is
+     * Pins the AAR of SDK 0.2.60 (formal chat-sdk-android source commit f6898f6a, code commit
+     * baa5664a = git rev-parse SOURCE:chat), as committed in app/chat-sdk.lock. The method name is
      * kept from the earlier pin so the history stays searchable; the values follow the lock.
      */
     @Test
     fun lockPinsLocalVoiceV4Candidate() {
-        assertEquals("0.2.59", lock["chat_sdk_version"])
-        assertEquals("ee779e4820b76846f43963a6c3cb4b20056a842b87293c276f173f4433f55a65", lock["chat_sdk_aar_sha256"])
-        assertEquals("b5816f6ba6b9480a0c0b25d3586790d2d810ff7e", lock["chat_sdk_source_commit"])
-        assertEquals("a8d292f6f473af2482efd4a82916f92712e6da61", lock["chat_sdk_code_commit"])
+        assertEquals("0.2.60", lock["chat_sdk_version"])
+        assertEquals("41026775fffa3d163019cbc90d80ed752efe7afca746c3abee9593986803ba97", lock["chat_sdk_aar_sha256"])
+        assertEquals("f6898f6a7b96702b6118d73593cd9fdde56559ea", lock["chat_sdk_source_commit"])
+        assertEquals("baa5664a44bf6a10c8e5deb7f23e61f50f87f533", lock["chat_sdk_code_commit"])
         assertFalse("chat_sdk_qa must be absent", lock.containsKey("chat_sdk_qa"))
     }
 }

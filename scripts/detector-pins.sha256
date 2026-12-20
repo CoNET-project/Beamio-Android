@@ -2,4 +2,4 @@
 # Each line: <sha256> <neutral id>. The id-to-path mapping is a constant in the checker (PINNED_SELF).
 # An edit to a pinned file leaves its hits gated until its pin is re-recorded here in the same commit.
 c827bdf7f35f088dab03c2558ff78184ac1c32953d5cf0d984e5fd6e21d617e1  freeze-checker
-fbd4b5287a24284c70a09c4508d2a7cf0a9a3b1a7ed642000535104042ffd42a  identifier-registry
+90f887ef0820ebdd620f25c9cfdb15f266dbc0f1da47ea62aaa24cb293944c84  identifier-registry

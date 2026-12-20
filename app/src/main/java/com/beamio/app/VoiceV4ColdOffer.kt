@@ -27,7 +27,7 @@ internal class VoiceV4ColdOfferSlot {
             .put("peerAddress", offer.getString("from")).put("to", account).put("offer", offer)
     }
 
-    private data class Pending(val body: JSONObject, val deadline: Long, var answered: Boolean = false)
+    private data class Pending(val body: JSONObject, val deadline: Long, var answered: Boolean = false, var rung: Boolean = false)
     private var pending: Pending? = null
 
     @Synchronized fun offer(body: JSONObject, deadline: Long, admit: () -> Boolean): Boolean {
@@ -79,6 +79,23 @@ internal class VoiceV4ColdOfferSlot {
         if (!owns(callId, sessionId)) return false
         pending = null
         return true
+    }
+
+    /** The held call was reported to the system. Until then the slot keeps it, so the host's takeover cannot silence the ring. */
+    @Synchronized fun markRung(callId: String, sessionId: String) {
+        if (owns(callId, sessionId)) pending?.rung = true
+    }
+
+    /**
+     * The host session holds this exact call now. The slot lets it go and returns whether Answer was already tapped here,
+     * in one step, so no tap is lost between a read and the release. Null: nothing was released (another call, or a call
+     * that has not rung yet).
+     */
+    @Synchronized fun releaseToHost(callId: String, sessionId: String): Boolean? {
+        val item = pending ?: return null
+        if (item.body.opt("callId") != callId || item.body.opt("sessionId") != sessionId || !item.rung) return null
+        pending = null
+        return item.answered
     }
 
     /** The caller of the held offer, only when both identifiers match exactly (read-only). */
@@ -164,6 +181,9 @@ internal object VoiceV4ColdOffer {
                 VerifiedCallerRegistry.put(callId, sessionId, signer)
                 BeamioTelecomService.reportIncoming(app, callId, signer, "", sessionId,
                     onRingingEntered = { VoiceV4Ringing.sendIfNeeded(app, offer, admission) })
+                slot.markRung(callId, sessionId)
+                // The verified caller's published keys are needed at accept to exclude its relays: looked up while it rings.
+                BeamioAddressPgp.prefetch(signer)
                 refreshVerifiedTag(app, callId, sessionId, signer)
                 MainActivity.adoptColdVoiceV4()
                 MainActivity.requestMailboxWake()
@@ -243,6 +263,12 @@ internal object VoiceV4ColdOffer {
     fun clear(callId: String, sessionId: String): Boolean = slot.clear(callId, sessionId).also { cleared ->
         if (cleared) VoiceV4PreconnectRejects.forget(callId, sessionId)
     }
+
+    /**
+     * The host session took this call over: see the slot. The prepared decline stays, because the call is still ringing;
+     * it is dropped when the call ends.
+     */
+    fun releaseToHost(callId: String, sessionId: String): Boolean? = slot.releaseToHost(callId, sessionId)
 
     /** The verified caller of the cold offer for this exact call, or null. */
     fun peerFor(callId: String, sessionId: String): String? = slot.peerFor(callId, sessionId)

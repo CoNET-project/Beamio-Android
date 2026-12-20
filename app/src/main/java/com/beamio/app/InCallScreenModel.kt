@@ -201,6 +201,18 @@ object InCallScreenModel {
     }
 
     /**
+     * The verified tag a prepared dial screen already holds for [address]. Empty unless that screen is still the
+     * prepared one and its peer matches (ignoring case). Read before the dial clears the screen.
+     */
+    fun preparedTagFor(address: String): String {
+        val want = address.trim()
+        if (want.isEmpty() || !isPrepared()) return ""
+        val current = state.get()
+        if (!current.address.equals(want, ignoreCase = true)) return ""
+        return current.tag
+    }
+
+    /**
      * End a prepared screen. [prepareId] blank means "whatever is prepared".
      * Returns true when a prepared screen was closed.
      */
@@ -350,7 +362,7 @@ object InCallScreenModel {
         }
         android.util.Log.i(
             "BeamioInCall",
-            "begin callId=${next.callId.take(12)} tag=${next.tag.ifBlank { "-" }} " +
+            "begin callId=${next.callId.take(12)} tag=${if (next.tag.isBlank()) "none" else "set"} " +
                 "same=${if (sameLiveCall) "yes" else "no"}",
         )
     }
@@ -367,6 +379,10 @@ object InCallScreenModel {
         address: String = "",
     ): Boolean {
         if (!identityPairMatches(callId, sessionId)) return false
+        // A write with no ids is for the prepared dial screen; its peer must be that screen's peer.
+        if (callId.trim().isEmpty() && sessionId.trim().isEmpty() && address.isNotBlank() &&
+            !state.get().address.equals(address.trim(), ignoreCase = true)
+        ) return false
         val normalizedTag = tag.trim().let { raw ->
             when {
                 raw.isBlank() -> ""
@@ -395,7 +411,7 @@ object InCallScreenModel {
                 android.util.Log.i(
                     "BeamioInCall",
                     "updateVerifiedIdentity callId=${next.callId.take(12)} " +
-                        "tag=${next.tag.ifBlank { "-" }}",
+                        "tag=${if (next.tag.isBlank()) "none" else "set"}",
                 )
                 return true
             }

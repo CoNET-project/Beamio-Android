@@ -3,6 +3,7 @@ import network.conet.chat.BeamioSiCipherPost
 import network.conet.chat.BeamioSiEndpoint
 import network.conet.chat.BeamioChatPgpStore
 
+import android.os.SystemClock
 import android.util.Base64
 import android.util.Log
 import org.json.JSONArray
@@ -12,6 +13,9 @@ import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 /**
  * Read-only AddressPGP `searchKey(address)` over CoNET RPC.
@@ -35,9 +39,34 @@ object BeamioAddressPgp {
         val routeOnline: Boolean,
     )
 
-    fun searchKey(address: String): Keys? {
-        val eoa = address.trim().lowercase()
-        if (!eoa.matches(Regex("^0x[0-9a-f]{40}$"))) return null
+    private val cache = AddressPgpCache<Keys>(
+        load = { eoa -> lookup(eoa) },
+        complete = { keys ->
+            keys.userPublicKeyArmored.contains("BEGIN PGP PUBLIC KEY") &&
+                keys.routePublicKeyArmored.contains("BEGIN PGP PUBLIC KEY") && keys.routePgpKeyID.isNotBlank()
+        },
+        clock = { SystemClock.elapsedRealtime() },
+    )
+
+    private val prefetcher by lazy {
+        ThreadPoolExecutor(2, 2, 30L, TimeUnit.SECONDS, LinkedBlockingQueue<Runnable>(8)) { task ->
+            Thread(task, "address-pgp-prefetch").apply { isDaemon = true }
+        }.apply { allowCoreThreadTimeOut(true) }
+    }
+
+    /**
+     * The published keys of [address], at most ten minutes old (see [AddressPgpCache]). Used to pick and exclude relays.
+     * A failed lookup is null, never an older value. Blocking.
+     */
+    fun searchKey(address: String): Keys? = cache.get(address)
+
+    /** The keys published now, for a message sealed to them or a comparison with them. Never served from memory. Blocking. */
+    fun searchKeyLatest(address: String): Keys? = cache.latest(address)
+
+    /** Looks [address] up in the background so that the next [searchKey] needs no network. Returns at once, never throws. */
+    fun prefetch(address: String) = cache.prefetch(address) { prefetcher.execute(it) }
+
+    private fun lookup(eoa: String): Keys? {
         val addrWord = eoa.removePrefix("0x")
         val data = "0x${SELECTOR}000000000000000000000000$addrWord"
         val hex = ethCall(data) ?: return null

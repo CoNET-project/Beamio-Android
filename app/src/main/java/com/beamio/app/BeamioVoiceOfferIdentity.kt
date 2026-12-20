@@ -386,7 +386,7 @@ object BeamioVoiceOfferIdentity {
         runCatching {
             val recipients = BeamioPgpKeyIds.messageRecipients(offerArmor)
             val local = BeamioPgpKeyIds.publicKeyIds(secrets.publicKeyArmor)
-            val published = BeamioAddressPgp.searchKey(secrets.eoa)
+            val published = BeamioAddressPgp.searchKeyLatest(secrets.eoa)
                 ?.let { BeamioPgpKeyIds.publicKeyIds(it.userPublicKeyArmored) }
                 .orEmpty()
             val match = recipients.any { it in local }

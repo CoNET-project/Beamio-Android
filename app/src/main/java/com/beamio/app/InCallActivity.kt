@@ -949,7 +949,7 @@ class InCallActivity : ComponentActivity() {
                 activity.render(null)
                 Log.i(
                     TAG,
-                    "InCall identity refresh tag=${InCallScreenModel.snapshot().tag.ifBlank { "-" }} " +
+                    "InCall identity refresh tag=${if (InCallScreenModel.snapshot().tag.isBlank()) "none" else "set"} " +
                         "avatar=${BeamioTelecomService.cachedCallerAvatar(InCallScreenModel.snapshot().tag) != null}",
                 )
             }

@@ -249,7 +249,7 @@ object BeamioNativeVoiceSignaling {
             try {
                 // The cancel is wrapped to the callee's mailbox route key (entry sees
                 // only that mailbox's key ID), so both keys are needed.
-                val keys = BeamioAddressPgp.searchKey(peerEoa)
+                val keys = BeamioAddressPgp.searchKeyLatest(peerEoa)
                 if (keys == null || !keys.userPublicKeyArmored.contains("BEGIN PGP PUBLIC KEY") ||
                     !keys.routePublicKeyArmored.contains("BEGIN PGP PUBLIC KEY")
                 ) {
@@ -1222,7 +1222,7 @@ object BeamioNativeVoiceSignaling {
             role = live.role,
             offerPgp = live.offer.callerPgpArmored,
             offerRoute = live.offer.callerRouteArmored,
-            lookup = { BeamioAddressPgp.searchKey(live.peerEoa)?.let { it.userPublicKeyArmored to it.routePublicKeyArmored } },
+            lookup = { BeamioAddressPgp.searchKeyLatest(live.peerEoa)?.let { it.userPublicKeyArmored to it.routePublicKeyArmored } },
         ) ?: return false
         repeat(2) { attempt ->
             if (attempt > 0) runCatching { Thread.sleep(600L) }
@@ -1241,7 +1241,7 @@ object BeamioNativeVoiceSignaling {
         val nowMs = System.currentTimeMillis()
         val expiresAtMs = VoicePeerEndFrame.expiresAtFor(nowMs)
         val text = VoicePeerEndFrame.build(localEoa, peerEoa, callId, sessionId, expiresAtMs, nowMs).toString()
-        val keys = BeamioAddressPgp.searchKey(peerEoa)
+        val keys = BeamioAddressPgp.searchKeyLatest(peerEoa)
             ?.let { it.userPublicKeyArmored to it.routePublicKeyArmored }
             ?.takeIf { it.first.contains("BEGIN PGP PUBLIC KEY") && it.second.contains("BEGIN PGP PUBLIC KEY") }
             ?: return false

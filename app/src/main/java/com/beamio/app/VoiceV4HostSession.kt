@@ -571,6 +571,10 @@ internal class VoiceV4HostSession(
         return answer.request(item.call, clock()) != null
     }
 
+    /** True once an answer was registered for this call, also after the page resumed it or the call became active. */
+    fun answerRegistered(callId: String, sessionId: String): Boolean =
+        owns(callId, sessionId) && current?.registered == true
+
     /**
      * The caller of the incoming call this host holds, only for the exact identifier pair (read-only).
      * An outgoing call's offer is signed by this account, so it names no peer and yields null.

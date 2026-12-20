@@ -262,14 +262,16 @@ class MainActivity : ComponentActivity() {
         /**
          * vc202 E: the in-call window opens in the connecting state for an answered incoming call: cold ACCEPTED, and the
          * hot or cold ALLOW verdict. The peer is the verified address only. Idempotent: a live matching call is left alone.
+         * The state begins at once; only the window of an answer tapped in the visible app may wait ([DeferredAnswerScreen]).
          */
-        internal fun presentIncomingConnecting(context: Context, callId: String, sessionId: String) {
+        internal fun presentIncomingConnecting(context: Context, callId: String, sessionId: String, cold: Boolean = false) {
             // Exact sources first: the host session, then the cold slot (both pair-exact). The registry is the last resort.
             val peer = peerForVoiceV4(callId, sessionId).orEmpty()
                 .ifBlank { VoiceV4ColdOffer.peerFor(callId, sessionId).orEmpty() }
                 .ifBlank { VerifiedCallerRegistry.addressFor(callId, sessionId) }
             val tag = VerifiedCallerRegistry.tagFor(callId, sessionId)
             if (InCallScreenModel.beginIncomingConnecting(callId, sessionId, peer, tag)) {
+                if (!cold && activeInstance?.deferAnswerScreen(callId, sessionId) == true) return
                 InCallActivity.present(context, callId, sessionId, tag, peer)
             } else {
                 // Already on the page: the merged identity is painted now, not at connect.
@@ -300,14 +302,15 @@ class MainActivity : ComponentActivity() {
                             // The held intent stays in the cold slot until the page can register it.
                             answerAccepted()
                             // vc202 E: the in-call window opens at Answer in the connecting state, not at Call active.
-                            presentIncomingConnecting(context, callId, sessionId)
+                            presentIncomingConnecting(context, callId, sessionId, cold = true)
                             adoptColdVoiceV4()
                         }
                         VoiceV4ColdOfferSlot.Answer.NOT_PENDING -> {
                             if (activity == null) {
                                 noteAnswerFailed(context, callId, sessionId, "NO_ACTIVITY")
                                 BeamioTelecomService.endVoiceV4(context, callId, sessionId)
-                            } else if (!activity.voiceV4.answerWaiting(callId, sessionId)) {
+                            } else if (!activity.voiceV4.answerWaiting(callId, sessionId) &&
+                                !activity.voiceV4.answerRegistered(callId, sessionId)) {
                                 answerAccepted()
                                 if (activity.voiceV4.systemAnswer(callId, sessionId)) {
                                     activity.afterAnswerRegistered(callId, sessionId)
@@ -663,6 +666,7 @@ class MainActivity : ComponentActivity() {
             override fun markActive(call: VoiceV4BridgeLedger.Call) =
                 BeamioConetChatModule.voiceV4MarkActive(call.callId, call.sessionId)
             override fun markEnded(call: VoiceV4BridgeLedger.Call) {
+                cancelDeferredAnswerScreen(call.callId, call.sessionId)
                 // Every terminal path closes the incoming screen of this call.
                 mainHandler.post { IncomingCallActivity.finishIfMatching(call.callId, call.sessionId) }
                 // A call that ends while its answer is still being submitted failed: the user is told once.
@@ -687,6 +691,8 @@ class MainActivity : ComponentActivity() {
                                 )
                             },
                         )
+                        // The verified caller's published keys are needed at accept: looked up while it rings.
+                        BeamioAddressPgp.prefetch(peer)
                         // The verified caller's BeamioTag refreshes only this call's banner, through the cold path's
                         // lookup. A result for a call that was answered or ended is dropped there.
                         VoiceV4ColdOffer.refreshVerifiedTag(applicationContext, call.callId, call.sessionId, peer)
@@ -696,10 +702,31 @@ class MainActivity : ComponentActivity() {
             override fun dial(call: VoiceV4BridgeLedger.Call, peer: String, prepareId: String) {
                 mainHandler.post {
                     if (voiceV4.identity(call.callId, call.sessionId) != call || voiceV4Account() != call.eoa) return@post
+                    // cancelPrepared clears the prepared screen, so its verified tag for this peer is read first.
+                    val keptTag = InCallScreenModel.preparedTagFor(peer)
                     InCallScreenModel.cancelPrepared(prepareId)
                     InCallScreenModel.beginOutgoing(call.callId, call.sessionId, peer)
+                    if (keptTag.isNotBlank()) {
+                        InCallScreenModel.updateVerifiedIdentity(call.callId, call.sessionId, keptTag, peer)
+                    }
                     BeamioTelecomService.startOutgoing(this@MainActivity, call.callId, "Beamio", call.sessionId)
                     InCallActivity.present(this@MainActivity, call.callId, call.sessionId, "", peer)
+                    // Local tag first; the network lookup only when none is held. The result is applied on the
+                    // main thread, and only if the same call, the same account and the same peer are still shown.
+                    val appContext = this@MainActivity.applicationContext
+                    Thread {
+                        val local = BeamioCallerAvatarStore.tagFor(appContext, peer).orEmpty()
+                        val tag = local.ifBlank {
+                            runCatching { BeamioVoiceOfferIdentity.fetchExactTag(peer) }.getOrNull().orEmpty()
+                        }
+                        if (tag.isBlank()) return@Thread
+                        mainHandler.post {
+                            if (voiceV4.identity(call.callId, call.sessionId) != call) return@post
+                            if (voiceV4Account() != call.eoa) return@post
+                            if (!InCallScreenModel.snapshot().address.equals(peer, ignoreCase = true)) return@post
+                            InCallActivity.refreshIdentityIfShowing(call.callId, call.sessionId, tag, peer)
+                        }
+                    }.start()
                 }
             }
             override fun promote(call: VoiceV4BridgeLedger.Call, peer: String, runtime: VoiceV4CallRuntime) {
@@ -713,6 +740,8 @@ class MainActivity : ComponentActivity() {
                     if (InCallScreenModel.matches(call.callId, call.sessionId)) {
                         // Already on the page: merge the verified peer and tag; the timer and connection stay.
                         InCallScreenModel.updateVerifiedIdentity(call.callId, call.sessionId, promoteTag, peer)
+                        // A screen still waiting for this call opens now, with the merged identity.
+                        showDeferredAnswerScreen(deferredAnswerScreen.onActive(call.callId, call.sessionId), "active")
                     } else {
                         InCallScreenModel.begin(call.callId, call.sessionId, promoteTag, peer)
                         InCallActivity.present(this@MainActivity, call.callId, call.sessionId, promoteTag, peer)
@@ -757,6 +786,8 @@ class MainActivity : ComponentActivity() {
             }
             override fun disconnectTelecom(call: VoiceV4BridgeLedger.Call) {
                 VoiceV4ColdOffer.clear(call.callId, call.sessionId)
+                // The slot may have been released at takeover; the prepared decline of this call is dropped here.
+                VoiceV4PreconnectRejects.forget(call.callId, call.sessionId)
                 BeamioTelecomService.endVoiceV4(this@MainActivity, call.callId, call.sessionId)
             }
             override fun later(delayMs: Long, action: () -> Unit) { mainHandler.postDelayed(action, delayMs) }
@@ -872,7 +903,21 @@ class MainActivity : ComponentActivity() {
             )
             return
         }
+        // The host holds the call now. Posted, so that the host's ring (posted by incoming) still sees the slot's ring.
+        mainHandler.post { releaseAdoptedColdOffer(callId, sessionId) }
         if (!answered || voiceV4.answerWaiting(callId, sessionId)) return
+        if (voiceV4.systemAnswer(callId, sessionId)) afterAnswerRegistered(callId, sessionId)
+        else endAnswerExplicitly(callId, sessionId, AnswerFailure.ANSWER_EMPTY)
+    }
+
+    /**
+     * The cold slot lets a call go once the host session holds it; from then on every read of this call uses the host.
+     * An Answer tapped on the slot that the host has not registered yet is registered now, not dropped.
+     */
+    private fun releaseAdoptedColdOffer(callId: String, sessionId: String) {
+        if (!voiceV4.owns(callId, sessionId)) return
+        val tapped = VoiceV4ColdOffer.releaseToHost(callId, sessionId) ?: return
+        if (!tapped || voiceV4.answerRegistered(callId, sessionId)) return
         if (voiceV4.systemAnswer(callId, sessionId)) afterAnswerRegistered(callId, sessionId)
         else endAnswerExplicitly(callId, sessionId, AnswerFailure.ANSWER_EMPTY)
     }
@@ -896,6 +941,72 @@ class MainActivity : ComponentActivity() {
             VoiceV4AnswerPresentation.Step.KEEP_WAIT -> presentIncomingConnecting(applicationContext, callId, sessionId)
             VoiceV4AnswerPresentation.Step.END_EXPLICIT -> endAnswerExplicitly(callId, sessionId, AnswerFailure.ANSWER_EMPTY)
         }
+    }
+
+    private val deferredAnswerScreen = DeferredAnswerScreen()
+    private val deferredAnswerTimeout = Runnable { showDeferredAnswerScreen(deferredAnswerScreen.onWaitOver(), "timeout") }
+
+    /**
+     * Holds the call screen back for an answer the page is about to send, so that the page is not stopped before it sends.
+     * False: the screen opens now. That is the answer whenever the call is not held by the host, the page is not ready, the
+     * app is not visible, or the device is locked or its lock state is unknown.
+     */
+    private fun deferAnswerScreen(callId: String, sessionId: String): Boolean {
+        if (Looper.myLooper() != Looper.getMainLooper()) return false
+        val call = voiceV4.identity(callId, sessionId) ?: return false
+        val acceptKeyIds = runCatching {
+            voiceV4.heldOffer(call.callId, call.sessionId)?.optJSONObject("cv")?.optString("tempPgpArmor")
+                ?.let { BeamioPgpKeyIds.publicKeyIds(it) }
+        }.getOrNull().orEmpty()
+        val locked: Boolean? = runCatching {
+            if (BeamioTelecomService.isDeviceKeyguardLocked(this)) true
+            else getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked
+        }.getOrNull()
+        if (!DeferredAnswerScreen.mayDefer(
+                hostHoldsCall = voiceV4.answerRegistered(call.callId, call.sessionId),
+                pageReady = activeInstance === this && embeddedTopOrigin == ChatOriginGate.TRUSTED,
+                appVisible = uiVisible && !isFinishing,
+                deviceLocked = locked,
+                acceptKeyIds = acceptKeyIds,
+            )
+        ) return false
+        mainHandler.removeCallbacks(deferredAnswerTimeout)
+        deferredAnswerScreen.arm(
+            DeferredAnswerScreen.Call(call.callId, call.sessionId, call.eoa, voiceV4PageEpoch), acceptKeyIds,
+        )
+        mainHandler.postDelayed(deferredAnswerTimeout, DeferredAnswerScreen.MAX_WAIT_MS)
+        Log.i("BeamioVoiceCall", "Answer screen waits")
+        return true
+    }
+
+    /** The page gave the chat module a sealed message. Read only while a screen waits: recipient key ids, no decryption. */
+    private fun notePageSend(body: JSONObject) {
+        if (!deferredAnswerScreen.isWaiting() || body.optString("type") != "send") return
+        val recipients = runCatching { BeamioPgpKeyIds.messageRecipients(body.optString("payload")) }.getOrDefault(emptyList())
+        val call = deferredAnswerScreen.onPageSend(recipients) ?: return
+        // Posted: the chat module gets the command first, then the page may be covered.
+        mainHandler.post { showDeferredAnswerScreen(call, "sent") }
+    }
+
+    /** Opens the waiting screen of this exact call, with the identity the screen model holds now. Main thread. */
+    private fun showDeferredAnswerScreen(call: DeferredAnswerScreen.Call?, reason: String) {
+        if (call == null) return
+        mainHandler.removeCallbacks(deferredAnswerTimeout)
+        val account = voiceV4Account()
+        if (voiceV4.identity(call.callId, call.sessionId)?.eoa != call.account || (account != null && account != call.account) ||
+            voiceV4PageEpoch != call.pageEpoch || !InCallScreenModel.matches(call.callId, call.sessionId)) {
+            Log.i("BeamioVoiceCall", "Answer screen dropped by=$reason")
+            return
+        }
+        // Already opened by the user (the call notification), or opened and minimized: nothing to add.
+        if (InCallActivity.isShowing() || !InCallScreenModel.isPresented()) return
+        Log.i("BeamioVoiceCall", "Answer screen opens by=$reason")
+        val state = InCallScreenModel.snapshot()
+        InCallActivity.present(this, state.callId, state.sessionId, state.tag, state.address)
+    }
+
+    private fun cancelDeferredAnswerScreen(callId: String, sessionId: String) {
+        if (deferredAnswerScreen.cancel(callId, sessionId)) mainHandler.removeCallbacks(deferredAnswerTimeout)
     }
 
     /** Closes this call's incoming screen and raises the app, so the page's unlock entry is not covered. */
@@ -943,6 +1054,7 @@ class MainActivity : ComponentActivity() {
             voiceV4.heldOffer(callId, sessionId),
             voiceV4Account()?.let { VoiceV4ColdOffer.snapshot(it)?.first?.optJSONObject("offer") },
         ), callId, sessionId)
+        cancelDeferredAnswerScreen(callId, sessionId)
         voiceV4.failAnswer(callId, sessionId, failure)
         VoiceV4ColdOffer.clear(callId, sessionId)
         BeamioTelecomService.endVoiceV4(applicationContext, callId, sessionId)
@@ -2632,6 +2744,7 @@ class MainActivity : ComponentActivity() {
         PageSyncRoute.stripPageTrustedOrigin(body)
         com.beamio.app.chatapi.ChatApiBase.pin(body)
         BeamioChatSendHold.onCommand(applicationContext, body)
+        notePageSend(body)
         val reply = sdkDeliver(deliver)
         val command = body.optString("type")
         if (command == "destroy" && channel == WalletCredentialGate.Channel.WEB_MESSAGE) voiceV4.invalidate()
@@ -4852,6 +4965,8 @@ class MainActivity : ComponentActivity() {
 
     private fun showInCallReturnPill() {
         if (!::rootLayout.isInitialized) return
+        // The call screen is about to open by itself; it was not minimized.
+        if (deferredAnswerScreen.isWaiting()) return
         if (!InCallScreenModel.isLive()) {
             hideInCallReturnPillInternal()
             return
@@ -5006,6 +5121,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         uiVisible = false
+        // Background or lock: a waiting call screen opens now.
+        if (!isFinishing && !isChangingConfigurations) showDeferredAnswerScreen(deferredAnswerScreen.onWaitOver(), "hidden")
         webMicFlow.onBackground()
         showCallCoverSnapshot()
         dispatchAndroidBridgeJsonToWeb(
@@ -5015,6 +5132,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        deferredAnswerScreen.cancelAll()
+        mainHandler.removeCallbacks(deferredAnswerTimeout)
         voiceV4PageEpoch++
         voiceV4.invalidate()
         voiceV4Worker.shutdown()
