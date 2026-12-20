@@ -932,8 +932,8 @@ class MainActivity : ComponentActivity() {
         BeamioTelecomService.cancelIncomingRingTimeout(callId, sessionId, answering = true)
         BeamioCallForegroundService.handoffAnsweredCall(applicationContext, callId, sessionId)
         BeamioTelecomService.incomingAnswerSubmitted(applicationContext, callId, sessionId)
-        val account = voiceV4.identity(callId, sessionId)?.eoa
-        val verdict = account?.let { AnswerAuthorization.authorizeAnswer(callId, it) }
+        val call = voiceV4.identity(callId, sessionId)
+        val verdict = call?.let { AnswerAuthorization.authorizeAnswer(it.callId, it.eoa) }
         android.util.Log.i("BeamioVoiceCall", "Answer authorization verdict=${verdict?.name ?: "NONE"}")
         when (VoiceV4AnswerPresentation.afterRegistration(VoiceV4AnswerPresentation.Registration.REGISTERED, verdict)) {
             VoiceV4AnswerPresentation.Step.CLOSE_AND_FOREGROUND -> closeIncomingAndRaise(callId, sessionId)
