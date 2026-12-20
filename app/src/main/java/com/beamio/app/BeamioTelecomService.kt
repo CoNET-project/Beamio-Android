@@ -1714,6 +1714,7 @@ class BeamioTelecomService : ConnectionService() {
                 incomingPairs.remove(id)
             }
             releaseChromeOwner(callId, sessionId)
+            VerifiedCallerRegistry.remove(callId, sessionId)
             cancelIncomingNotifications(context, callId, sessionId)
             IncomingCallActivity.finishIfMatching(callId, sessionId)
             if (InCallScreenModel.matches(callId, sessionId)) {

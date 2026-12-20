@@ -106,7 +106,7 @@ class ColdOfferUnadoptedAnswerTest {
         val body = cold.substringAfter("fun refreshVerifiedTag(").substringBefore("\n    }\n")
         assertTrue(body.contains("BeamioCallerAvatarStore.tagFor(app, caller)"))
         assertTrue(body.contains("BeamioVoiceOfferIdentity.fetchExactTag(caller)"))
-        assertTrue(body.contains("IncomingCallTitle.adoptVerifiedTag(callId, sessionId, tag, ringing)"))
+        assertTrue(body.contains("IncomingCallTitle.adoptVerifiedTag(callId, sessionId, tag, true)"))
         assertTrue(body.contains("showIncomingCallNotification(app, callId, caller, \"\", sessionId)"))
         assertFalse(body.contains("claimedTag = tag"))
     }

@@ -192,7 +192,7 @@ class AnswerEntryShapeTest {
     @Test
     fun lateVerifiedTagRefreshesOnlyTheCurrentCallWithFixedOutcomes() {
         val refresh = cold.substringAfter("internal fun refreshVerifiedTag(").substringBefore("\n    }")
-        assertTrue("current-call check missing", refresh.contains("MainActivity.ownsVoiceV4(callId, sessionId)"))
+        assertTrue("current-call check missing", refresh.contains("MainActivity.managesVoiceV4(callId, sessionId)"))
         assertTrue(refresh.contains("android.util.Log.i(\"BeamioVoiceCall\", \"Caller tag MISS\")"))
         assertTrue(refresh.contains("android.util.Log.i(\"BeamioVoiceCall\", \"Caller tag HIT\")"))
         assertTrue(refresh.contains("android.util.Log.i(\"BeamioVoiceCall\", \"Caller tag DROP\")"))
@@ -220,8 +220,11 @@ class AnswerEntryShapeTest {
         val promote = activity.substringAfter("override fun promote(call: VoiceV4BridgeLedger.Call")
             .substringBefore("InCallActivity.refreshStateIfShowing()")
         assertTrue(promote.contains("if (!voiceV4.owns(call.callId, call.sessionId)) return@post"))
-        assertTrue(promote.contains("if (!InCallScreenModel.matches(call.callId, call.sessionId)) {"))
-        assertTrue(promote.contains("InCallActivity.present(this@MainActivity, call.callId, call.sessionId, \"\", peer)"))
+        assertTrue(promote.contains("if (InCallScreenModel.matches(call.callId, call.sessionId)) {"))
+        // A call not yet on the page is begun and opened with the verified tag, in the else branch only.
+        val promoteElse = promote.substringAfter("} else {")
+        assertTrue(promoteElse.contains("InCallScreenModel.begin(call.callId, call.sessionId, promoteTag, peer)"))
+        assertTrue(promoteElse.contains("InCallActivity.present(this@MainActivity, call.callId, call.sessionId, promoteTag, peer)"))
         val session = File("src/main/java/com/beamio/app/VoiceV4HostSession.kt").readText()
         assertTrue(session.contains("item.pageTookOver = true"))
         assertTrue(session.contains("if (current !== item && item.registered && !item.pageTookOver) platform.answerUnadopted(item.call)"))

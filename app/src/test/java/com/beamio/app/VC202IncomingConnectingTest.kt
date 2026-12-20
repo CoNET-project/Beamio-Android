@@ -75,8 +75,8 @@ class VC202IncomingConnectingTest {
             "VoiceV4AnswerPresentation.Step.KEEP_WAIT -> presentIncomingConnecting(applicationContext, callId, sessionId)"))
         assertTrue(src.contains("internal fun presentIncomingConnecting("))
         val body = src.substringAfter("internal fun presentIncomingConnecting(").substringBefore("\n        }")
-        assertTrue(body.contains("InCallScreenModel.beginIncomingConnecting(callId, sessionId, peer)"))
-        assertTrue(body.contains("InCallActivity.present(context, callId, sessionId, \"\", peer)"))
+        assertTrue(body.contains("InCallScreenModel.beginIncomingConnecting(callId, sessionId, peer, tag)"))
+        assertTrue(body.contains("InCallActivity.present(context, callId, sessionId, tag, peer)"))
     }
 
     // N7: NEEDS_UNLOCK does not open the connecting window; it still closes the incoming screen and raises the app.

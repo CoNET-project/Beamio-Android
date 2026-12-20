@@ -156,10 +156,11 @@ class VoiceV4OutgoingRefusalTest {
         assertEquals(listOf("cv-sid"), calls)
     }
 
-    @Test fun encryptedBusyIsAlsoARefusal() {
+    @Test fun encryptedBusyIsItsOwnAction() {
         val calls = mutableListOf<String>()
         val payload = encryptTo(cv.pub, inner("voice_call_reject_v1", "busy").toString())
-        assertEquals(VoiceV4OutgoingRefusal.Action.CALL_REJECTED, decide(line(payload, calleeKey), calls))
+        assertEquals("assertion B1: a verified busy refusal maps to CALL_BUSY, not CALL_REJECTED",
+            VoiceV4OutgoingRefusal.Action.CALL_BUSY, decide(line(payload, calleeKey), calls))
     }
 
     @Test fun encryptedTimeoutEndsTheRingAsTimedOut() {
@@ -221,6 +222,18 @@ class VoiceV4OutgoingRefusalTest {
         assertNull(decide(line(fromCaller, calleeKey), calls))
         val wrongTo = encryptTo(cv.pub, inner("voice_call_reject_v1", "declined", to = callee).toString())
         assertNull(decide(line(wrongTo, calleeKey), calls))
+    }
+
+    /** A device that is not the caller of this offer admits no refusal and opens no inner layer. */
+    @Test fun deviceThatIsNotTheCallerOfTheOfferIgnoresTheRefusal() {
+        val calls = mutableListOf<String>()
+        val payload = encryptTo(cv.pub, inner("voice_call_reject_v1", "declined").toString())
+        assertEquals("precondition N1c: the same refusal is admitted on the caller device",
+            VoiceV4OutgoingRefusal.Action.CALL_REJECTED, decide(line(payload, calleeKey), calls))
+        val notCalls = mutableListOf<String>()
+        assertNull("assertion N1d: the callee-side device (local is not the offer's from) admits nothing",
+            VoiceV4OutgoingRefusal.decide(line(payload, calleeKey), callee, offer(), callId, sessionId, callee, false, realApi(notCalls)))
+        assertTrue("assertion N1e: no decrypt when the local device is not the caller", notCalls.isEmpty())
     }
 
     /** The raw-line pre-filter must not drop an encrypted refusal before the V4 check (B). */

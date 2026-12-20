@@ -264,9 +264,16 @@ class MainActivity : ComponentActivity() {
          * hot or cold ALLOW verdict. The peer is the verified address only. Idempotent: a live matching call is left alone.
          */
         internal fun presentIncomingConnecting(context: Context, callId: String, sessionId: String) {
-            val peer = VerifiedCallerRegistry.addressFor(callId, sessionId)
-            if (InCallScreenModel.beginIncomingConnecting(callId, sessionId, peer)) {
-                InCallActivity.present(context, callId, sessionId, "", peer)
+            // Exact sources first: the host session, then the cold slot (both pair-exact). The registry is the last resort.
+            val peer = peerForVoiceV4(callId, sessionId).orEmpty()
+                .ifBlank { VoiceV4ColdOffer.peerFor(callId, sessionId).orEmpty() }
+                .ifBlank { VerifiedCallerRegistry.addressFor(callId, sessionId) }
+            val tag = VerifiedCallerRegistry.tagFor(callId, sessionId)
+            if (InCallScreenModel.beginIncomingConnecting(callId, sessionId, peer, tag)) {
+                InCallActivity.present(context, callId, sessionId, tag, peer)
+            } else {
+                // Already on the page: the merged identity is painted now, not at connect.
+                InCallActivity.refreshStateIfShowing()
             }
         }
 
@@ -670,6 +677,8 @@ class MainActivity : ComponentActivity() {
                     if (voiceV4.identity(call.callId, call.sessionId) == call && voiceV4Account() == call.eoa &&
                         !VoiceV4ColdOffer.owns(call.callId, call.sessionId)) {
                         val heldOffer = voiceV4.heldOffer(call.callId, call.sessionId)
+                        // The verified peer is written only after the offer is verified and this call is held.
+                        VerifiedCallerRegistry.put(call.callId, call.sessionId, peer)
                         BeamioTelecomService.reportIncoming(
                             this@MainActivity, call.callId, peer, "", call.sessionId,
                             onRingingEntered = {
@@ -700,9 +709,13 @@ class MainActivity : ComponentActivity() {
                     // The call is active, so the in-call page takes over from the incoming screen.
                     IncomingCallActivity.finishIfMatching(call.callId, call.sessionId)
                     BeamioTelecomService.notifyVoiceMicReady(call.callId, call.sessionId)
-                    if (!InCallScreenModel.matches(call.callId, call.sessionId)) {
-                        InCallScreenModel.begin(call.callId, call.sessionId, "", peer)
-                        InCallActivity.present(this@MainActivity, call.callId, call.sessionId, "", peer)
+                    val promoteTag = VerifiedCallerRegistry.tagFor(call.callId, call.sessionId)
+                    if (InCallScreenModel.matches(call.callId, call.sessionId)) {
+                        // Already on the page: merge the verified peer and tag; the timer and connection stay.
+                        InCallScreenModel.updateVerifiedIdentity(call.callId, call.sessionId, promoteTag, peer)
+                    } else {
+                        InCallScreenModel.begin(call.callId, call.sessionId, promoteTag, peer)
+                        InCallActivity.present(this@MainActivity, call.callId, call.sessionId, promoteTag, peer)
                     }
                     InCallScreenModel.markConnected(call.callId, call.sessionId)
                     InCallActivity.refreshStateIfShowing()

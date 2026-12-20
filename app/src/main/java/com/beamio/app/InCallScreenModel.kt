@@ -46,10 +46,15 @@ object InCallScreenModel {
      * vc202 E: the callee tapped Answer. The in-call window opens at once in the connecting state, before Call active.
      * Reuses the live state and the existing connecting line. Returns true when the state changed.
      */
-    fun beginIncomingConnecting(callId: String, sessionId: String, address: String): Boolean {
+    fun beginIncomingConnecting(callId: String, sessionId: String, address: String, tag: String = ""): Boolean {
         if (callId.isBlank() && sessionId.isBlank()) return false
-        if (matches(callId, sessionId)) return false
-        begin(callId, sessionId, "", address)
+        if (matches(callId, sessionId)) {
+            // Already on the page (a fast answer or a promote race): merge the verified peer and tag only.
+            // The timer and the connection state are not touched.
+            updateVerifiedIdentity(callId, sessionId, tag, address)
+            return false
+        }
+        begin(callId, sessionId, tag, address)
         connectedFlag.set(false)
         incomingConnectingFlag.set(true)
         return true
@@ -269,6 +274,27 @@ object InCallScreenModel {
         return keys.any { liveKeys.contains(it) }
     }
 
+    /**
+     * The exact-pair check for identity writes. Stricter than [matches]: when both session ids are known and differ,
+     * the write is refused; when the call ids differ, the session ids must be non-blank and equal (as markConnected).
+     * [matches] stays as it is for the other callers.
+     */
+    fun identityPairMatches(callId: String, sessionId: String): Boolean {
+        if (!liveFlag.get()) return false
+        val current = state.get()
+        val wantCall = callId.trim()
+        val wantSess = sessionId.trim()
+        val liveCall = current.callId.trim()
+        val liveSess = current.sessionId.trim()
+        // No ids on the write: only a prepared dial screen (which has no ids of its own) takes it.
+        if (wantCall.isEmpty() && wantSess.isEmpty()) return isPrepared()
+        if (wantSess.isNotEmpty() && liveSess.isNotEmpty() && wantSess != liveSess) return false
+        if (wantCall.isNotEmpty() && liveCall.isNotEmpty() && wantCall != liveCall) {
+            return wantSess.isNotEmpty() && wantSess == liveSess
+        }
+        return (wantCall.isNotEmpty() && wantCall == liveCall) || (wantSess.isNotEmpty() && wantSess == liveSess)
+    }
+
     fun begin(
         callId: String,
         sessionId: String,
@@ -340,7 +366,7 @@ object InCallScreenModel {
         tag: String,
         address: String = "",
     ): Boolean {
-        if (!matches(callId, sessionId)) return false
+        if (!identityPairMatches(callId, sessionId)) return false
         val normalizedTag = tag.trim().let { raw ->
             when {
                 raw.isBlank() -> ""

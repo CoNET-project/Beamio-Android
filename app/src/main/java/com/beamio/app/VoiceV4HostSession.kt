@@ -22,7 +22,7 @@ internal object VoiceV4PeerDecline {
  * verified refusal. The inner layer is opened only with this call's own temporary keys (cv or cV), and only before connect.
  */
 internal object VoiceV4OutgoingRefusal {
-    enum class Action(val webAction: String) { CALL_REJECTED("callRejected"), CALL_TIMED_OUT("callTimedOut") }
+    enum class Action(val webAction: String) { CALL_REJECTED("callRejected"), CALL_BUSY("callBusy"), CALL_TIMED_OUT("callTimedOut") }
 
     private const val FRESH_WINDOW_MS = 15L * 60_000L
     private const val FUTURE_TOLERANCE_MS = 5L * 60_000L
@@ -89,7 +89,11 @@ internal object VoiceV4OutgoingRefusal {
         if (!protoOk) return null
         val reason = inner.optString("reason")
         val action = when (inner.optString("type")) {
-            "voice_call_reject_v1" -> if (reason == "declined" || reason == "busy") Action.CALL_REJECTED else return null
+            "voice_call_reject_v1" -> when (reason) {
+                "declined" -> Action.CALL_REJECTED
+                "busy" -> Action.CALL_BUSY
+                else -> return null
+            }
             "voice_call_timeout_v1" -> if (reason == "timeout") Action.CALL_TIMED_OUT else return null
             else -> return null
         }
@@ -143,7 +147,7 @@ internal class VoiceV4HostSession(
         fun declineRelayCheckFailed(offer: JSONObject) {}
         /** The incoming offer is verified and ringing. The callee may pre-select its relays now (no accept, no mic, no camera). */
         fun prewarmRelays(offer: JSONObject) {}
-        /** The callee of this outgoing call declined or timed out; the page is told with [action] (callRejected or callTimedOut). */
+        /** The callee of this outgoing call declined, was busy, or timed out; the page is told with [action] (callRejected, callBusy or callTimedOut). */
         fun peerDeclined(call: VoiceV4BridgeLedger.Call, action: String) {}
         /**
          * F3 / S1-b: a registered answer ended before the page took it over (the page-takeover wait ran out, or the call's
@@ -367,8 +371,8 @@ internal class VoiceV4HostSession(
 
     /**
      * A verified refusal from the callee of this outgoing call, before it is active. The line is opened and admitted by
-     * [VoiceV4OutgoingRefusal]; a match ends the call once through the existing V4 end, with the page told callRejected or
-     * callTimedOut. Returns false when nothing matched.
+     * [VoiceV4OutgoingRefusal]; a match ends the call once through the existing V4 end. The page is told callRejected for a
+     * declined refusal, callBusy for a busy one, or callTimedOut for a timeout. Returns false when nothing matched.
      */
     @Synchronized fun peerRefusedLine(line: String, from: String,
                                       api: (String, String) -> JSONObject = VoiceV4Keys.shared::decryptInner): Boolean {

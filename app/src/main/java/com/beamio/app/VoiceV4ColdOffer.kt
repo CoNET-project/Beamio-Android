@@ -159,6 +159,9 @@ internal object VoiceV4ColdOffer {
             if (slot.canRing(callId, sessionId, activeAccount, System.currentTimeMillis()) &&
                 !BeamioTelecomService.wasVoiceV4Ended(app, callId, sessionId) &&
                 !BeamioIncomingPushGate.endPushSeen(callId, sessionId)) {
+                // The verified signer of this held call. Written after canRing and the ended/push checks, so a refused
+                // or repeated offer leaves no entry.
+                VerifiedCallerRegistry.put(callId, sessionId, signer)
                 BeamioTelecomService.reportIncoming(app, callId, signer, "", sessionId,
                     onRingingEntered = { VoiceV4Ringing.sendIfNeeded(app, offer, admission) })
                 refreshVerifiedTag(app, callId, sessionId, signer)
@@ -188,18 +191,34 @@ internal object VoiceV4ColdOffer {
                 return@execute
             }
             main.post {
-                // F5: only the call that is still the held one refreshes its banner, overlay and page. A result for an
-                // answered, declined, cancelled or ended call, or for a pair that is not the held call, is dropped.
-                val ringing = !BeamioTelecomService.isIncomingClosed(callId, sessionId) &&
-                    MainActivity.ownsVoiceV4(callId, sessionId)
-                if (!IncomingCallTitle.adoptVerifiedTag(callId, sessionId, tag, ringing)) {
-                    android.util.Log.i("BeamioVoiceCall", "Caller tag DROP")
-                    return@post
+                val outcome: LateCallerTagOutcome = LateCallerTag.decide(
+                    ended = BeamioTelecomService.wasVoiceV4Ended(app, callId, sessionId),
+                    pushSeen = BeamioIncomingPushGate.endPushSeen(callId, sessionId),
+                    hostHeld = MainActivity.managesVoiceV4(callId, sessionId),
+                    coldHeld = owns(callId, sessionId),
+                    closed = BeamioTelecomService.isIncomingClosed(callId, sessionId),
+                    answered = BeamioTelecomService.isIncomingAnsweredAny(callId, sessionId),
+                )
+                when (outcome) {
+                    LateCallerTagOutcome.RINGING -> {
+                        if (!IncomingCallTitle.adoptVerifiedTag(callId, sessionId, tag, true)) {
+                            android.util.Log.i("BeamioVoiceCall", "Caller tag DROP")
+                            return@post
+                        }
+                        android.util.Log.i("BeamioVoiceCall", "Caller tag HIT")
+                        // vc202 F: the verified tag is the title (IncomingCallTitle.forCall), so it is not repeated as a labelled line.
+                        BeamioTelecomService.showIncomingCallNotification(app, callId, caller, "", sessionId)
+                        InCallActivity.refreshIdentityIfShowing(callId, sessionId, tag = tag, address = caller)
+                    }
+                    LateCallerTagOutcome.ANSWERED -> {
+                        // Answered and held: the registry keeps the tag for a page that opens later; the page, if open,
+                        // is repainted. No notification and no ring.
+                        VerifiedCallerRegistry.putTag(callId, sessionId, tag)
+                        android.util.Log.i("BeamioVoiceCall", "Caller tag HIT")
+                        InCallActivity.refreshIdentityIfShowing(callId, sessionId, tag = tag, address = caller)
+                    }
+                    LateCallerTagOutcome.DROP -> android.util.Log.i("BeamioVoiceCall", "Caller tag DROP")
                 }
-                android.util.Log.i("BeamioVoiceCall", "Caller tag HIT")
-                // vc202 F: the verified tag is the title (IncomingCallTitle.forCall), so it is not repeated as a labelled line.
-                BeamioTelecomService.showIncomingCallNotification(app, callId, caller, "", sessionId)
-                InCallActivity.refreshIdentityIfShowing(callId, sessionId, tag = tag, address = caller)
             }
         }
     }
