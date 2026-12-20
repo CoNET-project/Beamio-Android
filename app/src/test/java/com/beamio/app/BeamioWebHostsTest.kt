@@ -95,6 +95,6 @@ class BeamioWebHostsTest {
         assertTrue(main.contains("onSignResponse = { json -> deliverChatSignResponse(json) }"))
         assertFalse(main.contains("onSignResponse = { json -> jsBridge.chatModuleSignResponse(json) }"))
         // README declares the formal public chat SDK pin; the lock file itself is checked by ChatSdkLockTest.
-        assertTrue(File("../README.md").readText().contains("pins the formal public chat SDK `network.conet:chat:0.2.60`"))
+        assertTrue(File("../README.md").readText().contains("pins the formal public chat SDK `network.conet:chat:0.2.61`"))
     }
 }
