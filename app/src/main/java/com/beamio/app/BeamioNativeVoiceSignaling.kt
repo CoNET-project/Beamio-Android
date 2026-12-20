@@ -710,6 +710,10 @@ object BeamioNativeVoiceSignaling {
             dialerDidReceiveRinging(ringing.optString("callId"), from)
             return
         }
+        // A refusal from the callee may sit inside an encrypted or base64-wrapped envelope, so every message line is handed
+        // over before the raw-line pre-filter below. The V4 side does nothing unless a pre-connect outgoing call is open, and
+        // opens the inner layer only when the envelope is verified and the call's own key matches.
+        io.execute { VoiceV4PeerDecline.deliver(line, from) }
         if (!line.contains("voice_call_accept_v1") && !line.contains("voice_call_reject_v1") &&
             !line.contains("voice_call_timeout_v1")
         ) return

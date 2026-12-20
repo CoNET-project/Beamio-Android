@@ -159,9 +159,9 @@ class VoiceV4CallRuntimeTest {
         val calleePort = bus.End("callee")
         val caller = checkNotNull(VoiceV4CallRuntime.create(offer, accept, offer.getString("from"), now,
             offer.getLong("createdAt"), callerPort,
-            { BeamioNativeEthSigner.signEip191("11".repeat(32), it) }, { now }, admission = VoiceV4RelayTestFixtures.admission(), inboundWorker = InlineInbound))
+            { BeamioNativeEthSigner.signEip191("11".repeat(32), it) }, { now }, admission = VoiceV4RelayTestFixtures.admission(), inboundWorker = InlineInbound, readySender = VoiceV4RelayTestFixtures.inlineReadySender))
         val callee = checkNotNull(VoiceV4CallRuntime.create(offer, accept, offer.getString("to"), now,
-            now, calleePort, { BeamioNativeEthSigner.signEip191("22".repeat(32), it) }, { now }, admission = VoiceV4RelayTestFixtures.admission(), inboundWorker = InlineInbound))
+            now, calleePort, { BeamioNativeEthSigner.signEip191("22".repeat(32), it) }, { now }, admission = VoiceV4RelayTestFixtures.admission(), inboundWorker = InlineInbound, readySender = VoiceV4RelayTestFixtures.inlineReadySender))
         assertTrue(caller.start(now))
         assertTrue(callee.start(now))
         now += 1_000L
@@ -190,9 +190,9 @@ class VoiceV4CallRuntimeTest {
         val p1 = secondBus.End("caller")
         val secondPeer = secondBus.End("callee")
         val a = checkNotNull(VoiceV4CallRuntime.create(offer, accept, offer.getString("from"), now,
-            offer.getLong("createdAt"), p1, { BeamioNativeEthSigner.signEip191("11".repeat(32), it) }, { now }, admission = VoiceV4RelayTestFixtures.admission(), inboundWorker = InlineInbound))
+            offer.getLong("createdAt"), p1, { BeamioNativeEthSigner.signEip191("11".repeat(32), it) }, { now }, admission = VoiceV4RelayTestFixtures.admission(), inboundWorker = InlineInbound, readySender = VoiceV4RelayTestFixtures.inlineReadySender))
         val b = checkNotNull(VoiceV4CallRuntime.create(offer, accept, offer.getString("to"), now,
-            now, secondPeer, { BeamioNativeEthSigner.signEip191("22".repeat(32), it) }, { now }, admission = VoiceV4RelayTestFixtures.admission(), inboundWorker = InlineInbound))
+            now, secondPeer, { BeamioNativeEthSigner.signEip191("22".repeat(32), it) }, { now }, admission = VoiceV4RelayTestFixtures.admission(), inboundWorker = InlineInbound, readySender = VoiceV4RelayTestFixtures.inlineReadySender))
         assertTrue(a.start(now))
         assertTrue(b.start(now))
         now += 1_000L
@@ -216,7 +216,7 @@ class VoiceV4CallRuntimeTest {
             { BeamioNativeEthSigner.signEip191("11".repeat(32), it) }, { now },
             admission = VoiceV4RelayTestFixtures.admission(),
             inboundWorker = InlineInbound,
-        ))
+         readySender = VoiceV4RelayTestFixtures.inlineReadySender))
         assertTrue(caller.start(now))
         now += 1_000L
         caller.tick(now)
@@ -247,13 +247,13 @@ class VoiceV4CallRuntimeTest {
             { BeamioNativeEthSigner.signEip191("11".repeat(32), it) }, { now },
             admission = VoiceV4RelayTestFixtures.admission(),
             inboundWorker = InlineInbound,
-        ))
+         readySender = VoiceV4RelayTestFixtures.inlineReadySender))
         val callee = checkNotNull(VoiceV4CallRuntime.create(
             offer, accept, offer.getString("to"), now, now, calleePort,
             { BeamioNativeEthSigner.signEip191("22".repeat(32), it) }, { now },
             admission = VoiceV4RelayTestFixtures.admission(),
             inboundWorker = InlineInbound,
-        ))
+         readySender = VoiceV4RelayTestFixtures.inlineReadySender))
         assertTrue(caller.start(now))
         assertTrue(callee.start(now))
         now += 1_000L
@@ -325,9 +325,9 @@ class VoiceV4CallRuntimeTest {
         val calleePort = bus.End("callee")
         val caller = checkNotNull(VoiceV4CallRuntime.create(offer, accept, offer.getString("from"), now,
             offer.getLong("createdAt"), callerPort,
-            { BeamioNativeEthSigner.signEip191("11".repeat(32), it) }, { now }, admission = VoiceV4RelayTestFixtures.admission(), inboundWorker = InlineInbound))
+            { BeamioNativeEthSigner.signEip191("11".repeat(32), it) }, { now }, admission = VoiceV4RelayTestFixtures.admission(), inboundWorker = InlineInbound, readySender = VoiceV4RelayTestFixtures.inlineReadySender))
         val callee = checkNotNull(VoiceV4CallRuntime.create(offer, accept, offer.getString("to"), now,
-            now, calleePort, { BeamioNativeEthSigner.signEip191("22".repeat(32), it) }, { now }, admission = VoiceV4RelayTestFixtures.admission(), inboundWorker = InlineInbound))
+            now, calleePort, { BeamioNativeEthSigner.signEip191("22".repeat(32), it) }, { now }, admission = VoiceV4RelayTestFixtures.admission(), inboundWorker = InlineInbound, readySender = VoiceV4RelayTestFixtures.inlineReadySender))
         assertTrue(caller.start(now))
         assertTrue(callee.start(now))
         now += 1_000L
@@ -373,9 +373,9 @@ class VoiceV4CallRuntimeTest {
         val calleePort = bus.End("callee")
         val caller = checkNotNull(VoiceV4CallRuntime.create(offer, accept, offer.getString("from"), now,
             offer.getLong("createdAt"), callerPort,
-            { BeamioNativeEthSigner.signEip191("11".repeat(32), it) }, { now }, admission = VoiceV4RelayTestFixtures.admission()))
+            { BeamioNativeEthSigner.signEip191("11".repeat(32), it) }, { now }, admission = VoiceV4RelayTestFixtures.admission(), readySender = VoiceV4RelayTestFixtures.inlineReadySender))
         val callee = checkNotNull(VoiceV4CallRuntime.create(offer, accept, offer.getString("to"), now,
-            now, calleePort, { BeamioNativeEthSigner.signEip191("22".repeat(32), it) }, { now }, admission = VoiceV4RelayTestFixtures.admission(), inboundWorker = calleeWorker))
+            now, calleePort, { BeamioNativeEthSigner.signEip191("22".repeat(32), it) }, { now }, admission = VoiceV4RelayTestFixtures.admission(), inboundWorker = calleeWorker, readySender = VoiceV4RelayTestFixtures.inlineReadySender))
         assertTrue(caller.start(now))
         assertTrue(callee.start(now))
         now += 1_000L

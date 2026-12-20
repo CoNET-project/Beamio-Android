@@ -234,12 +234,16 @@ internal object VoiceV4RelayHttp {
         return Attempt(status, type, body, failure, elapsedMs(started), cancelled, kept)
     }
 
-    /** A 3xx or an HTML/non-JSON answer on the plain address means the node did not answer. */
-    private fun classify(transport: EntryTransport, code: Int, type: String?, body: String): EntryFailureKind? {
+    /**
+     * A 3xx or an HTML/non-JSON answer on the plain address means the node did not answer. A node's /post success is sent as
+     * text/html with a JSON or empty body, so the content type alone never marks a 2xx as intercepted: only a body whose
+     * first non-blank character is `<` does.
+     */
+    internal fun classify(transport: EntryTransport, code: Int, type: String?, body: String): EntryFailureKind? {
         val json = runCatching { JSONObject(body) }.isSuccess
         return when {
             code in 300..399 -> EntryFailureKind.REDIRECT
-            code in 200..299 && (type == "text/html" || body.trimStart().startsWith("<")) -> EntryFailureKind.INTERCEPTED
+            code in 200..299 && body.trimStart().startsWith("<") -> EntryFailureKind.INTERCEPTED
             code in 200..299 -> null
             json -> EntryFailureKind.BUSINESS_ERROR
             transport == EntryTransport.HTTP_IP -> EntryFailureKind.INTERCEPTED

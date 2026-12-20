@@ -1,9 +1,12 @@
 package com.beamio.app
 
+import android.util.Log
 import network.conet.chat.VoiceV4Wire
 import org.json.JSONObject
 import java.security.SecureRandom
 import java.util.concurrent.atomic.AtomicBoolean
+
+private const val TAG = "BeamioVoiceCall"
 
 /** One verified V4 call. All callbacks are tied to its four immutable channel ids. */
 internal class VoiceV4CallRuntime private constructor(
@@ -23,6 +26,8 @@ internal class VoiceV4CallRuntime private constructor(
     private val onOwnRelaysChanged: (Map<String, String>) -> Boolean = { true },
     /** One inbound worker per call: inbound media and audio-control marks run here, in arrival order, off the call monitor. */
     private val inboundWorker: VoiceV4InboundWorker,
+    /** Runs each ready send off the call monitor. Production uses one daemon thread per send; tests inject their own. */
+    private val readySender: VoiceV4ReadySender,
 ) : VoiceV4MediaSender {
     interface Port {
         /** A qualifying relay id for one of this device's receive channels, not in [exclude]. Null when none qualifies. */
@@ -67,6 +72,10 @@ internal class VoiceV4CallRuntime private constructor(
     private val listenReady = HashSet<String>()
     private val readySent = HashSet<String>()
     private val readySending = HashSet<String>()
+    /** Ready sends started and not yet settled, across rounds. A round closes when this reaches zero. */
+    private var readyOutstanding = 0
+    /** Whether any send of the open round was not accepted. Read and reset when the round closes. */
+    private var readyRoundFailed = false
     /** One announcement = two frames with the same seq (relay announce §6). Built once, retried as the same bytes. */
     private var announcement: Map<String, ByteArray>? = null
     private var nextReadyAt = 0L
@@ -83,25 +92,58 @@ internal class VoiceV4CallRuntime private constructor(
     /** Generation of each own listen by sid; callbacks of a replaced listen are ignored. */
     private val listenGen = java.util.concurrent.ConcurrentHashMap<String, Int>()
     private val terminalReported = AtomicBoolean(false)
+    /** Fixed enum causes already logged for this call; each cause is written once (guarded by this call's monitor). */
+    private val enumLogged = HashSet<String>()
+    private fun enumOnce(cause: String) {
+        if (!enumLogged.add(cause)) return
+        when (cause) {
+            "relay_changed" -> Log.i(TAG, "voiceV4 enum call cause=relay_changed")
+            "wait_timeout" -> Log.i(TAG, "voiceV4 enum call cause=wait_timeout")
+            "ready_sent" -> Log.i(TAG, "voiceV4 enum call cause=ready_sent")
+            "ready_rejected" -> Log.i(TAG, "voiceV4 enum call cause=ready_rejected")
+            "ready_received" -> Log.i(TAG, "voiceV4 enum call cause=ready_received")
+        }
+    }
     private val portClosed = AtomicBoolean(false)
     /** Set by [stop] only: queued inbound tasks are dropped once it is set. A terminal does not set it. */
     private val stopped = AtomicBoolean(false)
 
-    @Synchronized fun start(nowMs: Long): Boolean {
-        if (started || terminalReported.get() || nowMs >= deadlineMs) return false
-        started = true
-        if (senderRole == 0) {
-            // Relay announce §5.1: the caller's receive relays are chosen here and announced in its ready.
+    fun start(nowMs: Long): Boolean {
+        // Setup runs under the monitor; the port calls (relay choice, listen) run outside it, so a port that waits cannot hold
+        // hang-up, tick or receive.
+        val chooseCaller: Boolean = synchronized(this) {
+            if (started || terminalReported.get() || nowMs >= deadlineMs) return false
+            started = true
+            if (senderRole == 0) {
+                // The caller's receive relays are the ones its own offer already announced (cv, cV). The port chooses only when
+                // the offer carries no usable pair.
+                val voiceArmor = offer.optJSONObject("cv")?.optString("relayArmor").orEmpty()
+                val videoArmor = offer.optJSONObject("cV")?.optString("relayArmor").orEmpty()
+                if (voiceArmor.isNotEmpty() && videoArmor.isNotEmpty()) {
+                    // A key ID that cannot be resolved ends the call here, as a missing relay does on the callee side.
+                    ownRelay[ownRoles[0]] = VoiceV4RelayKeyIds.of(voiceArmor)?.takeIf { it.isNotEmpty() } ?: return fail()
+                    ownRelay[ownRoles[1]] = VoiceV4RelayKeyIds.of(videoArmor)?.takeIf { it.isNotEmpty() } ?: return fail()
+                    false
+                } else {
+                    true
+                }
+            } else {
+                // Callee own relays: keyIDs derived from accept channel relayArmor (Port/listen use keyID/domain).
+                val voiceKey = VoiceV4RelayKeyIds.of(accept.getJSONObject("ev").getString("relayArmor")) ?: return fail()
+                val videoKey = VoiceV4RelayKeyIds.of(accept.getJSONObject("eV").getString("relayArmor")) ?: return fail()
+                ownRelay[ownRoles[0]] = voiceKey
+                ownRelay[ownRoles[1]] = videoKey
+                false
+            }
+        }
+        if (chooseCaller) {
+            // The caller's receive relays are chosen here and announced in its ready.
             val voice = port.choose(emptySet()) ?: return fail()
             val video = port.choose(setOf(voice)) ?: return fail()
-            ownRelay[ownRoles[0]] = voice
-            ownRelay[ownRoles[1]] = video
-        } else {
-            // Callee own relays: keyIDs derived from accept channel relayArmor (Port/listen use keyID/domain).
-            val voiceKey = VoiceV4RelayKeyIds.of(accept.getJSONObject("ev").getString("relayArmor")) ?: return fail()
-            val videoKey = VoiceV4RelayKeyIds.of(accept.getJSONObject("eV").getString("relayArmor")) ?: return fail()
-            ownRelay[ownRoles[0]] = voiceKey
-            ownRelay[ownRoles[1]] = videoKey
+            synchronized(this) {
+                ownRelay[ownRoles[0]] = voice
+                ownRelay[ownRoles[1]] = video
+            }
         }
         for (role in ownRoles) if (!openListen(role)) return fail()
         return true
@@ -132,32 +174,44 @@ internal class VoiceV4CallRuntime private constructor(
     }
 
     /**
-     * F7 relay handle loss on one own receive listen. Before this side has announced its relays, the relay is re-chosen;
-     * the callee's accept is re-signed by the host first (relay announce §5.2). After that, or with no candidate, the call
-     * ends as connection_lost and the peer's mailbox is told once. Returns true when the listen reopened.
+     * Relay handle loss on one own receive listen. The caller never re-chooses: its relays come from its offer, and the call
+     * ends. The callee, before its accept has left, chooses a new relay and the host re-signs the accept with it; the choice runs
+     * outside the monitor, and the result is applied only if the call has not ended, the accept has not left and this role's
+     * relay is unchanged. After the accept, the call ends.
      */
     private fun relayLost(role: String): Boolean {
         val sid = own.getJSONObject(role).getString("sid")
-        val chosen: String
-        val relays: Map<String, String>
+        synchronized(this) {
+            if (terminalReported.get()) return false
+            if (announced || senderRole == 0) { handleLost(); return false }
+        }
+        val lostRelay: String
+        val tried: Set<String>
+        val other: Set<String>
         synchronized(this) {
             if (terminalReported.get()) return false
             if (announced) { handleLost(); return false }
-            val tried = triedRelays.getOrPut(role) { HashSet() }
-            tried.add(ownRelay.getValue(role))
-            val other = ownRoles.filter { it != role }.mapNotNull { ownRelay[it] }
-            chosen = port.choose(tried + other) ?: run { handleLost(); return false }
-            relays = HashMap(ownRelay).also { it[role] = chosen }
+            lostRelay = ownRelay.getValue(role)
+            val triedHere = triedRelays.getOrPut(role) { HashSet() }
+            triedHere.add(lostRelay)
+            tried = HashSet(triedHere)
+            other = ownRoles.filter { it != role }.mapNotNull { ownRelay[it] }.toSet()
         }
-        // Callee: the host re-signs the accept with the new relay; a refusal ends the call.
-        if (senderRole == 1 && !onOwnRelaysChanged(relays)) {
-            synchronized(this) { handleLost() }
-            return false
-        }
-        synchronized(this) {
+        val chosen = port.choose(tried + other) ?: run { synchronized(this) { handleLost() }; return false }
+        val relays: Map<String, String> = synchronized(this) {
             if (terminalReported.get()) return false
+            if (announced) { handleLost(); return false }
+            if (ownRelay[role] != lostRelay) return false
+            HashMap(ownRelay).also { it[role] = chosen }
+        }
+        // The host re-signs the accept with the new relay; a refusal ends the call.
+        if (!onOwnRelaysChanged(relays)) { synchronized(this) { handleLost() }; return false }
+        synchronized(this) {
             // The accept may have left while the host re-signed; then the old relay stays and the call ends.
+            if (terminalReported.get()) return false
             if (announced) { handleLost(); return false }
+            if (ownRelay[role] != lostRelay) return false
+            enumOnce("relay_changed")
             ownRelay[role] = chosen
             listenReady.remove(sid)
             state.dropOwnListen(sid)
@@ -200,7 +254,7 @@ internal class VoiceV4CallRuntime private constructor(
     fun tick(nowMs: Long) {
         synchronized(this) {
             if (terminalReported.get()) return
-            if (!state.active && nowMs >= deadlineMs) { terminate("connection_lost"); return }
+            if (!state.active && nowMs >= deadlineMs) { enumOnce("wait_timeout"); terminate("connection_lost"); return }
             if (state.active) {
                 if (state.connectionLost(nowMs)) terminate("connection_lost")
                 return
@@ -209,43 +263,74 @@ internal class VoiceV4CallRuntime private constructor(
         attemptReady(nowMs)
     }
 
+    /**
+     * Starts the ready sends that are due, then returns at once. It never waits for a send: each send settles itself through
+     * [settleReady] on the ready executor, so the caller may be the call monitor (start), the receive path or the tick.
+     */
     private fun attemptReady(nowMs: Long) {
-        val frames = synchronized(this) {
+        val due = synchronized(this) {
             if (terminalReported.get() || !started || nowMs >= deadlineMs || nowMs < nextReadyAt ||
                 state.ownVoiceSid !in listenReady || state.ownVideoSid !in listenReady) return
             if (senderRole == 1 && !callerReadySeen) return
             val built = announcement ?: buildAnnouncement(nowMs)?.also { announcement = it } ?: return
-            peerRoles.indices.mapNotNull { kind ->
+            val frames = peerRoles.indices.mapNotNull { kind ->
                 val sid = peer.getJSONObject(peerRoles[kind]).getString("sid")
+                // Already sent, or in flight on another round (a tick and a receive may overlap): never sent twice.
                 if (sid in readySent || sid in readySending) return@mapNotNull null
                 // Relay announce §4, §5.3: the ready goes to the peer's announced receive relay for this kind only.
                 val relay = state.peerRelay(kind) ?: return@mapNotNull null
                 readySending.add(sid)
                 Triple(sid, relay, built.getValue(sid))
             }
+            if (frames.isNotEmpty()) {
+                announced = true
+                readyOutstanding += frames.size
+            }
+            frames
         }
-        synchronized(this) { if (frames.isNotEmpty()) announced = true }
-        frames.forEach { (sid, relay, literal) ->
-            if (terminalReported.get()) return
-            val accepted = port.sendControl(sid, relay, literal) == VoiceV4RelayReply.Accepted
-            synchronized(this) {
-                readySending.remove(sid)
-                if (terminalReported.get()) return
+        due.forEach { (sid, relay, literal) ->
+            // Each send settles exactly once, whether the executor runs it, throws, or the task itself fails.
+            val settled = AtomicBoolean(false)
+            fun settle(accepted: Boolean) { if (settled.compareAndSet(false, true)) settleReady(sid, accepted) }
+            val launched = runCatching {
+                readySender.execute {
+                    // A throwing send counts as not accepted; the sid stays unsent and is retried on a later round.
+                    val accepted = !terminalReported.get() &&
+                        runCatching { port.sendControl(sid, relay, literal) }.getOrNull() == VoiceV4RelayReply.Accepted
+                    settle(accepted)
+                }
+            }.isSuccess
+            if (!launched) settle(false)
+        }
+    }
+
+    /**
+     * One ready send has finished. It registers its own result under the call monitor. When it is the last send of the open
+     * round and some send of that round failed, the round backs off once (the call is not active yet).
+     */
+    private fun settleReady(sid: String, accepted: Boolean) {
+        synchronized(this) {
+            readySending.remove(sid)
+            readyOutstanding -= 1
+            if (!accepted) readyRoundFailed = true
+            if (!terminalReported.get()) {
                 if (!state.active && clock() >= deadlineMs) {
                     terminate("connection_lost")
-                    return
+                } else {
+                    enumOnce(if (accepted) "ready_sent" else "ready_rejected")
+                    if (accepted) {
+                        readySent.add(sid)
+                        state.noteOutboundReadyAccepted(sid, clock())
+                    }
+                    reportActive()
                 }
-                if (accepted) {
-                    readySent.add(sid)
-                    state.noteOutboundReadyAccepted(sid, clock())
-                }
-                reportActive()
             }
-        }
-        synchronized(this) {
-            if (frames.isNotEmpty() && !state.active && frames.any { (sid, _, _) -> sid !in readySent }) {
-                nextReadyAt = nowMs + readyBackoff
-                readyBackoff = (readyBackoff * 2).coerceAtMost(8_000L)
+            if (readyOutstanding == 0) {
+                if (readyRoundFailed && !state.active && !terminalReported.get()) {
+                    nextReadyAt = clock() + readyBackoff
+                    readyBackoff = (readyBackoff * 2).coerceAtMost(8_000L)
+                }
+                readyRoundFailed = false
             }
         }
     }
@@ -286,7 +371,13 @@ internal class VoiceV4CallRuntime private constructor(
             }
             is VoiceV4ChannelState.Receive.Ready -> {
                 if (sid == state.ownVoiceSid) received.headerSeq?.let { seq -> enqueueInbound { port.markAudioControlSeq(seq) } }
-                if (senderRole == 1) callerReadySeen = true
+                enumOnce("ready_received")
+                if (senderRole == 1 && !callerReadySeen) {
+                    callerReadySeen = true
+                    // The callee's own ready goes out as soon as the caller's first verified ready has arrived, not on the
+                    // next one-second tick. attemptReady only starts the sends, so this returns at once.
+                    attemptReady(clock())
+                }
                 reportActive()
             }
             VoiceV4ChannelState.Receive.PeerEnd -> terminate("authenticated_peer_end")
@@ -407,15 +498,28 @@ internal class VoiceV4CallRuntime private constructor(
                    onHandleLost: () -> Unit = {},
                    onOwnRelaysChanged: (Map<String, String>) -> Boolean = { true },
                    admission: VoiceV4Admission,
-                   inboundWorker: VoiceV4InboundWorker? = null): VoiceV4CallRuntime? {
+                   inboundWorker: VoiceV4InboundWorker? = null,
+                   readySender: VoiceV4ReadySender? = null): VoiceV4CallRuntime? {
             val state = VoiceV4ChannelState.create(offer, accept, localEoa, nowMs, admission, port::isKnown) ?: return null
             if (startedAtMs !in 0..9007199254740991L || startedAtMs > nowMs) return null
             val deadline = minOf(offer.getLong("expiresAt"), startedAtMs + 60_000L)
             if (nowMs >= deadline) return null
             return VoiceV4CallRuntime(JSONObject(offer.toString()), JSONObject(accept.toString()), localEoa,
                 state, port, signer, deadline, clock, onOwnListensReady, onHandleLost, onOwnRelaysChanged,
-                inboundWorker ?: VoiceV4ThreadInboundWorker())
+                inboundWorker ?: VoiceV4ThreadInboundWorker(), readySender ?: VoiceV4ThreadReadySender)
         }
+    }
+}
+
+/** Runs one ready send. [execute] may run the task on another thread or, in tests, on the caller's thread. */
+internal fun interface VoiceV4ReadySender {
+    fun execute(task: () -> Unit)
+}
+
+/** Production ready sender: one daemon thread per send, so no send can hold the call monitor or the receive path. */
+internal object VoiceV4ThreadReadySender : VoiceV4ReadySender {
+    override fun execute(task: () -> Unit) {
+        Thread(task, "voice-v4-ready").apply { isDaemon = true; start() }
     }
 }
 

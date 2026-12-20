@@ -95,6 +95,11 @@ internal class VoiceV4HttpPort(
             VoiceV4CalleeRelays.isCalleeTransport(payer, account)), onMedia, onActive, onTerminal, onAudioControlSeq)
 
     private val closed = AtomicBoolean(false)
+    /** Fixed enum causes already logged by this transport; each cause is logged once per call. */
+    private val loggedCauses = ConcurrentHashMap.newKeySet<String>()
+    private fun logListenNotSentOnce() {
+        if (loggedCauses.add("listen_not_sent")) Log.i(TAG, "voiceV4 enum listen cause=listen_not_sent")
+    }
     private val handles = HashMap<String, VoiceV4RelayHttp.ListenHandle>()
     private val workers = HashMap<String, Thread>()
     private val ownSids = HashSet<String>()
@@ -135,8 +140,11 @@ internal class VoiceV4HttpPort(
     }
 
     /** Relay announce §5.1: a qualifying node id for one receive channel of this device, not in [exclude]. Null when none qualifies. */
-    override fun choose(exclude: Set<String>): String? =
-        routing.candidates().map { it.domain }.filter { it !in exclude && VoiceV4RelayAnnounce.idOk(it) }.randomOrNull()
+    override fun choose(exclude: Set<String>): String? {
+        val pool = routing.candidates().filter { it.domain !in exclude && VoiceV4RelayAnnounce.idOk(it.domain) }
+        // Warm nodes first, then one live probe; a node that has not answered is never returned.
+        return BeamioVoiceV3.RelayNodes.liveOne(pool, emptySet())?.domain
+    }
 
     /** Relay announce §3: a qualifying node of the local table. One refresh before answering no. */
     override fun isKnown(relay: String): Boolean {
@@ -207,6 +215,9 @@ internal class VoiceV4HttpPort(
                     onTerminal("connection_lost")
                     return
                 }
+            } else if (!closed.get()) {
+                // Nothing was sent for this listen, so it does not count as a failure. Logged once.
+                logListenNotSentOnce()
             }
             // F2: pool_full is not a miss of this relay. Any other attempt without voice_ready counts (relay announce §14.7).
             // Only a listen that was actually sent counts (relay announce §14.7).

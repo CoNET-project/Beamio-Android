@@ -146,9 +146,9 @@ class EmbeddedPwaSelectionTest {
         assertEquals(lock["zip_ver"], BuildConfig.PWA_ZIP_VER)
         val dir = tmp.newFolder()
         EmbeddedPwaZip.unzip(asset.inputStream(), dir)
-        // Independent literal: tree digest of the same 0.53.98 ZIP, computed with the iOS shell tree-digest script,
+        // Independent literal: tree digest of the same 0.53.99 ZIP, computed with the iOS shell tree-digest script,
         // which uses the same algorithm as EmbeddedPwaBundleStore.contentLines / digestOfLines and the iOS shell tree-digest script.
-        val expectedContentDigest = "f0d6fb921622efd069f6746c9fe7ae428b2c8bb1a3b1b24eeb0e94a762274074"
+        val expectedContentDigest = "41a186a84f00df92c27a837af1eceff8046ea003282e3cb4d132979d048ae21c"
         val digest = EmbeddedPwaBundleStore(tmp.newFolder(), { asset.inputStream() }, hashStore).contentDigest(dir)
         assertEquals(expectedContentDigest, digest)
         assertEquals(expectedContentDigest, BuildConfig.PWA_CONTENT_SHA256)

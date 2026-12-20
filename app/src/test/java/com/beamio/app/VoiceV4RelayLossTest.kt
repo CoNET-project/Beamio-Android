@@ -2,6 +2,7 @@ package com.beamio.app
 
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -20,9 +21,17 @@ class VoiceV4RelayLossTest {
         val chooseCalls = ArrayList<Set<String>>()
         val cancels = ArrayList<String>()
         val terminals = ArrayList<String>()
+        val sends = ArrayList<String>()
+        /** Sids whose listen opens without reporting ready, so the side has not announced yet. */
+        var suppressReady: (String) -> Boolean = { false }
+        /** Test hooks: [chooseEntered] counts down when choose starts; choose then waits on [chooseGate]. */
+        var chooseEntered: java.util.concurrent.CountDownLatch? = null
+        var chooseGate: java.util.concurrent.CountDownLatch? = null
         var activeCount = 0
         override fun choose(exclude: Set<String>): String? {
             chooseCalls.add(exclude)
+            chooseEntered?.countDown()
+            chooseGate?.await(5, java.util.concurrent.TimeUnit.SECONDS)
             return choices.firstOrNull { it !in exclude }
         }
         override fun isKnown(relay: String) = relay.startsWith("TESTRELAY") || relay.length == 16
@@ -33,11 +42,14 @@ class VoiceV4RelayLossTest {
             if (relay in failListenOn) return false
             listened.add(sid to relay)
             relayFailed[sid] = onRelayFailed
-            onReady()
+            if (!suppressReady(sid)) onReady()
             return true
         }
         override fun cancel(sid: String) { cancels.add(sid) }
-        override fun send(sid: String, relay: String, literal: ByteArray) = VoiceV4RelayReply.Accepted
+        override fun send(sid: String, relay: String, literal: ByteArray): VoiceV4RelayReply {
+            sends.add(sid)
+            return VoiceV4RelayReply.Accepted
+        }
         override fun endDelivery(sid: String, relay: String): ((ByteArray) -> Unit)? = { _ -> }
         override fun media(kind: Int, payload: ByteArray) = Unit
         override fun active() { activeCount++ }
@@ -64,7 +76,7 @@ class VoiceV4RelayLossTest {
         val (offer, accept) = wire()
         return checkNotNull(VoiceV4CallRuntime.create(offer, accept, offer.getString("from"), offer.getLong("createdAt") + 2_000L,
             offer.getLong("createdAt"), port, { BeamioNativeEthSigner.signEip191("11".repeat(32), it) },
-            { offer.getLong("createdAt") + 2_000L }, onHandleLost = handleLost, admission = VoiceV4RelayTestFixtures.admission()))
+            { offer.getLong("createdAt") + 2_000L }, onHandleLost = handleLost, admission = VoiceV4RelayTestFixtures.admission(), readySender = VoiceV4RelayTestFixtures.inlineReadySender))
     }
 
     private fun callee(port: Fake, resign: (Map<String, String>) -> Boolean, handleLost: () -> Unit = {},
@@ -73,7 +85,7 @@ class VoiceV4RelayLossTest {
         return checkNotNull(VoiceV4CallRuntime.create(offer, accept, offer.getString("to"), offer.getLong("createdAt") + 2_000L,
             offer.getLong("createdAt") + 2_000L, port, { BeamioNativeEthSigner.signEip191("22".repeat(32), it) },
             { offer.getLong("createdAt") + 2_000L }, onOwnListensReady = ready, onHandleLost = handleLost,
-            onOwnRelaysChanged = resign, admission = VoiceV4RelayTestFixtures.admission()))
+            onOwnRelaysChanged = resign, admission = VoiceV4RelayTestFixtures.admission(), readySender = VoiceV4RelayTestFixtures.inlineReadySender))
     }
 
     @Test fun callerLossAfterAnnounceEndsConnectionLostOnceWithoutRelayChange() {
@@ -85,7 +97,8 @@ class VoiceV4RelayLossTest {
         port.relayFailed.getValue(port.listened.first().first).invoke()
         assertEquals(listOf("connection_lost"), port.terminals)
         assertEquals(1, handleLost)
-        assertEquals(2, port.chooseCalls.size)
+        // The caller's receive relays come from its offer (cv/cV), so no relay is chosen here at all.
+        assertEquals(0, port.chooseCalls.size)
         assertEquals(emptyList<String>(), port.cancels)
     }
 
@@ -118,14 +131,64 @@ class VoiceV4RelayLossTest {
         assertEquals(0, port.chooseCalls.size)
     }
 
-    @Test fun callerLossBeforeFirstReadyReChoosesItsRelay() {
-        val port = Fake(mutableListOf("TESTRELAY1", "TESTRELAY2", "TESTRELAY5"), mutableSetOf("TESTRELAY1"))
+    /**
+     * The caller never re-chooses its offered relay, and it ends before its first ready: the first listen opens without ready,
+     * so the side has not announced, and its loss ends the call with no choice and no ready sent.
+     */
+    @Test fun callerLossBeforeFirstReadyEndsTheCallWithoutReChoosing() {
+        val (offer, _) = wire()
+        val firstSid = offer.getJSONObject("cv").getString("sid")
+        val port = Fake(mutableListOf("TESTRELAY1", "TESTRELAY2", "TESTRELAY5"))
+        port.suppressReady = { it == firstSid }
         var handleLost = 0
         val rt = caller(port) { handleLost++ }
         assertTrue(rt.start(NOW))
-        assertTrue(port.listened.any { it.second == "TESTRELAY5" })
-        assertEquals(emptyList<String>(), port.terminals)
+        assertTrue("no ready is sent before the loss", port.sends.isEmpty())
+        port.relayFailed.getValue(firstSid).invoke()
+        assertEquals(listOf("connection_lost"), port.terminals)
+        assertEquals(1, handleLost)
+        assertEquals(0, port.chooseCalls.size)
+        assertTrue("no ready is sent by the ended call", port.sends.isEmpty())
+        assertFalse(port.listened.any { it.second == "TESTRELAY5" })
+    }
+
+    /**
+     * A stuck choice must not hold the call: while the callee's choose waits, another thread's tick and terminal return in
+     * bounded time. After the choice is released it neither changes the relay nor re-signs the accept, because the call has ended.
+     */
+    @Test fun calleeStuckChooseDoesNotBlockTickOrTerminal() {
+        val (evKey, _) = acceptRelayKeyIds()
+        val (offer, _) = wire()
+        val evSid = wire().second.getJSONObject("ev").getString("sid")
+        val port = Fake(mutableListOf("TESTRELAY5"))
+        port.suppressReady = { it == evSid }
+        port.chooseEntered = java.util.concurrent.CountDownLatch(1)
+        port.chooseGate = java.util.concurrent.CountDownLatch(1)
+        val resigned = ArrayList<Map<String, String>>()
+        var handleLost = 0
+        val rt = callee(port, resign = { resigned.add(it); true }, handleLost = { handleLost++ })
+        assertTrue(rt.start(NOW))
+        val lossThread = Thread { port.relayFailed.getValue(evSid).invoke() }.apply { isDaemon = true }
+        try {
+            lossThread.start()
+            assertTrue("the callee's choose must start", port.chooseEntered!!.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            val tickThread = Thread { rt.tick(offer.getLong("createdAt") + 70_000L) }.apply { isDaemon = true }
+            tickThread.start()
+            tickThread.join(3_000)
+            assertFalse("tick must return while choose is stuck", tickThread.isAlive)
+            assertEquals(listOf("connection_lost"), port.terminals)
+        } finally {
+            port.chooseGate!!.countDown()
+        }
+        lossThread.join(3_000)
+        assertFalse("the loss path must return after release", lossThread.isAlive)
+        assertEquals(listOf("connection_lost"), port.terminals)
+        // The deadline ended the call, not a handle loss, so the loss path sends no peer end.
         assertEquals(0, handleLost)
+        assertEquals(emptyList<Map<String, String>>(), resigned)
+        assertFalse("no relay is listened on after the end", port.listened.any { it.second == "TESTRELAY5" })
+        assertTrue(port.cancels.isEmpty())
+        assertEquals(evKey, port.listened.first().second)
     }
 
     @Test fun noCandidateBeforeAcceptEndsConnectionLostAndNotifiesOnce() {

@@ -351,11 +351,18 @@ object BeamioVoiceV3 {
          * One relay from [pool]: a warm node first (no probe), else one live probe through the SDK ([BeamioSiCipherPost.getRandomNode]).
          * Null when the pool is empty or nothing answers. Never returns a node that was not probed or warm.
          */
-        internal fun liveOne(pool: List<Relay>, excludeIps: Set<String>): Relay? {
+        internal fun liveOne(
+            pool: List<Relay>,
+            excludeIps: Set<String>,
+            warm: () -> Collection<String> = { network.conet.chat.BeamioEntryPool.warmIps() },
+            probe: (List<BeamioChatPgpStore.SiNode>, Set<String>) -> BeamioChatPgpStore.SiNode? =
+                { nodes, skip -> BeamioSiCipherPost.getRandomNode(nodes, skip) },
+        ): Relay? {
             if (pool.isEmpty()) return null
-            val warm = network.conet.chat.BeamioEntryPool.warmIps()
-            pool.filter { it.ip in warm }.randomOrNull()?.let { return it }
-            val probed = BeamioSiCipherPost.getRandomNode(
+            // Warm nodes first, with no network. A live probe runs only when no pool node is warm.
+            val warmIps = warm().toSet()
+            pool.filter { it.ip in warmIps }.randomOrNull()?.let { return it }
+            val probed = probe(
                 pool.map { BeamioChatPgpStore.SiNode(it.ip, it.domain, "", it.armor) },
                 excludeIps,
             ) ?: return null

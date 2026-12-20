@@ -757,6 +757,18 @@ class MainActivity : ComponentActivity() {
                 BeamioNativeVoiceSignaling.endPeerMailboxAfterRelayLoss(applicationContext, call.eoa, peer,
                     offer.getString("callId"), offer.getString("sessionId"))
             }
+            override fun prewarmRelays(offer: org.json.JSONObject) {
+                // Pre-select the callee relays off the main thread; nothing is sent, and the result is used only at accept.
+                work { VoiceV4CalleeRelays.prewarm(applicationContext, offer) }
+            }
+            override fun peerDeclined(call: VoiceV4BridgeLedger.Call, action: String) {
+                // Same page events and native screen closes as the v3 decline path; then the V4 end runs in the host.
+                mainHandler.post {
+                    dispatchSystemCallAction(action, call.callId, call.sessionId, applicationContext)
+                    InCallScreenModel.end(call.callId)
+                    InCallActivity.finishIfMatching(call.callId, call.sessionId)
+                }
+            }
             override fun declineRelayCheckFailed(offer: org.json.JSONObject) {
                 VoiceV4PreconnectRejects.declineByUser(applicationContext, offer)
                 BeamioTelecomService.endVoiceV4(
@@ -766,7 +778,8 @@ class MainActivity : ComponentActivity() {
                 )
             }
         },
-        callerRelays = { eoa, to -> VoiceV4CalleeRelays.forCaller(applicationContext, eoa, to) }) }
+        callerRelays = { eoa, to -> VoiceV4CalleeRelays.forCaller(applicationContext, eoa, to) })
+        .also { s -> VoiceV4PeerDecline.handler = { l, f -> s.peerRefusedLine(l, f) } } }
 
     private fun voiceV4BridgeReady(epoch: Long, trigger: String) {
         logBridgeTrigger(trigger)

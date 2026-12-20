@@ -80,7 +80,7 @@ class VoiceV4ListenPayTest {
         val now = offer.getLong("createdAt") + 2_000L
         val runtime = checkNotNull(VoiceV4CallRuntime.create(
             offer, accept, offer.getString("from"), now, offer.getLong("createdAt"), port,
-            { BeamioNativeEthSigner.signEip191(callerKey, it) }, { now }, admission = VoiceV4RelayTestFixtures.admission()))
+            { BeamioNativeEthSigner.signEip191(callerKey, it) }, { now }, admission = VoiceV4RelayTestFixtures.admission(), readySender = VoiceV4RelayTestFixtures.inlineReadySender))
         assertTrue(runtime.start(now))
         assertEquals(2, pays.size)
         pays.forEach {

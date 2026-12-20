@@ -76,9 +76,9 @@ class VoiceV4SiHttpLoopbackTest {
         val callerPort = HttpEnd()
         val calleePort = HttpEnd()
         val caller = checkNotNull(VoiceV4CallRuntime.create(offer, accept, offer.getString("from"), now,
-            offer.getLong("createdAt"), callerPort, { BeamioNativeEthSigner.signEip191("11".repeat(32), it) }, { now }, admission = VoiceV4RelayTestFixtures.admission()))
+            offer.getLong("createdAt"), callerPort, { BeamioNativeEthSigner.signEip191("11".repeat(32), it) }, { now }, admission = VoiceV4RelayTestFixtures.admission(), readySender = VoiceV4RelayTestFixtures.inlineReadySender))
         val callee = checkNotNull(VoiceV4CallRuntime.create(offer, accept, offer.getString("to"), now,
-            now, calleePort, { BeamioNativeEthSigner.signEip191("22".repeat(32), it) }, { now }, admission = VoiceV4RelayTestFixtures.admission()))
+            now, calleePort, { BeamioNativeEthSigner.signEip191("22".repeat(32), it) }, { now }, admission = VoiceV4RelayTestFixtures.admission(), readySender = VoiceV4RelayTestFixtures.inlineReadySender))
         try {
             assertTrue(caller.start(now))
             assertTrue(callee.start(now))

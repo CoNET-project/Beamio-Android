@@ -11,6 +11,67 @@ internal object VoiceV4DiagLog {
     fun line(text: String) = sink(text)
 }
 
+/** The chat observer hands a raw chat line to the V4 host session. Null until the session exists. */
+internal object VoiceV4PeerDecline {
+    @Volatile var handler: ((line: String, from: String) -> Boolean)? = null
+    fun deliver(line: String, from: String): Boolean = handler?.invoke(line, from) ?: false
+}
+
+/**
+ * A pre-connect outgoing call ends once on the callee's
+ * verified refusal. The inner layer is opened only with this call's own temporary keys (cv or cV), and only before connect.
+ */
+internal object VoiceV4OutgoingRefusal {
+    enum class Action(val webAction: String) { CALL_REJECTED("callRejected"), CALL_TIMED_OUT("callTimedOut") }
+
+    /**
+     * Returns the action when the line is a verified refusal of this call, else null. [lineFrom] is the chat sender.
+     * Checks, in order: not active; this device is the caller of the offer; the outer envelope is signed by the sender;
+     * the inner layer opens (plaintext JSON, or a PGP message to this call's cv/cV keys); the inner is a protocol 4 refusal
+     * whose callId and sessionId are this call's; the sender and the inner from are the callee; the inner to is this device.
+     */
+    fun decide(line: String, lineFrom: String, offer: JSONObject, callId: String, sessionId: String, local: String,
+               active: Boolean, api: (String, String) -> JSONObject): Action? {
+        if (active) return null
+        if (offer.optString("from").lowercase() != local.lowercase()) return null
+        val env = VoiceSignalTrust.envelopeOf(line) ?: return null
+        if (env.from.lowercase() != lineFrom.lowercase()) return null
+        val inner = openInner(offer, env.text, api) ?: return null
+        val innerFrom = inner.optString("from")
+        if (innerFrom.isEmpty() || !VoiceOfferWire.outerEnvelopeOk(env.text, env.signMessage, env.from, innerFrom)) return null
+        return admit(inner, lineFrom, offer, callId, sessionId, local)
+    }
+
+    /** Plaintext JSON, or a PGP message opened with the one of this call's cv/cV sids that matches its recipient key. */
+    internal fun openInner(offer: JSONObject, text: String, api: (String, String) -> JSONObject): JSONObject? {
+        val trimmed = text.trim()
+        if (trimmed.startsWith("{")) return runCatching { JSONObject(trimmed) }.getOrNull()
+        if (!text.contains("BEGIN PGP MESSAGE")) return null
+        val sid = VoiceV4InnerDecrypt.selectSid(offer, text) ?: return null
+        val result = api(sid, text)
+        if (result.opt("ok") != true) return null
+        val plaintext = result.opt("plaintext") as? String ?: return null
+        return runCatching { JSONObject(plaintext) }.getOrNull()
+    }
+
+    /** The admission rule: plain data in, action out, so it can be tested without a call. */
+    internal fun admit(inner: JSONObject, lineFrom: String, offer: JSONObject, callId: String, sessionId: String,
+                       local: String): Action? {
+        if (inner.optInt("proto", 0) != 4) return null
+        val reason = inner.optString("reason")
+        val action = when (inner.optString("type")) {
+            "voice_call_reject_v1" -> if (reason == "declined" || reason == "busy") Action.CALL_REJECTED else return null
+            "voice_call_timeout_v1" -> if (reason == "timeout") Action.CALL_TIMED_OUT else return null
+            else -> return null
+        }
+        if (inner.optString("callId") != callId || inner.optString("sessionId") != sessionId) return null
+        val peer = offer.optString("to").lowercase()
+        if (lineFrom.lowercase() != peer || inner.optString("from").lowercase() != peer) return null
+        if (inner.optString("to").lowercase() != local.lowercase()) return null
+        return action
+    }
+}
+
 /** Owns the single V4 call of a trusted WebView. Telecom and the bridge enter the same ledger. */
 internal class VoiceV4HostSession(
     private val admission: VoiceV4Admission,
@@ -50,6 +111,10 @@ internal class VoiceV4HostSession(
          * Sends I-6 preconnect reject (declined) once; does not ring or cache.
          */
         fun declineRelayCheckFailed(offer: JSONObject) {}
+        /** The incoming offer is verified and ringing. The callee may pre-select its relays now (no accept, no mic, no camera). */
+        fun prewarmRelays(offer: JSONObject) {}
+        /** The callee of this outgoing call declined or timed out; the page is told with [action] (callRejected or callTimedOut). */
+        fun peerDeclined(call: VoiceV4BridgeLedger.Call, action: String) {}
         /**
          * F3 / S1-b: a registered answer ended before the page took it over (the page-takeover wait ran out, or the call's
          * own deadline came first). The host session has already ended the call; this only announces the failure.
@@ -266,7 +331,24 @@ internal class VoiceV4HostSession(
         val call = answer.retainVerifiedOffer(account, offer, clock()) ?: return "invalid_offer"
         retain(call, offer).systemStarted = true
         platform.ring(call, offer.getString("from"))
+        platform.prewarmRelays(offer)
         return null
+    }
+
+    /**
+     * A verified refusal from the callee of this outgoing call, before it is active. The line is opened and admitted by
+     * [VoiceV4OutgoingRefusal]; a match ends the call once through the existing V4 end, with the page told callRejected or
+     * callTimedOut. Returns false when nothing matched.
+     */
+    @Synchronized fun peerRefusedLine(line: String, from: String,
+                                      api: (String, String) -> JSONObject = VoiceV4Keys.shared::decryptInner): Boolean {
+        val item = current ?: return false
+        val offer = ledger.retainedOffer(item.call) ?: return false
+        val action = VoiceV4OutgoingRefusal.decide(line, from, offer, item.call.callId, item.call.sessionId, item.call.eoa,
+            item.active, api) ?: return false
+        platform.peerDeclined(item.call, action.webAction)
+        finish(item, "authenticated_peer_end", "peer_refused", notify = false)
+        return true
     }
 
     private fun retain(call: VoiceV4BridgeLedger.Call, offer: JSONObject): Running {

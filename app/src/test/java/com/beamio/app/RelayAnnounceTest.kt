@@ -61,7 +61,7 @@ class RelayAnnounceTest {
     private fun runtime(offer: JSONObject, accept: JSONObject, eoa: String, now: Long, port: VoiceV4CallRuntime.Port,
                         key: String, startedAt: Long = offer.getLong("createdAt")): VoiceV4CallRuntime =
         checkNotNull(VoiceV4CallRuntime.create(offer, accept, eoa, now, startedAt, port,
-            { BeamioNativeEthSigner.signEip191(key, it) }, { now }, admission = VoiceV4RelayTestFixtures.admission()))
+            { BeamioNativeEthSigner.signEip191(key, it) }, { now }, admission = VoiceV4RelayTestFixtures.admission(), readySender = VoiceV4RelayTestFixtures.inlineReadySender))
 
     // Red at the start commit: the accept was emitted before the transport (listen) started.
     @Test fun b6_accept_after_listen() {

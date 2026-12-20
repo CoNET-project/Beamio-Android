@@ -52,7 +52,22 @@ internal object VoiceV4CalleeRelays {
      * (IPs and armor, read from the caller's chain route record). Null when the own route is missing or the caller's route
      * cannot be read, because the caller's mailbox then cannot be excluded. Pair values are **relay armors**.
      */
-    fun forOffer(app: Context, offer: JSONObject): Pair<String, String>? {
+    fun forOffer(app: Context, offer: JSONObject): Pair<String, String>? =
+        CalleePrewarm.take(app, offer) ?: select(app, offer)?.pair
+
+    /**
+     * The same selection as [forOffer], run as soon as the incoming offer is verified, before the user answers. The result
+     * is kept for at most [PREWARM_MAX_AGE_MS] and reused only if the account and mailbox are unchanged (see [CalleePrewarm.take]).
+     */
+    fun prewarm(app: Context, offer: JSONObject) {
+        val picked = select(app, offer) ?: return
+        CalleePrewarm.store(offer, picked, System.currentTimeMillis())
+    }
+
+    /** The selection of [forOffer] with its own basis. The exclusion rules, the account re-check and the basis record are unchanged. */
+    internal class Selected(val pair: Pair<String, String>, val ownIps: Set<String>, val mailboxIp: String?, val account: String)
+
+    private fun select(app: Context, offer: JSONObject): Selected? {
         fun reject(category: String): Nothing? {
             VoiceV4DiagLog.line("voiceV4 relays rejected class=$category")
             CallOwnBasis.clear(offer.optString("callId"))
@@ -84,7 +99,7 @@ internal object VoiceV4CalleeRelays {
             if (after.eoa.trim().lowercase() != canonical || offer.optString("to") != account) return reject("ACCOUNT_P3")
             CallOwnBasis.recordBasis(offer.optString("callId"), canonical, ownIps)
             Log.i(TAG, "voiceV4 enum relays result=selected")
-            selected
+            Selected(selected, ownIps, mailbox, canonical)
         } catch (e: Exception) {
             reject("THROW")
         }
@@ -109,6 +124,9 @@ internal object VoiceV4CalleeRelays {
         ?: run { Log.i(TAG, "voiceV4 enum offerSub cause=selection_missing"); null }
     }
 
+    /** A pre-selected pair is used at accept for at most this long (the existing health validity window, unchanged). */
+    private const val PREWARM_MAX_AGE_MS = 90_000L
+
     /**
      * The same pick as [forOffer] with no Context: [nodes] is the callee's verified node table, [ownRoute] and [callerRoute]
      * are the two mailboxes' route armors, [mailboxIp] is the callee's own mailbox IP. The IP sets are read from [nodes]
@@ -119,6 +137,54 @@ internal object VoiceV4CalleeRelays {
         val excludeIps = ipsOfRoute(nodes, ownRoute) + ipsOfRoute(nodes, callerRoute) +
             setOfNotNull(BeamioSiCipherPost.normalizeIp(mailboxIp))
         return choose(nodes, excludeIps, listOf(ownRoute, callerRoute), warm)
+    }
+
+    /**
+     * The callee's pre-selected relays of one incoming call. Kept in memory only, dropped with the call's basis, and used at
+     * accept only while the account and the mailbox are unchanged and the relays are still in the node table (max 90 s).
+     */
+    object CalleePrewarm {
+        private class Entry(val pair: Pair<String, String>, val ownIps: Set<String>, val mailboxIp: String?,
+                            val account: String, val storedAtMs: Long)
+        private val byCall = java.util.concurrent.ConcurrentHashMap<String, Entry>()
+
+        internal fun store(offer: JSONObject, picked: Selected, nowMs: Long) {
+            val callId = offer.optString("callId")
+            if (callId.isEmpty()) return
+            byCall[callId] = Entry(picked.pair, picked.ownIps, picked.mailboxIp, picked.account, nowMs)
+        }
+
+        /** The pre-selected pair when it is still valid for this offer; null otherwise (the caller then selects again). */
+        internal fun take(app: Context, offer: JSONObject): Pair<String, String>? = takeWith(offer, System.currentTimeMillis(),
+            { BeamioChatPgpStore.load(app)?.let { it.eoa to it.mailboxIp } },
+            { BeamioVoiceV3.RelayNodes.all().map { it.armor }.toSet() })
+
+        /**
+         * The reuse rules, with the store read and the node table read passed in. Any failed check drops the entry, so the
+         * caller selects again: the age is within [PREWARM_MAX_AGE_MS], the account and the store's mailbox are unchanged, and
+         * both armors are still listed in the node table.
+         */
+        internal fun takeWith(offer: JSONObject, nowMs: Long, store: () -> Pair<String, String?>?,
+                              listedArmors: () -> Set<String>): Pair<String, String>? {
+            val callId = offer.optString("callId")
+            if (callId.isEmpty()) return null
+            val entry = byCall.remove(callId) ?: return null
+            if (nowMs - entry.storedAtMs !in 0..PREWARM_MAX_AGE_MS) return null
+            val account = offer.optString("to").trim().lowercase()
+            if (entry.account != account) return null
+            val (eoa, mailbox) = store() ?: return null
+            if (eoa.trim().lowercase() != account || mailbox != entry.mailboxIp) return null
+            val listed = listedArmors().map { it.replace("\r", "").trim() }.toSet()
+            if (entry.pair.first.replace("\r", "").trim() !in listed || entry.pair.second.replace("\r", "").trim() !in listed) return null
+            CallOwnBasis.recordBasis(callId, account, entry.ownIps)
+            byCall[callId] = entry
+            return entry.pair
+        }
+
+        fun clear(callId: String) {
+            if (callId.isEmpty()) return
+            byCall.remove(callId)
+        }
     }
 
     /**
@@ -146,6 +212,7 @@ internal object VoiceV4CalleeRelays {
         fun clear(callId: String) {
             if (callId.isEmpty()) return
             byCall.remove(callId)
+            CalleePrewarm.clear(callId)
         }
     }
 

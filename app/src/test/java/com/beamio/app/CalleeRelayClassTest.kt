@@ -73,7 +73,7 @@ class CalleeRelayClassTest {
         }
         var fired = 0
         val runtime = checkNotNull(VoiceV4CallRuntime.create(offer, accept, offer.getString("to"), t, offer.getLong("createdAt"),
-            port, { BeamioNativeEthSigner.signEip191("22".repeat(32), it) }, { t }, onOwnListensReady = { fired++ }, admission = VoiceV4RelayTestFixtures.admission()))
+            port, { BeamioNativeEthSigner.signEip191("22".repeat(32), it) }, { t }, onOwnListensReady = { fired++ }, admission = VoiceV4RelayTestFixtures.admission(), readySender = VoiceV4RelayTestFixtures.inlineReadySender))
         assertEquals(false, runtime.start(t))
         // Before the accept is sent the callee may re-choose a relay (relay announce 5.2): the second own listen fails,
         // then TESTRELAY1 and TESTRELAY2 are tried in turn and no candidate is left. The accept is never released.
@@ -107,7 +107,7 @@ class CalleeRelayClassTest {
         }
         var fired = 0
         val runtime = checkNotNull(VoiceV4CallRuntime.create(offer, accept, offer.getString("to"), t, offer.getLong("createdAt"),
-            port, { BeamioNativeEthSigner.signEip191("22".repeat(32), it) }, { t }, onOwnListensReady = { fired++ }, admission = VoiceV4RelayTestFixtures.admission()))
+            port, { BeamioNativeEthSigner.signEip191("22".repeat(32), it) }, { t }, onOwnListensReady = { fired++ }, admission = VoiceV4RelayTestFixtures.admission(), readySender = VoiceV4RelayTestFixtures.inlineReadySender))
         assertEquals(true, runtime.start(t))
         pending.getValue(sids[0]).invoke()
         assertEquals(0, fired)

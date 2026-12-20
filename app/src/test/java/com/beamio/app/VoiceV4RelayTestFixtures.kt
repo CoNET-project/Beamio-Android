@@ -13,6 +13,8 @@ import java.util.concurrent.atomic.AtomicLong
  * internal [network.conet.chat.BeamioGuardianNodeWatch.keyIdOfArmor].
  */
 object VoiceV4RelayTestFixtures {
+    /** Ready sends run on the caller's thread, so a test's synchronous assertions after tick/start hold. */
+    internal val inlineReadySender = VoiceV4ReadySender { it() }
     private val loader = requireNotNull(VoiceV4RelayTestFixtures::class.java.classLoader)
 
     private fun readJson(relPath: String): JSONObject =

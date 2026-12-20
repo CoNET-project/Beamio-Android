@@ -65,7 +65,7 @@ class VoiceV4AndroidMediaReorderTest {
             offer, accept, offer.getString("from"), now, offer.getLong("createdAt"), port,
             { BeamioNativeEthSigner.signEip191("11".repeat(32), it) }, { now },
             admission = VoiceV4RelayTestFixtures.admission(),
-        ))
+         readySender = VoiceV4RelayTestFixtures.inlineReadySender))
         var videoCallbacks = 0
         // Opus disabled (no native object): this test keeps its original BPCM reorder behaviour.
         val link = VoiceV4OpusLink("c".repeat(32), "d".repeat(32), "0x1111111111111111111111111111111111111111", "0x2222222222222222222222222222222222222222", { null })
