@@ -2,7 +2,7 @@
 # Shared scripts = byte-for-byte copies of the reviewed shared gate scripts (the sync script carries the delegated manifest pin for the 0.53.90 manifest).
 # android-gate-decision.sh is the Android-side caller decision (this repository). A mismatch refuses the build.
 2688b0e49c67563460f6c100aca7b12485400bb0a65143f770d651f4ac8d16b5  verify-shell-pwa-version.sh
-6a38fcfff810f2ad1c27a12a78a5d9074d56bcffce671d2a2edaeb0045be326f  syncEmbeddedPwaZipToNativeShells.sh
+1feb0c145ce9e35cba03e4f753adecdd7a6bd5daf58ae7b34ab39763c172def2  syncEmbeddedPwaZipToNativeShells.sh
 c71d1d9735ef79ed7a6f2e59c4d0d712a762d26afd4a1066eac1bd747f00e410  verify-android-pwa-embed-lock.sh
 90305faba1d5317d54dbb49ac61962cbb185e907a4332974012c60f05e413911  verify-android-single-zip.sh
 26a43f7f19c3557bb673215815ffdf2a905aed70db2a2c560b4fe5e8c555b270  verify-delegated-freeze.py

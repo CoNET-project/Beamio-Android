@@ -76,7 +76,7 @@ class VoiceV4A1RelayCheckTest {
             override fun work(action: () -> Unit) = action()
             override fun finishWork(action: () -> Unit) = action()
             override fun transport(
-                call: VoiceV4BridgeLedger.Call, peer: String, payer: String,
+                call: VoiceV4BridgeLedger.Call, peer: String, listenerEoa: String, calleeTransport: Boolean,
                 active: () -> Unit, terminal: (String) -> Unit,
             ): VoiceV4CallRuntime.Port = error("unused")
             override fun sign(account: String, text: String) =

@@ -533,8 +533,8 @@ class VoiceV4HostPwaLoopbackTest {
         override fun later(delayMs: Long, action: () -> Unit) { workers.schedule(action, delayMs, TimeUnit.MILLISECONDS) }
         override fun work(action: () -> Unit) { workers.execute(action) }
         override fun finishWork(action: () -> Unit) { finisher.execute(action) }
-        override fun transport(call: VoiceV4BridgeLedger.Call, peer: String, payer: String, active: () -> Unit,
-                               terminal: (String) -> Unit) = VoiceV4HttpPort(payer, route, { _, bytes, _, _ -> media.add(bytes) }, active, terminal)
+        override fun transport(call: VoiceV4BridgeLedger.Call, peer: String, listenerEoa: String, calleeTransport: Boolean, active: () -> Unit,
+                               terminal: (String) -> Unit) = VoiceV4HttpPort(listenerEoa, route, { _, bytes, _, _ -> media.add(bytes) }, active, terminal)
         override fun sign(account: String, text: String): String? =
             if (eoa == account) BeamioNativeEthSigner.signEip191(testKey, text) else null
 

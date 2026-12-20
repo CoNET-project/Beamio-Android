@@ -15,7 +15,8 @@ private const val TAG = "BeamioVoiceCall"
 
 /** SI's existing HTTP /post and paid v:3 SSE are the only V4 transport. */
 internal class VoiceV4HttpPort(
-    private val payer: String,
+    /** The local account that signs this side's listen pay; the verifier requires the recovered signer to equal it. */
+    private val listenerEoa: String,
     private val routing: Routing,
     private val onMedia: (Int, ByteArray, Long, Long) -> Unit,
     private val onActive: () -> Unit,
@@ -24,9 +25,9 @@ internal class VoiceV4HttpPort(
     /** Base delay between listen attempts (doubles to 8 s). Tests shorten it. */
     private val backoffMs: Long = 1_000L,
 ) : VoiceV4CallRuntime.Port {
-    constructor(payer: String, routing: Routing, onMedia: (Int, ByteArray) -> Unit,
+    constructor(listenerEoa: String, routing: Routing, onMedia: (Int, ByteArray) -> Unit,
                 onActive: () -> Unit, onTerminal: (String) -> Unit, backoffMs: Long = 1_000L) :
-        this(payer, routing, { kind, payload, _, _ -> onMedia(kind, payload) }, onActive, onTerminal, {}, backoffMs)
+        this(listenerEoa, routing, { kind, payload, _, _ -> onMedia(kind, payload) }, onActive, onTerminal, {}, backoffMs)
 
     interface Routing {
         fun candidates(): List<BeamioVoiceV3.Relay>
@@ -82,17 +83,17 @@ internal class VoiceV4HttpPort(
             sealVia(entry, relay) { BeamioNativeRoutePgp.encryptBinaryToRoute(relay.armor, literal) }
     }
 
-    constructor(context: Context, account: String, peer: String, payer: String,
+    constructor(context: Context, account: String, peer: String, listenerEoa: String, calleeTransport: Boolean,
                 onMedia: (Int, ByteArray) -> Unit, onActive: () -> Unit, onTerminal: (String) -> Unit,
                 callId: String = "") :
-        this(payer, AndroidRouting(context.applicationContext, account, peer, callId,
-            VoiceV4CalleeRelays.isCalleeTransport(payer, account)), onMedia, onActive, onTerminal)
+        this(listenerEoa, AndroidRouting(context.applicationContext, account, peer, callId, calleeTransport),
+            onMedia, onActive, onTerminal)
 
-    constructor(context: Context, account: String, peer: String, payer: String,
+    constructor(context: Context, account: String, peer: String, listenerEoa: String, calleeTransport: Boolean,
                 onMedia: (Int, ByteArray, Long, Long) -> Unit, onActive: () -> Unit, onTerminal: (String) -> Unit,
                 onAudioControlSeq: (Long) -> Unit, callId: String = "") :
-        this(payer, AndroidRouting(context.applicationContext, account, peer, callId,
-            VoiceV4CalleeRelays.isCalleeTransport(payer, account)), onMedia, onActive, onTerminal, onAudioControlSeq)
+        this(listenerEoa, AndroidRouting(context.applicationContext, account, peer, callId, calleeTransport),
+            onMedia, onActive, onTerminal, onAudioControlSeq)
 
     private val closed = AtomicBoolean(false)
     /** Fixed enum causes already logged by this transport; each cause is logged once per call. */
@@ -189,7 +190,7 @@ internal class VoiceV4HttpPort(
         while (!closed.get() && handle.isLive()) {
             // First attempt: offer-expiry pay. F1 reconnect: P13 resign (+172500s) via [nextPay](true).
             val pay = nextPay(opened) ?: break
-            val command = routing.listenCommand(channel, pay, payer, target.domain, routing.timestampSeconds())
+            val command = routing.listenCommand(channel, pay, listenerEoa, target.domain, routing.timestampSeconds())
             val entry = routing.entry(target)
             val armor = if (command != null && entry != null) routing.sealCommand(entry, target, command.toString()) else null
             var gotReady = false

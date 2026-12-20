@@ -19,6 +19,13 @@ internal object BeamioNativeCallLive {
 
     fun eventPayload(live: Boolean): JSONObject = JSONObject().put("action", EVENT).put("live", live)
 
+    /** Pushes `{live}` through [send] only when the value differs from the one last reported. Returns true when it sent. */
+    fun publishIfChanged(live: Boolean, send: (JSONObject) -> Unit): Boolean {
+        if (!changed(live)) return false
+        send(eventPayload(live))
+        return true
+    }
+
     /** C4: a query answer also tells the page the value, so the next event is compared with what the page now holds. */
     fun record(live: Boolean) {
         reported.set(live)

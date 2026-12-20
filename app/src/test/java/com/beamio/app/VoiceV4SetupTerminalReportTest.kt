@@ -77,7 +77,7 @@ class VoiceV4SetupTerminalReportTest {
             override fun later(delayMs: Long, action: () -> Unit) { laters.add(delayMs to action) }
             override fun work(action: () -> Unit) = action()
             override fun finishWork(action: () -> Unit) = action()
-            override fun transport(call: VoiceV4BridgeLedger.Call, peer: String, payer: String, active: () -> Unit,
+            override fun transport(call: VoiceV4BridgeLedger.Call, peer: String, listenerEoa: String, calleeTransport: Boolean, active: () -> Unit,
                                    terminal: (String) -> Unit): VoiceV4CallRuntime.Port {
                 onTransport()
                 return port
@@ -170,7 +170,7 @@ class VoiceV4SetupTerminalReportTest {
             override fun later(delayMs: Long, action: () -> Unit) { laters.add(delayMs to action) }
             override fun work(action: () -> Unit) = action()
             override fun finishWork(action: () -> Unit) = action()
-            override fun transport(call: VoiceV4BridgeLedger.Call, peer: String, payer: String, active: () -> Unit,
+            override fun transport(call: VoiceV4BridgeLedger.Call, peer: String, listenerEoa: String, calleeTransport: Boolean, active: () -> Unit,
                                    terminal: (String) -> Unit): VoiceV4CallRuntime.Port =
                 error("transport is not reached before an accepted announce")
             override fun sign(account: String, text: String) = BeamioNativeEthSigner.signEip191("22".repeat(32), text)

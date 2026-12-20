@@ -3,18 +3,13 @@ package com.beamio.app
 import android.webkit.PermissionRequest
 
 /**
- * Which WebView media requests the shell lets through.
+ * Decides which WebView media requests the shell grants.
  *
- * 2026-11-03, Samsung on 1.0.161 test3: after calls ended, the Samsung camera
- * could not record ("microphone in use"). The PWA opens the WebView microphone
- * while a call rings (`[voice-mic] prewarm`) and only closes it on its own
- * answer / decline paths. The shell answers, declines and ends calls natively,
- * so that stream stayed open (silenced in the background, never released).
- *
- * The shell records calls with its own AudioRecord. The WebView microphone is
- * only needed for a call the PWA runs itself: a connected Telecom call the
- * shell's call screen does not own. Ringing, idle and native calls get no
- * WebView microphone. Camera requests (QR scan, photos) are unaffected.
+ * Camera requests are granted as before. A microphone is granted only to a PWA-owned call (a connected Telecom call the
+ * shell's own call screen does not own). Otherwise a microphone is granted only for a chat voice message that the user
+ * started with a tap on the chat WebView, and only while the device is idle, the activity is in the foreground and both
+ * the request origin and the main document are trusted. The shell records its own calls with its AudioRecord, so the
+ * WebView microphone is never opened for ringing or native calls.
  */
 internal object BeamioWebMicGate {
     /** A connected call exists in Telecom, and it is not the shell's own call. */
@@ -34,4 +29,51 @@ internal object BeamioWebMicGate {
     fun refusesMicrophone(requested: Array<String>, allowed: Array<String>): Boolean =
         PermissionRequest.RESOURCE_AUDIO_CAPTURE in requested &&
             PermissionRequest.RESOURCE_AUDIO_CAPTURE !in allowed
+
+    /** Snapshot of the call state read before a chat voice message may use the microphone. */
+    data class CallSignals(
+        val telecomRinging: Boolean = false,
+        val telecomLive: Boolean = false,
+        val nativeBusy: Boolean = false,
+        val inCallLive: Boolean = false,
+        val incomingShowing: Boolean = false,
+        val incomingInFlight: Boolean = false,
+        val voiceV4Busy: Boolean = false,
+        val pageRinging: Boolean = false,
+    ) {
+        /** Busy when any signal is set. A ringing call counts, with or without its window. */
+        val busy: Boolean
+            get() = telecomRinging || telecomLive || nativeBusy || inCallLive ||
+                incomingShowing || incomingInFlight || voiceV4Busy || pageRinging
+    }
+
+    /** Why a chat voice message is refused. [tag] is the fixed log value. */
+    enum class VoiceDeny(val tag: String) {
+        NOT_MIC_ONLY("not_mic_only"),
+        NO_CREDENTIAL("no_credential"),
+        UNTRUSTED_REQUEST_ORIGIN("untrusted_request_origin"),
+        UNTRUSTED_MAIN_DOCUMENT("untrusted_main_document"),
+        NOT_FOREGROUND("not_foreground"),
+        CALL_BUSY("call_busy"),
+    }
+
+    data class VoiceInputs(
+        val micOnly: Boolean,
+        val originTrusted: Boolean,
+        val mainDocumentTrusted: Boolean,
+        val foreground: Boolean,
+        val callBusy: Boolean,
+        val credentialBound: Boolean,
+    )
+
+    /** The first failing condition, or null when the chat voice message may use the microphone. */
+    fun voiceMessageDeny(i: VoiceInputs): VoiceDeny? = when {
+        !i.micOnly -> VoiceDeny.NOT_MIC_ONLY
+        !i.credentialBound -> VoiceDeny.NO_CREDENTIAL
+        !i.originTrusted -> VoiceDeny.UNTRUSTED_REQUEST_ORIGIN
+        !i.mainDocumentTrusted -> VoiceDeny.UNTRUSTED_MAIN_DOCUMENT
+        !i.foreground -> VoiceDeny.NOT_FOREGROUND
+        i.callBusy -> VoiceDeny.CALL_BUSY
+        else -> null
+    }
 }

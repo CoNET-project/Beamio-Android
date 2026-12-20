@@ -350,6 +350,7 @@ class BeamioTelecomService : ConnectionService() {
             // Keep the banner up until the app ring clock, then tell the caller.
             if (incomingRingShouldRearm(callId, sessionId)) {
                 activeConnections.remove(callId, this)
+                MainActivity.publishNativeCallLiveFromCallScreen()
                 setDisconnected(DisconnectCause(DisconnectCause.MISSED))
                 destroy()
                 Handler(Looper.getMainLooper()).post {
@@ -1171,6 +1172,7 @@ class BeamioTelecomService : ConnectionService() {
                     connection.destroy()
                 }
                 activeConnections.remove(key)
+                MainActivity.publishNativeCallLiveFromCallScreen()
                 cancelIncomingNotifications(context, key, key)
                 ids.forEach { id -> cancelIncomingNotifications(context, id, id) }
             }
@@ -1895,6 +1897,15 @@ class BeamioTelecomService : ConnectionService() {
         private const val INCOMING_RING_TIMEOUT_MS = 60_000L
         private const val INCOMING_RING_REARM_SLACK_MS = 3_000L
 
+        /** The page-facing ring state (C3 and C4 only), see [BeamioPageRingState]. Not the shared busy function. */
+        private val pageRing = BeamioPageRingState(INCOMING_RING_TIMEOUT_MS)
+
+        /** True while a real incoming call rings on this device, including a notification-only ring. */
+        fun hasPageRinging(): Boolean = pageRing.ringing(SystemClock.elapsedRealtime())
+
+        /** The shared busy function is true: the page value no longer needs the ring state alone. */
+        fun pageBusyObserved() = pageRing.busyObserved()
+
         private class IncomingRingClock(
             val startedAt: Long,
             val runnable: Runnable,
@@ -2117,6 +2128,8 @@ class BeamioTelecomService : ConnectionService() {
             val startedAt = SystemClock.elapsedRealtime()
             val runnable = Runnable {
                 keys.forEach { incomingRingClocks.remove(it) }
+                pageRing.ringEnded(keys)
+                MainActivity.publishNativeCallLiveFromCallScreen()
                 // E1-1: decided before the timeout path releases the window.
                 val residual = isResidualIncomingWindow(callId, sessionId)
                 completeIncomingUserAction(
@@ -2135,6 +2148,9 @@ class BeamioTelecomService : ConnectionService() {
             val clock = IncomingRingClock(startedAt, runnable, callId, sessionId)
             keys.forEach { incomingRingClocks[it] = clock }
             incomingRingHandler.postDelayed(runnable, INCOMING_RING_TIMEOUT_MS)
+            // Ring start: the page learns of the ring now, before any window or Telecom connection exists.
+            pageRing.ringStarted(keys, startedAt)
+            MainActivity.publishNativeCallLiveFromCallScreen()
             // The caller's cancel may have missed the current mailbox listen.
             BeamioNativeChatHooks.startIncomingRingCatchUp(context, callId, sessionId)
         }
@@ -2235,14 +2251,27 @@ class BeamioTelecomService : ConnectionService() {
             }
         }
 
-        internal fun cancelIncomingRingTimeout(callId: String, sessionId: String) {
-            val clock = incomingRingClock(callId, sessionId) ?: return
-            incomingRingHandler.removeCallbacks(clock.runnable)
-            incomingRingClocks.entries.removeIf { it.value === clock }
-            incomingRingKeys(callId, sessionId).forEach { key ->
-                armedCallStyleKeys.remove(key)
-                lastArmedCallStyleTitle.remove(key)
+        /**
+         * Ends the ring clock of this call. [answering] is true only when the user's answer is admitted: the page value then
+         * stays true until the call is busy or ends. Every other caller ends the ring for the page as well.
+         */
+        internal fun cancelIncomingRingTimeout(callId: String, sessionId: String, answering: Boolean = false) {
+            val keys = incomingRingKeys(callId, sessionId)
+            if (answering) {
+                pageRing.answerTapped(keys, SystemClock.elapsedRealtime())
+            } else {
+                pageRing.ringEnded(keys)
             }
+            val clock = incomingRingClock(callId, sessionId)
+            if (clock != null) {
+                incomingRingHandler.removeCallbacks(clock.runnable)
+                incomingRingClocks.entries.removeIf { it.value === clock }
+                keys.forEach { key ->
+                    armedCallStyleKeys.remove(key)
+                    lastArmedCallStyleTitle.remove(key)
+                }
+            }
+            MainActivity.publishNativeCallLiveFromCallScreen()
         }
 
         private fun incomingRingShouldRearm(callId: String, sessionId: String): Boolean {
@@ -2317,7 +2346,7 @@ class BeamioTelecomService : ConnectionService() {
                 // R1: the ring timeout is cancelled as soon as the tap is admitted, so a submission still in progress
                 // is not ended by the 60-second timeout (callTimedOut is not gated). The outcome is then decided by the
                 // submission result and the existing waiting deadline only.
-                cancelIncomingRingTimeout(callId, sessionId)
+                cancelIncomingRingTimeout(callId, sessionId, answering = action == "callAnswered")
                 val keys = listOf(callId, sessionId).filter { it.isNotBlank() }.distinct()
                 val settled = keys.map { settleKey(action, it) }
                 settledCallActions.addAll(settled)
@@ -2335,7 +2364,7 @@ class BeamioTelecomService : ConnectionService() {
             when (action) {
                 "callAnswered" -> {
                     // R1, old protocol: the ring timeout would otherwise end the answered call later (callTimedOut is ungated).
-                    cancelIncomingRingTimeout(callId, sessionId)
+                    cancelIncomingRingTimeout(callId, sessionId, answering = true)
                     BeamioNativeVoiceSignaling.sendAccept(context, callId, sessionId)
                     // The V3 answer is submitted here, so the banner is withdrawn and the call set active.
                     incomingAnswerSubmitted(context, callId, sessionId)

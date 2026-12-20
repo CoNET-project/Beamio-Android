@@ -30,10 +30,13 @@ import android.graphics.drawable.GradientDrawable
 import android.util.Base64
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.PixelCopy
 import android.view.View
 import android.view.WindowManager
 import android.view.ViewGroup
+import android.view.ViewConfiguration
 import android.view.ViewOutlineProvider
 import android.webkit.JavascriptInterface
 import android.widget.FrameLayout
@@ -157,10 +160,25 @@ class MainActivity : ComponentActivity() {
         /**
          * C3: the one place the live event is sent. Runs on the UI thread after a call-state dispatch and sends only a changed value.
          */
+        /** The value the page sees (C3 and C4): the shared busy function, or a real incoming call that rings. */
+        internal fun pageLive(): Boolean = BeamioNativeBusy.isBusy() || BeamioTelecomService.hasPageRinging()
+
         private fun publishNativeCallLiveIfChanged(activity: MainActivity) {
-            val live = BeamioNativeBusy.isBusy()
-            if (BeamioNativeCallLive.changed(live)) {
-                activity.dispatchAndroidBridgeJsonToWeb(BeamioNativeCallLive.eventPayload(live))
+            val live = pageLive()
+            if (live) activity.webMicFlow.onBusy()
+            if (BeamioNativeBusy.isBusy()) BeamioTelecomService.pageBusyObserved()
+            BeamioNativeCallLive.publishIfChanged(live) { activity.dispatchAndroidBridgeJsonToWeb(it) }
+        }
+
+        /**
+         * Ring-time live push: called when the incoming call screen opens or closes and when a Telecom ring connection
+         * is removed. Runs on the UI thread; without a live WebView it does nothing.
+         */
+        fun publishNativeCallLiveFromCallScreen() {
+            val activity = activeInstance ?: return
+            activity.runOnUiThread {
+                if (!activity::webView.isInitialized) return@runOnUiThread
+                publishNativeCallLiveIfChanged(activity)
             }
         }
 
@@ -740,8 +758,9 @@ class MainActivity : ComponentActivity() {
                 }
             }
             override fun finishWork(action: () -> Unit) { voiceV4TerminalWorker.execute(action) }
-            override fun transport(call: VoiceV4BridgeLedger.Call, peer: String, payer: String, active: () -> Unit,
-                                   terminal: (String) -> Unit) = VoiceV4HttpPort(applicationContext, call.eoa, peer, payer,
+            override fun transport(call: VoiceV4BridgeLedger.Call, peer: String, listenerEoa: String, calleeTransport: Boolean,
+                                   active: () -> Unit, terminal: (String) -> Unit) =
+                VoiceV4HttpPort(applicationContext, call.eoa, peer, listenerEoa, calleeTransport,
                 { kind: Int, payload: ByteArray, seq: Long, captureMs: Long ->
                     if (voiceV4.owns(call.callId, call.sessionId)) {
                         earlyVoiceV4Media.offer(call, VoiceV4EarlyMedia.Packet(kind, payload, seq, captureMs)) { p ->
@@ -852,7 +871,7 @@ class MainActivity : ComponentActivity() {
     private fun afterAnswerRegistered(callId: String, sessionId: String) {
         // The answer is submitted now: the ring timeout stops, the call hands over to the foreground service, then the
         // banner, the overlay and the incoming page are withdrawn and the call is set active.
-        BeamioTelecomService.cancelIncomingRingTimeout(callId, sessionId)
+        BeamioTelecomService.cancelIncomingRingTimeout(callId, sessionId, answering = true)
         BeamioCallForegroundService.handoffAnsweredCall(applicationContext, callId, sessionId)
         BeamioTelecomService.incomingAnswerSubmitted(applicationContext, callId, sessionId)
         val account = voiceV4.identity(callId, sessionId)?.eoa
@@ -1123,10 +1142,13 @@ class MainActivity : ComponentActivity() {
     private var fullScreenIntentSettingsLaunched = false
     private var overlayAccessDialog: androidx.appcompat.app.AlertDialog? = null
 
-    /** WebView getUserMedia 与 [onPermissionRequest] 同时到达时需先跑完系统 CAMERA / RECORD_AUDIO */
-    private var pendingWebPermissionRequest: PermissionRequest? = null
-    /** Resources of [pendingWebPermissionRequest] the shell allows ([BeamioWebMicGate]). */
-    private var pendingWebPermissionResources: Array<String> = emptyArray()
+    /**
+     * WebView media decisions and the one request that waits for the system permission dialog ([BeamioWebMicFlow]).
+     * Built on first use, after the activity is attached (the touch slop needs a context).
+     */
+    private val webMicFlow: BeamioWebMicFlow<PermissionRequest> by lazy {
+        BeamioWebMicFlow(webMicEnv(), ViewConfiguration.get(this).scaledTouchSlop.toFloat())
+    }
     private var pendingFileBytes: ByteArray? = null
     private var pendingFileRequestId: String = ""
     private var pendingFileChooserCallback: ValueCallback<Array<Uri>>? = null
@@ -1158,12 +1180,7 @@ class MainActivity : ComponentActivity() {
     private val requestWebViewMediaPermissions = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { _ ->
-        val req = pendingWebPermissionRequest
-        val resources = pendingWebPermissionResources
-        pendingWebPermissionRequest = null
-        pendingWebPermissionResources = emptyArray()
-        if (req == null) return@registerForActivityResult
-        grantWebViewMediaRequest(req, resources)
+        webMicFlow.onOsResult()
     }
 
     /** Native Accept path (no WebView getUserMedia) — mic for PCM uplink. */
@@ -1401,6 +1418,45 @@ class MainActivity : ComponentActivity() {
         return ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
     }
 
+    /** The shell's facts and effects for [BeamioWebMicFlow]. */
+    private fun webMicEnv(): BeamioWebMicFlow.Env<PermissionRequest> = object : BeamioWebMicFlow.Env<PermissionRequest> {
+        override fun originTrusted(request: PermissionRequest) =
+            ChatOriginGate.originOf(request.origin.toString()) == ChatOriginGate.TRUSTED
+        override fun mainDocumentTrusted() = embeddedTopOrigin == ChatOriginGate.TRUSTED
+        override fun foreground() = uiVisible
+        override fun callSignals() = BeamioWebMicGate.CallSignals(
+            telecomRinging = BeamioTelecomService.hasRingingCall(),
+            telecomLive = BeamioTelecomService.hasLiveCall(),
+            nativeBusy = BeamioNativeBusy.isBusy(),
+            inCallLive = InCallScreenModel.isLive(),
+            incomingShowing = IncomingCallActivity.isShowing(),
+            incomingInFlight = IncomingCallActivity.isPresentInFlight(),
+            voiceV4Busy = busyVoiceV4Call() != null,
+            pageRinging = BeamioTelecomService.hasPageRinging(),
+        )
+        override fun pwaCallLive() = BeamioWebMicGate.pwaCallLive(
+            telecomCallLive = BeamioTelecomService.hasLiveCall(),
+            nativeCallLive = InCallScreenModel.isLive(),
+        )
+        override fun osGranted(resource: String): Boolean = when (resource) {
+            PermissionRequest.RESOURCE_VIDEO_CAPTURE -> hasOsPermission(Manifest.permission.CAMERA)
+            PermissionRequest.RESOURCE_AUDIO_CAPTURE -> hasOsPermission(Manifest.permission.RECORD_AUDIO)
+            else -> true
+        }
+        override fun launchOsDialog(resources: Array<String>) {
+            val missing = androidPermissionsForWebMedia(resources).filterNot(::hasOsPermission)
+            CashTreesAppLog.logNative(
+                "PermissionRequest requesting OS perms missing=${missing.joinToString()} " +
+                    "resources=${resources.joinToString()}",
+            )
+            requestWebViewMediaPermissions.launch(missing.toTypedArray())
+        }
+        override fun grant(request: PermissionRequest, resources: Array<String>) =
+            grantWebViewMediaRequest(request, resources)
+        override fun deny(request: PermissionRequest) = request.deny()
+        override fun log(line: String) = CashTreesAppLog.logNative(line)
+    }
+
     private fun grantWebViewMediaRequest(request: PermissionRequest, resources: Array<String>) {
         val allow = resources.filter { res ->
             when (res) {
@@ -1459,47 +1515,11 @@ class MainActivity : ComponentActivity() {
         }
 
         override fun onPermissionRequest(request: PermissionRequest) {
-            runOnUiThread {
-                // The shell records its calls itself: the WebView microphone is
-                // only for a call the PWA runs (it used to stay open after
-                // ringing, blocking the camera's recorder).
-                val resources = BeamioWebMicGate.allowedResources(
-                    request.resources,
-                    BeamioWebMicGate.pwaCallLive(
-                        telecomCallLive = BeamioTelecomService.hasLiveCall(),
-                        nativeCallLive = InCallScreenModel.isLive(),
-                    ),
-                )
-                if (BeamioWebMicGate.refusesMicrophone(request.resources, resources)) {
-                    CashTreesAppLog.logNative(
-                        "PermissionRequest mic refused; no PWA-owned call resources=${request.resources.joinToString()}",
-                    )
-                }
-                if (resources.isEmpty()) {
-                    request.deny()
-                    return@runOnUiThread
-                }
-                val needed = androidPermissionsForWebMedia(resources)
-                if (needed.isEmpty()) {
-                    CashTreesAppLog.logNative(
-                        "PermissionRequest deny empty-needed resources=${request.resources.joinToString()}",
-                    )
-                    request.deny()
-                    return@runOnUiThread
-                }
-                val missing = needed.filterNot(::hasOsPermission)
-                if (missing.isEmpty()) {
-                    grantWebViewMediaRequest(request, resources)
-                } else {
-                    CashTreesAppLog.logNative(
-                        "PermissionRequest requesting OS perms missing=${missing.joinToString()} " +
-                            "resources=${request.resources.joinToString()}",
-                    )
-                    pendingWebPermissionRequest = request
-                    pendingWebPermissionResources = resources
-                    requestWebViewMediaPermissions.launch(missing.toTypedArray())
-                }
-            }
+            runOnUiThread { webMicFlow.onRequest(request, request.resources) }
+        }
+
+        override fun onPermissionRequestCanceled(request: PermissionRequest) {
+            runOnUiThread { webMicFlow.onCanceled(request) }
         }
 
         /** Fallback: Chromium-native console lines. No JavaScript console relay. */
@@ -2503,7 +2523,7 @@ class MainActivity : ComponentActivity() {
             "shellCapabilities" -> return ack.put("ok", true).put("result", ShellVoiceCapabilities.withVoiceTokens(ShellAccountCreateAction.capabilities()))
             "voiceV4NativeCallLiveQuery" -> {
                 // C4: answers the same value the C3 event carries; a query is not gated and needs no key.
-                val live = BeamioNativeBusy.isBusy()
+                val live = pageLive()
                 BeamioNativeCallLive.record(live)
                 return ack.put("ok", true).put("result", BeamioNativeCallLive.queryResult(live))
             }
@@ -4508,6 +4528,7 @@ class MainActivity : ComponentActivity() {
                     ChatStartTrigger.newPageGeneration()
                     voiceV4.invalidate()
                     embeddedTopOrigin = ChatOriginGate.originOf(url) // chat channel origin gate
+                    webMicFlow.onMainDocumentChanged()
                     injectWebBridgeScripts(view, "onPageStarted")
                 }
 
@@ -4646,6 +4667,29 @@ class MainActivity : ComponentActivity() {
             BeamioTelecomService.clearPendingSystemCallAction(this)
             pendingSystemCallDispatchAttempt = 0
         }
+    }
+
+    /** Observes touches for the chat voice message credential. Never consumes an event. */
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        var inWeb = false
+        if (::webView.isInitialized && webView.isShown) {
+            val loc = IntArray(2)
+            webView.getLocationOnScreen(loc)
+            inWeb = ev.rawX >= loc[0] && ev.rawX < loc[0] + webView.width &&
+                ev.rawY >= loc[1] && ev.rawY < loc[1] + webView.height
+        }
+        webMicFlow.onTouch(ev.actionMasked, ev.pointerCount, ev.x, ev.y, inWeb)
+        return super.dispatchTouchEvent(ev)
+    }
+
+    /** Observes keys for the chat voice message credential. Never consumes an event. */
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode == KeyEvent.KEYCODE_BACK) {
+            webMicFlow.onBack()
+        } else {
+            webMicFlow.onKey(event.keyCode, event.action)
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     override fun onStart() {
@@ -4949,6 +4993,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         uiVisible = false
+        webMicFlow.onBackground()
         showCallCoverSnapshot()
         dispatchAndroidBridgeJsonToWeb(
             JSONObject().put("action", "appLifecycle").put("phase", "background"),

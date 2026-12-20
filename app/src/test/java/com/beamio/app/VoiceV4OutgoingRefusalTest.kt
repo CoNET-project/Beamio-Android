@@ -89,6 +89,51 @@ class VoiceV4OutgoingRefusalTest {
     private fun inner(type: String, reason: String, from: String = callee, to: String = caller, proto: Int = 4) = JSONObject()
         .put("proto", proto).put("type", type).put("reason", reason)
         .put("callId", callId).put("sessionId", sessionId).put("from", from).put("to", to)
+        .put("createdAt", System.currentTimeMillis()).put("timestamp", System.currentTimeMillis())
+
+    /** Same inner message with the protocol key removed. */
+    private fun withoutProto(type: String, reason: String): JSONObject =
+        inner(type, reason).also { it.remove("proto") }
+
+    @Test fun protoLessDeclineIsAccepted() {
+        val calls = mutableListOf<String>()
+        val payload = encryptTo(cv.pub, withoutProto("voice_call_reject_v1", "declined").toString())
+        assertEquals(VoiceV4OutgoingRefusal.Action.CALL_REJECTED, decide(line(payload, calleeKey), calls))
+    }
+
+    @Test fun protoLessTimeoutIsStillRejected() {
+        val calls = mutableListOf<String>()
+        val payload = encryptTo(cv.pub, withoutProto("voice_call_timeout_v1", "timeout").toString())
+        assertNull(decide(line(payload, calleeKey), calls))
+    }
+
+    @Test fun protoMustBeTheIntegerFour() {
+        val calls = mutableListOf<String>()
+        for (bad in listOf<Any>("4", 4.5, true, 3, JSONObject.NULL)) {
+            val body = inner("voice_call_reject_v1", "declined").put("proto", bad)
+            assertNull("proto=$bad must be refused", decide(line(body.toString(), calleeKey), calls))
+        }
+        assertTrue(calls.isEmpty())
+    }
+
+    @Test fun staleOrFutureOrUntimedInnerIsRefused() {
+        val calls = mutableListOf<String>()
+        val now = System.currentTimeMillis()
+        val expired = inner("voice_call_reject_v1", "declined").put("expiresAt", now - 1_000L)
+        assertNull(decide(line(expired.toString(), calleeKey), calls))
+        val stale = withoutProto("voice_call_reject_v1", "declined").put("timestamp", now - 16 * 60_000L)
+            .also { it.remove("createdAt") }
+        assertNull(decide(line(stale.toString(), calleeKey), calls))
+        val future = inner("voice_call_reject_v1", "declined").put("timestamp", now + 6 * 60_000L)
+            .also { it.remove("createdAt") }
+        assertNull(decide(line(future.toString(), calleeKey), calls))
+        val untimed = inner("voice_call_reject_v1", "declined").also {
+            it.remove("createdAt")
+            it.remove("timestamp")
+        }
+        assertNull(decide(line(untimed.toString(), calleeKey), calls))
+        assertTrue(calls.isEmpty())
+    }
 
     /** A chat line: the envelope text is the inner payload (armored or plaintext), signed by [signer] over that text. */
     private fun line(payload: String, signer: String, envelopeFrom: String = callee): String = JSONObject()

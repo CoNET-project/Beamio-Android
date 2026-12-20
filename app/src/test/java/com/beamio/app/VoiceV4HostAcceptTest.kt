@@ -28,6 +28,8 @@ class VoiceV4HostAcceptTest {
         val listens = ArrayList<() -> Unit>()
         val marks = ArrayList<String>()
         val unadopted = ArrayList<VoiceV4BridgeLedger.Call>()
+        /** Recorded (listenerEoa, calleeTransport) pairs that the session passed to the platform transport. */
+        val transportCalls = ArrayList<Pair<String, Boolean>>()
         var activeCb: (() -> Unit)? = null
         var terminalCb: ((String) -> Unit)? = null
 
@@ -98,8 +100,9 @@ class VoiceV4HostAcceptTest {
             override fun answerUnadopted(call: VoiceV4BridgeLedger.Call) { unadopted.add(call) }
             override fun work(action: () -> Unit) = action()
             override fun finishWork(action: () -> Unit) = action()
-            override fun transport(call: VoiceV4BridgeLedger.Call, peer: String, payer: String, active: () -> Unit,
+            override fun transport(call: VoiceV4BridgeLedger.Call, peer: String, listenerEoa: String, calleeTransport: Boolean, active: () -> Unit,
                                    terminal: (String) -> Unit): VoiceV4CallRuntime.Port {
+                transportCalls.add(listenerEoa to calleeTransport)
                 activeCb = active
                 terminalCb = terminal
                 return port
@@ -421,6 +424,16 @@ class VoiceV4HostAcceptTest {
         assertEquals(emptyList<String>(), rig.marks)
         rig.activeCb!!.invoke()
         assertEquals(listOf("active:" + rig.offer.getString("callId")), rig.marks)
+    }
+
+    /**
+     * Callee side, real session path: the transport is given the local callee account as listen signer, and the
+     * callee flag is true because accept.from is the local account.
+     */
+    @Test fun calleeTransportCarriesLocalListenerAndCalleeFlag() {
+        val rig = Rig()
+        rig.answerAndResume()
+        assertEquals(listOf(rig.me to true), rig.transportCalls)
     }
 
     @Test fun localEndOfAnsweredCallIsMarkedEnded() {

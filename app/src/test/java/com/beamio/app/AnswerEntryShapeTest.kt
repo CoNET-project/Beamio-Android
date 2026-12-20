@@ -59,7 +59,7 @@ class AnswerEntryShapeTest {
     fun ringTimeoutCancelledAtAdmittedTapBeforeSubmit() {
         val callback = telecom.substringAfter("val v4Handled = MainActivity.onVoiceV4SystemAction(")
             .substringBefore("if (v4Handled) return")
-        val cancelAt = callback.indexOf("cancelIncomingRingTimeout(callId, sessionId)")
+        val cancelAt = callback.indexOf("cancelIncomingRingTimeout(callId, sessionId, answering = action == \"callAnswered\")")
         assertTrue("ring timeout cancel missing from the answerAccepted callback", cancelAt >= 0)
         val mainCallbackOrder = activity.substringAfter("\"callAnswered\" -> {\n                    // A tap only registers")
             .substringBefore("\"callEnded\" -> {")
@@ -67,7 +67,7 @@ class AnswerEntryShapeTest {
             mainCallbackOrder.indexOf("answerAccepted()") in 0 until mainCallbackOrder.indexOf("systemAnswer("))
         val v3 = telecom.substringAfter("\"callAnswered\" -> {\n                    // R1, old protocol")
             .substringBefore("\"callRejected\" -> ")
-        assertTrue("old protocol cancel must precede the accept", v3.indexOf("cancelIncomingRingTimeout(callId, sessionId)") in 0 until v3.indexOf("sendAccept("))
+        assertTrue("old protocol cancel must precede the accept", v3.indexOf("cancelIncomingRingTimeout(callId, sessionId, answering = true)") in 0 until v3.indexOf("sendAccept("))
     }
 
     /** Success withdraws the window and records success once (expected red: no success record, no window close). */
@@ -87,7 +87,7 @@ class AnswerEntryShapeTest {
         assertTrue("handoff missing", handoff >= 0)
         assertTrue("submit missing", submitted >= 0)
         assertTrue("handoff must come before the withdrawal", handoff < submitted)
-        assertTrue(after.contains("BeamioTelecomService.cancelIncomingRingTimeout(callId, sessionId)"))
+        assertTrue(after.contains("BeamioTelecomService.cancelIncomingRingTimeout(callId, sessionId, answering = true)"))
     }
 
     /** One failure notice: the connection-lost text through the gate, and the caller notified once through the F7 channel. */

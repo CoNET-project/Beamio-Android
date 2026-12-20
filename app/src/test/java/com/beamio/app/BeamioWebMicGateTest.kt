@@ -2,6 +2,7 @@ package com.beamio.app
 
 import android.webkit.PermissionRequest
 import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -51,5 +52,39 @@ class BeamioWebMicGateTest {
         assertArrayEquals(arrayOf(cam), allowed)
         assertTrue(BeamioWebMicGate.refusesMicrophone(arrayOf(cam, mic), allowed))
         assertArrayEquals(arrayOf(cam, mic), BeamioWebMicGate.allowedResources(arrayOf(cam, mic), pwaCallLive = true))
+    }
+
+    // --- Chat voice message verdict -----------------------------------------
+
+    private fun voice(
+        micOnly: Boolean = true,
+        originTrusted: Boolean = true,
+        mainDocumentTrusted: Boolean = true,
+        foreground: Boolean = true,
+        callBusy: Boolean = false,
+        credentialBound: Boolean = true,
+    ) = BeamioWebMicGate.VoiceInputs(micOnly, originTrusted, mainDocumentTrusted, foreground, callBusy, credentialBound)
+
+    @Test
+    fun idleForegroundTrustedWithCredentialAndMicOnlyIsAllowed() {
+        assertEquals(null, BeamioWebMicGate.voiceMessageDeny(voice()))
+    }
+
+    @Test
+    fun eachVoiceConditionDenies() {
+        assertEquals(BeamioWebMicGate.VoiceDeny.NOT_MIC_ONLY, BeamioWebMicGate.voiceMessageDeny(voice(micOnly = false)))
+        assertEquals(BeamioWebMicGate.VoiceDeny.NO_CREDENTIAL, BeamioWebMicGate.voiceMessageDeny(voice(credentialBound = false)))
+        assertEquals(BeamioWebMicGate.VoiceDeny.UNTRUSTED_REQUEST_ORIGIN, BeamioWebMicGate.voiceMessageDeny(voice(originTrusted = false)))
+        assertEquals(BeamioWebMicGate.VoiceDeny.UNTRUSTED_MAIN_DOCUMENT, BeamioWebMicGate.voiceMessageDeny(voice(mainDocumentTrusted = false)))
+        assertEquals(BeamioWebMicGate.VoiceDeny.NOT_FOREGROUND, BeamioWebMicGate.voiceMessageDeny(voice(foreground = false)))
+        assertEquals(BeamioWebMicGate.VoiceDeny.CALL_BUSY, BeamioWebMicGate.voiceMessageDeny(voice(callBusy = true)))
+    }
+
+    @Test
+    fun callSignalsBusyIsTheAnyOfEverySignal() {
+        assertEquals(false, BeamioWebMicGate.CallSignals().busy)
+        assertEquals(true, BeamioWebMicGate.CallSignals(telecomRinging = true).busy)
+        assertEquals(true, BeamioWebMicGate.CallSignals(voiceV4Busy = true).busy)
+        assertEquals(true, BeamioWebMicGate.CallSignals(inCallLive = true).busy)
     }
 }

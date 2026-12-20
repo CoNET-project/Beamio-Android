@@ -74,6 +74,7 @@ class IncomingCallActivity : Activity() {
         clipAppIcon()
         bindActions()
         instance = WeakReference(this)
+        MainActivity.publishNativeCallLiveFromCallScreen()
         clearPresentInFlight()
         val openCall = intent.getStringExtra(BeamioTelecomService.EXTRA_CALL_ID).orEmpty()
         val openSession = intent.getStringExtra(BeamioTelecomService.EXTRA_SESSION_ID).orEmpty()
@@ -270,6 +271,7 @@ class IncomingCallActivity : Activity() {
         windowVisible = false
         if (suppressOverlay) IncomingCallOverlay.setSuppressed(false)
         if (instance?.get() === this) instance = null
+        MainActivity.publishNativeCallLiveFromCallScreen()
         super.onDestroy()
         // Answer keeps the Telecom connection ACTIVE, so this flush no-ops
         // until the call itself ends. Decline / timeout can send queued busy

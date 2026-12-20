@@ -24,6 +24,9 @@ internal object VoiceV4PeerDecline {
 internal object VoiceV4OutgoingRefusal {
     enum class Action(val webAction: String) { CALL_REJECTED("callRejected"), CALL_TIMED_OUT("callTimedOut") }
 
+    private const val FRESH_WINDOW_MS = 15L * 60_000L
+    private const val FUTURE_TOLERANCE_MS = 5L * 60_000L
+
     /**
      * Returns the action when the line is a verified refusal of this call, else null. [lineFrom] is the chat sender.
      * Checks, in order: not active; this device is the caller of the offer; the outer envelope is signed by the sender;
@@ -31,7 +34,8 @@ internal object VoiceV4OutgoingRefusal {
      * whose callId and sessionId are this call's; the sender and the inner from are the callee; the inner to is this device.
      */
     fun decide(line: String, lineFrom: String, offer: JSONObject, callId: String, sessionId: String, local: String,
-               active: Boolean, api: (String, String) -> JSONObject): Action? {
+               active: Boolean, api: (String, String) -> JSONObject,
+               nowMs: Long = System.currentTimeMillis()): Action? {
         if (active) return null
         if (offer.optString("from").lowercase() != local.lowercase()) return null
         val env = VoiceSignalTrust.envelopeOf(line) ?: return null
@@ -39,7 +43,29 @@ internal object VoiceV4OutgoingRefusal {
         val inner = openInner(offer, env.text, api) ?: return null
         val innerFrom = inner.optString("from")
         if (innerFrom.isEmpty() || !VoiceOfferWire.outerEnvelopeOk(env.text, env.signMessage, env.from, innerFrom)) return null
+        if (!fresh(inner, nowMs)) return null
         return admit(inner, lineFrom, offer, callId, sessionId, local)
+    }
+
+    /**
+     * Freshness of the inner refusal, the same rule as the caller side of iOS: `expiresAt` must not have passed when it is
+     * present and above zero; otherwise `timestamp`, or `createdAt`, must lie within 15 minutes behind and 5 minutes ahead.
+     * Values below 1e11 are seconds. A message with no usable time is not fresh.
+     */
+    internal fun fresh(inner: JSONObject, nowMs: Long): Boolean {
+        fun millis(key: String): Long? {
+            val raw = inner.opt(key)
+            val v = when (raw) {
+                is Number -> raw.toDouble()
+                is String -> raw.toDoubleOrNull()
+                else -> null
+            } ?: return null
+            if (!v.isFinite() || v <= 0.0) return null
+            return if (v < 100_000_000_000.0) (v * 1000).toLong() else v.toLong()
+        }
+        millis("expiresAt")?.let { return nowMs <= it }
+        val at = millis("timestamp") ?: millis("createdAt") ?: return false
+        return nowMs - at <= FRESH_WINDOW_MS && nowMs - at >= -FUTURE_TOLERANCE_MS
     }
 
     /** Plaintext JSON, or a PGP message opened with the one of this call's cv/cV sids that matches its recipient key. */
@@ -57,7 +83,10 @@ internal object VoiceV4OutgoingRefusal {
     /** The admission rule: plain data in, action out, so it can be tested without a call. */
     internal fun admit(inner: JSONObject, lineFrom: String, offer: JSONObject, callId: String, sessionId: String,
                        local: String): Action? {
-        if (inner.optInt("proto", 0) != 4) return null
+        // A decline may omit the protocol key; when the key is present it must be the integer 4 (no strings, fractions or booleans).
+        val protoOk = (inner.opt("proto") as? Int) == 4 ||
+            (inner.optString("type") == "voice_call_reject_v1" && !inner.has("proto"))
+        if (!protoOk) return null
         val reason = inner.optString("reason")
         val action = when (inner.optString("type")) {
             "voice_call_reject_v1" -> if (reason == "declined" || reason == "busy") Action.CALL_REJECTED else return null
@@ -101,8 +130,9 @@ internal class VoiceV4HostSession(
         fun later(delayMs: Long, action: () -> Unit)
         fun work(action: () -> Unit)
         fun finishWork(action: () -> Unit)
-        fun transport(call: VoiceV4BridgeLedger.Call, peer: String, payer: String, active: () -> Unit,
-                      terminal: (String) -> Unit): VoiceV4CallRuntime.Port
+        /** [listenerEoa] is the local account that signs this side's listen pay; [calleeTransport] is accept.from == local. */
+        fun transport(call: VoiceV4BridgeLedger.Call, peer: String, listenerEoa: String, calleeTransport: Boolean,
+                      active: () -> Unit, terminal: (String) -> Unit): VoiceV4CallRuntime.Port
         fun sign(account: String, text: String): String?
         /** F7: tells the peer's mailbox the relay handle was lost (voice_end_v1, best effort, once). Blocking; runs on work. */
         fun endPeerMailbox(call: VoiceV4BridgeLedger.Call, peer: String, offer: JSONObject) {}
@@ -575,7 +605,9 @@ internal class VoiceV4HostSession(
         item.constructing = true
         platform.work { runCatching {
             val peer = if (offer.getString("from") == item.call.eoa) offer.getString("to") else offer.getString("from")
-            val port = platform.transport(item.call, peer, accept.getString("from"), active = {
+            // The listen pay is signed by the local account (call.eoa); accept.from is the peer's account on the caller side.
+            val calleeTransport = VoiceV4CalleeRelays.isCalleeTransport(accept.getString("from"), item.call.eoa)
+            val port = platform.transport(item.call, peer, item.call.eoa, calleeTransport, active = {
                 synchronized(this) {
                     if (current === item && live(item)) {
                         if (seenOnce(item, "active")) Log.i(TAG, "voiceV4 enum call state=active")
