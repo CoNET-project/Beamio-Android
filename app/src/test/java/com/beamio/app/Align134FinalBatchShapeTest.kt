@@ -9,16 +9,19 @@ import java.io.File
 class Align134FinalBatchShapeTest {
     private fun media(): String = File("src/main/java/com/beamio/app/VoiceV4AndroidMedia.kt").readText()
 
-    /** Q1: an encode failure discards the sender and skips the keyframe request; slots are returned before anything else. */
+    /** Q1: an encode failure discards the sender and asks nothing of it; slots are returned before anything else. */
     @Test
     fun encodeFailureDiscardsTheSenderAndReturnsSlotsFirst() {
         val text = media()
-        val send = text.substringAfter("@Synchronized fun sendBv01Frame").substringBefore("fun close()")
-        assertTrue(send.contains("bvSenderSlot.get()"))
-        assertTrue(send.indexOf("bvHold.finish()") < send.indexOf("bvSenderSlot.discard()"))
-        assertTrue(send.contains("if (failed) bvSenderSlot.discard()"))
-        assertTrue(send.contains("else if (keyframe) sender?.requestKeyframe("))
+        val send = text.substringAfter("fun sendBv01Frame").substringBefore("fun close()")
+        assertTrue(send.contains("bvEncode.submit {"))
+        assertFalse("the camera thread takes no lock and encodes nothing", text.contains("@Synchronized fun sendBv01Frame"))
+        assertTrue(text.contains("finish = { bvHold.finish() }"))
         assertFalse(text.contains("private var bvSender"))
+        val worker = File("src/main/java/com/beamio/app/VoiceV4VideoEncodeWorker.kt").readText().substringAfter("finally {")
+        assertTrue(worker.contains("if (!encoded) slot.discard()"))
+        assertTrue(worker.indexOf("finish()") in 0 until worker.indexOf("slot.discard()"))
+        assertTrue(worker.contains("else if (lost) frameLost.set(true)"))
     }
 
     /** Q2: BJPG and control frames share a four-thread pool; each kind keeps two slots. */

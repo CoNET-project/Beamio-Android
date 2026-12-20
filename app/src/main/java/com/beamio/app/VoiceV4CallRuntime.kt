@@ -366,8 +366,11 @@ internal class VoiceV4CallRuntime private constructor(
             return
         }
         when (val received = state.receive(sid, blob, nowMs)) {
-            is VoiceV4ChannelState.Receive.Media -> if (state.active) enqueueInbound {
-                port.media(received.kind, received.payload, received.seq, received.captureMs)
+            is VoiceV4ChannelState.Receive.Media -> if (state.active) {
+                // A media control uses a sequence number of the channel it came on. On the voice channel the audio order is
+                // told, so playout does not wait for a frame that will never come.
+                if (received.mediaControl && sid == state.ownVoiceSid) enqueueInbound { port.markAudioControlSeq(received.seq) }
+                enqueueInbound { port.media(received.kind, received.payload, received.seq, received.captureMs) }
             }
             is VoiceV4ChannelState.Receive.Ready -> {
                 if (sid == state.ownVoiceSid) received.headerSeq?.let { seq -> enqueueInbound { port.markAudioControlSeq(seq) } }
@@ -398,11 +401,11 @@ internal class VoiceV4CallRuntime private constructor(
      * wire order. The returned action does the seal-and-send and may run on any thread. Null when nothing can be sent.
      */
     override fun prepareMedia(kind: Int, payload: ByteArray, captureMs: Long): (() -> Boolean)? {
-        // Kind 2 is allowed only for a media caps object; it travels on the voice channel (role 0).
-        val caps = kind == 2 && VoiceV4OpusLink.isCapsFrame(payload)
-        val routeKind = if (caps) 0 else kind
+        // Kind 2 is allowed only for a media caps object or a media control; both travel on the voice channel (role 0).
+        val control = kind == 2 && (VoiceV4OpusLink.isCapsFrame(payload) || VoiceV4MediaControl.isFrame(payload))
+        val routeKind = if (control) 0 else kind
         val (sid, relay, literal) = synchronized(this) {
-            if (terminalReported.get() || !state.active || (kind !in 0..1 && !caps)) return null
+            if (terminalReported.get() || !state.active || (kind !in 0..1 && !control)) return null
             val relay = state.peerRelay(routeKind) ?: return null
             val frame = literal(peerRoles[routeKind], kind, payload, captureMs) ?: return null
             Triple(peer.getJSONObject(peerRoles[routeKind]).getString("sid"), relay, frame)

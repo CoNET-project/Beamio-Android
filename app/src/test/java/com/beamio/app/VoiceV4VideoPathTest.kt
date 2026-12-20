@@ -9,58 +9,58 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VoiceV4VideoPathTest {
-    private val red = byteArrayOf(-1, 0, 0, -1)     // R=255 G=0 B=0 A=255
-    private val black = byteArrayOf(0, 0, 0, -1)
+    private fun plane(rowStride: Int, pixelStride: Int, vararg samples: Int) =
+        VoiceV4YuvPlane(ByteArray(samples.size) { samples[it].toByte() }, rowStride, pixelStride)
 
-    private fun pixels(vararg px: ByteArray): ByteArray = px.fold(ByteArray(0)) { acc, p -> acc + p }
+    private val neutral = plane(1, 1, 128)
+
+    /** A 2 by 2 picture from tightly packed planes. */
+    private fun square(y: VoiceV4YuvPlane, u: VoiceV4YuvPlane = neutral, v: VoiceV4YuvPlane = neutral, rotation: Int = 0) =
+        yuv420ToNv21(y, u, v, 0, 0, 2, 2, rotation)
 
     @Test fun redPixelGivesLimitedRangeYvuValues() {
-        // BT.601 limited range for pure red: Y 82, V 240, U 90.
-        val nv = rgbaToNv21(pixels(red, red, red, red), 8, 2, 2, 0)
+        // Pure red in full-range (JFIF) BT.601 is Y 76, U 85, V 255; in limited range it is Y 81, U 90, V 240. V comes first.
+        val nv = square(plane(2, 1, 76, 76, 76, 76), plane(1, 1, 85), plane(1, 1, 255))
         assertEquals(2, nv.width)
         assertEquals(2, nv.height)
-        assertArrayEquals(byteArrayOf(82, 82, 82, 82, 240.toByte(), 90), nv.bytes)
+        assertArrayEquals(byteArrayOf(81, 81, 81, 81, 240.toByte(), 90), nv.bytes)
     }
 
     @Test fun blackPixelGivesLimitedRangeBlack() {
-        val nv = rgbaToNv21(pixels(black, black, black, black), 8, 2, 2, 0)
+        val nv = square(plane(2, 1, 0, 0, 0, 0))
         assertArrayEquals(byteArrayOf(16, 16, 16, 16, 128.toByte(), 128.toByte()), nv.bytes)
     }
 
     @Test fun rowStridePaddingIsSkipped() {
-        // Stride 12 bytes: each row carries 8 bytes of pixels and 4 bytes of padding that must not be read.
-        val padding = byteArrayOf(9, 9, 9, 9)
-        val rgba = pixels(red, black, padding, black, black, padding)
-        val nv = rgbaToNv21(rgba, 12, 2, 2, 0)
-        assertEquals(82, nv.bytes[0].toInt() and 0xFF)
+        // Stride 3: each row carries 2 samples and 1 padding byte that must not be read; the last row ends without padding.
+        val nv = square(plane(3, 1, 255, 0, 99, 0, 0))
+        assertEquals(235, nv.bytes[0].toInt() and 0xFF)
         assertEquals(16, nv.bytes[1].toInt() and 0xFF)
         assertEquals(16, nv.bytes[2].toInt() and 0xFF)
     }
 
     @Test fun rotation90MovesTopLeftToTopRight() {
         // Clockwise 90: the top-left source pixel lands at (1, 0); the bottom-left lands at (0, 0).
-        val nv = rgbaToNv21(pixels(red, black, black, black), 8, 2, 2, 90)
+        val nv = square(plane(2, 1, 255, 0, 0, 0), rotation = 90)
         assertEquals(16, nv.bytes[0].toInt() and 0xFF)
-        assertEquals(82, nv.bytes[1].toInt() and 0xFF)
+        assertEquals(235, nv.bytes[1].toInt() and 0xFF)
     }
 
     @Test fun rotation270MovesTopRightToTopLeft() {
         // Counter-clockwise 90: the top-right source pixel lands at (0, 0).
-        val nv = rgbaToNv21(pixels(black, red, black, black), 8, 2, 2, 270)
-        assertEquals(82, nv.bytes[0].toInt() and 0xFF)
+        val nv = square(plane(2, 1, 0, 255, 0, 0), rotation = 270)
+        assertEquals(235, nv.bytes[0].toInt() and 0xFF)
     }
 
     @Test fun rotation90SwapsDimensions() {
-        val rgba = pixels(red, black, black, black, black, black)   // 3 wide, 2 tall
-        val nv = rgbaToNv21(rgba, 12, 3, 2, 90)
+        // 4 wide, 2 tall becomes 2 wide, 4 tall.
+        val nv = yuv420ToNv21(plane(4, 1, 0, 0, 0, 0, 0, 0, 0, 0), plane(2, 1, 128, 128), plane(2, 1, 128, 128), 0, 0, 4, 2, 90)
         assertEquals(2, nv.width)
-        assertEquals(2, nv.height)                                    // rotated frame: 2 wide, 3 tall, cropped to even
+        assertEquals(4, nv.height)
     }
 
     @Test fun oddSizeIsCroppedToEvenForNv21() {
-        val row = pixels(black, black, black)
-        val rgba = pixels(row, row, row)                              // 3 by 3
-        val nv = rgbaToNv21(rgba, 12, 3, 3, 0)
+        val nv = yuv420ToNv21(plane(3, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0), neutral, neutral, 0, 0, 3, 3, 0)
         assertEquals(2, nv.width)
         assertEquals(2, nv.height)
         assertEquals(6, nv.bytes.size)

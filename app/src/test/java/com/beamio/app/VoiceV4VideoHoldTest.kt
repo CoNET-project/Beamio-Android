@@ -6,7 +6,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.random.Random
 
-/** P5 / R2: one BV01 frame's slot reservation, returned per encoder unit, with the second-unit guard. */
+/** P5 / R2: one BV01 frame's slot reservation, shared by the encoder units of one submit. */
 class VoiceV4VideoHoldTest {
     private fun packets(n: Int) = List(n) { ByteArray(10) { n.toByte() } }
 
@@ -53,17 +53,31 @@ class VoiceV4VideoHoldTest {
         assertEquals(4, slots.free())
     }
 
-    @Test fun secondUnitInTheSameSubmitIsDroppedAndDoesNotReturnSlotsTwice() {
+    @Test fun secondUnitInTheSameSubmitIsQueuedWhileTheReservationCoversIt() {
         val slots = VoiceV4SlotLedger(4)
         val hold = VoiceV4VideoHold(slots)
         assertTrue(hold.reserve())
         hold.unit(packets(2)) { true }
         var called = false
         hold.unit(packets(1)) { called = true; true }
-        assertFalse("the second unit is never queued", called)
+        assertTrue("the second unit fits the reservation", called)
+        assertFalse(hold.finish())
+        assertEquals("three packets hold three slots", 1, slots.free())
+        slots.give(3)
+        assertEquals(4, slots.free())
+    }
+
+    @Test fun unitBeyondTheReservationIsDroppedAndDoesNotReturnSlotsTwice() {
+        val slots = VoiceV4SlotLedger(4)
+        val hold = VoiceV4VideoHold(slots)
+        assertTrue(hold.reserve())
+        hold.unit(packets(3)) { true }
+        var called = false
+        hold.unit(packets(2)) { called = true; true }
+        assertFalse("five packets in all are never queued", called)
         assertTrue(hold.finish())
-        assertEquals("the first unit's two packets still hold two", 2, slots.free())
-        slots.give(2)
+        assertEquals("the first unit's three packets still hold three", 1, slots.free())
+        slots.give(3)
         assertEquals(4, slots.free())
     }
 

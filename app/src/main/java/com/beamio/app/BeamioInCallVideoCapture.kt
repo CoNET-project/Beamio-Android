@@ -1,6 +1,7 @@
 package com.beamio.app
 
 import android.graphics.Bitmap
+import android.graphics.ImageFormat
 import android.graphics.Matrix
 import android.os.SystemClock
 import android.util.Log
@@ -88,14 +89,17 @@ object BeamioInCallVideoCapture {
                         ResolutionSelector.Builder()
                             .setResolutionStrategy(
                                 ResolutionStrategy(
-                                    if (highResolution) Size(640, 480) else Size(LONG_EDGE, 240),
+                                    if (highResolution) Size(480, 360) else Size(LONG_EDGE, 240),
                                     ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
                                 ),
                             )
                             .build(),
                     )
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                    .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
+                    .setOutputImageFormat(
+                        if (highResolution) ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888
+                        else ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888,
+                    )
                     .build()
                 analysis.setAnalyzer(analysisExecutor) { image -> handleFrame(image) }
                 val useCases = mutableListOf<androidx.camera.core.UseCase>(analysis)
@@ -174,13 +178,23 @@ object BeamioInCallVideoCapture {
         }
     }
 
-    /** The RGBA plane as upright NV21 for the BV01 sender. Rotation follows the image info. */
+    /** The camera planes as upright NV21 for the BV01 sender, in an array of its own. Rotation follows the image info. */
     private fun toNv21(image: ImageProxy): VoiceV4Nv21? {
-        val plane = image.planes.firstOrNull() ?: return null
-        val buffer = plane.buffer
+        val planes = image.planes
+        if (image.format != ImageFormat.YUV_420_888 || planes.size < 3) return null
+        val crop = image.cropRect
+        return yuv420ToNv21(
+            copyPlane(planes[0]), copyPlane(planes[1]), copyPlane(planes[2]),
+            crop.left, crop.top, crop.width(), crop.height(), image.imageInfo.rotationDegrees,
+        )
+    }
+
+    private fun copyPlane(plane: ImageProxy.PlaneProxy): VoiceV4YuvPlane {
+        val buffer = plane.buffer.duplicate()
+        buffer.rewind()
         val bytes = ByteArray(buffer.remaining())
         buffer.get(bytes)
-        return rgbaToNv21(bytes, plane.rowStride, image.width, image.height, image.imageInfo.rotationDegrees)
+        return VoiceV4YuvPlane(bytes, plane.rowStride, plane.pixelStride)
     }
 
     /** Upright, long edge ≤ [LONG_EDGE], JPEG. Returns null when the frame is too large. */

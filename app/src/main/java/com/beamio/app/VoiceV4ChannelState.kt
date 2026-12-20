@@ -23,7 +23,9 @@ internal class VoiceV4ChannelState private constructor(
     data class Announce(val seq: Long, val voice: String, val video: String)
 
     sealed class Receive {
-        data class Media(val kind: Int, val payload: ByteArray, val seq: Long, val captureMs: Long = 0L) : Receive()
+        /** [mediaControl]: an unsigned kind 2 media control (keyframe request, video on or off), already checked for this call. */
+        data class Media(val kind: Int, val payload: ByteArray, val seq: Long, val captureMs: Long = 0L,
+                         val mediaControl: Boolean = false) : Receive()
         data class Ready(val sid: String, val active: Boolean, val announce: Announce? = null,
                          val headerSeq: Long? = null) : Receive()
         data object PeerEnd : Receive()
@@ -102,6 +104,12 @@ internal class VoiceV4ChannelState private constructor(
                 }
                 // Media caps (section 3A.3): passed up as a kind 2 media frame; the host verifies and answers it.
                 "voice_media_caps_v1" -> Receive.Media(2, decoded.payload, header.seq, header.captureMs)
+                // Media controls count only while the call is active. A refused one is dropped before the header window moves.
+                VoiceV4Bv01.PLI_TYPE, VoiceV4MediaControl.ENABLE_TYPE, VoiceV4MediaControl.DISABLE_TYPE -> {
+                    if (!active || !VoiceV4MediaControl.accepts(frame, decoded.payload.size, offer.getString("callId"),
+                            offer.getString("sessionId"), peerEoa, nowMs)) return null
+                    Receive.Media(2, decoded.payload, header.seq, header.captureMs, mediaControl = true)
+                }
                 "voice_end_v1" -> {
                     if (!active) return null
                     val signedSeq = integer(frame.opt("seq")) ?: return null
