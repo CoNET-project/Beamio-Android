@@ -146,9 +146,9 @@ class EmbeddedPwaSelectionTest {
         assertEquals(lock["zip_ver"], BuildConfig.PWA_ZIP_VER)
         val dir = tmp.newFolder()
         EmbeddedPwaZip.unzip(asset.inputStream(), dir)
-        // Independent literal: tree digest of the same 0.53.102 ZIP, computed outside the Kotlin code path with an
+        // Independent literal: tree digest of the same 0.53.103 ZIP, computed outside the Kotlin code path with an
         // independent SHA-256 replica of the same algorithm as EmbeddedPwaBundleStore.contentLines / digestOfLines.
-        val expectedContentDigest = "ae84746c6fc25192b64649a892fb16aad7d4e51b1909ad11954f30665d19e0c4"
+        val expectedContentDigest = "c8f35bf56a79a4291697997a1a0e8962e2248de223bcdeb1cc971fb7d249620e"
         val digest = EmbeddedPwaBundleStore(tmp.newFolder(), { asset.inputStream() }, hashStore).contentDigest(dir)
         assertEquals(expectedContentDigest, digest)
         assertEquals(expectedContentDigest, BuildConfig.PWA_CONTENT_SHA256)
