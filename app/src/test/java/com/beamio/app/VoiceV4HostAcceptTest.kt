@@ -480,4 +480,23 @@ class VoiceV4HostAcceptTest {
         rig.answerAndResume()
         assertNull(VoiceV4CalleeRelays.CallOwnBasis.basisFor(rig.offer.getString("callId"), rig.me.trim().lowercase()))
     }
+
+    /**
+     * Session: a system pair is matched by sessionId as well as callId (VoiceV4HostSession.matchesSystemPair, reached
+     * through owns, identity and isActive). The same callId under another sessionId must be refused.
+     * Without the sessionId condition this is accepted, so the foreign-session assertions turn red.
+     */
+    @Test fun systemPairWithForeignSessionIdIsRejected() {
+        val rig = Rig()
+        rig.answerAndResume()
+        rig.activeCb!!.invoke()
+        val callId = rig.offer.getString("callId")
+        val sessionId = rig.offer.getString("sessionId")
+        val foreign = sessionId + "-foreign"
+        assertTrue(rig.session.owns(callId, sessionId))
+        assertTrue(rig.session.isActive(callId, sessionId))
+        assertFalse(rig.session.owns(callId, foreign))
+        assertNull(rig.session.identity(callId, foreign))
+        assertFalse(rig.session.isActive(callId, foreign))
+    }
 }
