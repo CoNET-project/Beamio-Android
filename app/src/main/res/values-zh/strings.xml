@@ -18,4 +18,5 @@
     <string name="imp_err_write">保存失败，请重试。</string>
     <string name="imp_err_readback">保存后校验失败，未保留任何内容，请重试。</string>
     <string name="imp_err_not_supported">此版本的应用不支持导入，未保存任何内容。</string>
+    <string name="incoming_call_claimed_tag_unverified">%1$s（未核验）</string>
 </resources>

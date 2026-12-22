@@ -1358,14 +1358,14 @@ class IncomingCallActivity : Activity() {
             BeamioUiThread.run {
                 if (activity.isFinishing || activity.isDestroyed) return@run
                 if (!activity.matches(callId, sessionId)) return@run
-                // v116 §135 (transitional, three ends alike): the title is the verified `from` short address.
-                // The claimed tag is secondary text only, labelled 未核验, and never used as a title or looked up.
+                // v116 §135 (transitional, three ends alike): the title is this call's verified @tag, else its verified
+                // `from` short address. A claimed tag is never a title, and the top line stays the product name.
                 // The privacy placeholder until the verified address is known.
-                val title = IncomingCallTitle.title(peerAddress).ifBlank { activity.getString(R.string.app_name) }
+                val title = IncomingCallTitle.mainTitle(callId, sessionId, peerAddress, activity.getString(R.string.app_name))
                 activity.claimedTag = claimedTag.trim().ifBlank { activity.claimedTag }
                 activity.findViewById<TextView>(R.id.incoming_call_title)?.text = title
                 activity.findViewById<TextView>(R.id.incoming_call_product_line)?.text =
-                    IncomingCallTitle.secondary(claimedTag) ?: activity.getString(R.string.incoming_call_glass_subtitle)
+                    activity.getString(R.string.incoming_call_glass_subtitle)
                 activity.bindWarning(identityWarning)
                 // Kept for internal comparison only. Never displayed: the lock-screen address capsule reads EXTRA_PEER_ADDRESS alone.
                 if (claimedAddress.isNotBlank()) {

@@ -2,12 +2,10 @@ package com.beamio.app
 
 /**
  * Incoming-call title rule (v116 §135, transitional, three ends alike).
- * Title: the verified `from` short address. Secondary text: the claimed tag, labelled 未核验,
- * never a title and never used for a name lookup.
+ * Title: the verified @tag, else the verified `from` short address. Secondary text: the claimed tag, labelled as unverified
+ * (localized string resource), never a title and never used for a name lookup.
  */
 object IncomingCallTitle {
-    const val UNVERIFIED_SUFFIX = "（未核验）"
-
     /** Title from the verified address; blank when there is none (the caller then uses its default). */
     fun title(verifiedAddress: String): String =
         if (verifiedAddress.isBlank()) "" else BeamioVoiceOfferIdentity.shortAddress(verifiedAddress.trim())
@@ -32,9 +30,21 @@ object IncomingCallTitle {
         return true
     }
 
-    /** Secondary line: the labelled claimed tag, or null when there is none. */
-    fun secondary(claimedTag: String): String? =
-        claimedTag.trim().takeIf { it.isNotEmpty() }?.let { it + UNVERIFIED_SUFFIX }
+    /** Main title of a ringing call: [forCall], else the reported peer address short form, else [generic]. */
+    fun mainTitle(callId: String, sessionId: String, peerAddress: String, generic: String): String =
+        forCall(callId, sessionId).ifBlank { title(peerAddress) }.ifBlank { generic }
+
+    /**
+     * Secondary line for a claimed tag that is still unverified: [label] adds the localized wording. Null when there
+     * is no claim, or when the claim is the [verifiedTag] of this call (that one is the title, never labelled).
+     */
+    fun secondary(claimedTag: String, verifiedTag: String, label: (String) -> String): String? {
+        val claimed = claimedTag.trim()
+        if (claimed.isEmpty()) return null
+        val verified = verifiedTag.trim().removePrefix("@")
+        if (verified.isNotEmpty() && claimed.removePrefix("@").equals(verified, ignoreCase = true)) return null
+        return label(claimed)
+    }
 }
 
 /**

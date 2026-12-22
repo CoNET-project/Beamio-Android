@@ -2,7 +2,6 @@ package com.beamio.app
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** Title/notification source (v116 §135): one verified address per call, never a claimed name or tag. */
@@ -45,9 +44,8 @@ class VerifiedCallerRegistryTest {
     }
 
     @Test fun claimedTagIsSecondaryOnlyAndLabelled() {
-        val sub = IncomingCallTitle.secondary("@alice")
-        assertEquals("@alice（未核验）", sub)
-        assertTrue(sub!!.endsWith(IncomingCallTitle.UNVERIFIED_SUFFIX))
+        val sub = IncomingCallTitle.secondary("@alice", "") { "$it (Unverified)" }
+        assertEquals("@alice (Unverified)", sub)
     }
 
     /** A rebuilt activity restores the same title from the window's verified extra (process death). */

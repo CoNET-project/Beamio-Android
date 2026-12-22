@@ -174,7 +174,7 @@ android {
         applicationId = "com.beamio.app"
         minSdk = 24
         targetSdk = 36
-        versionCode = 216
+        versionCode = 217
         versionName = "1.0.186"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

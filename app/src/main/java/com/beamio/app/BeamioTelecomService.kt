@@ -3633,7 +3633,11 @@ class BeamioTelecomService : ConnectionService() {
                 .setSmallIcon(R.drawable.ic_incoming_call_status)
                 .setContentTitle(shownTitle)
                 .setContentText(text)
-                .apply { IncomingCallTitle.secondary(claimedTag)?.let { setSubText(it) } }
+                .apply {
+                    IncomingCallTitle.secondary(claimedTag, VerifiedCallerRegistry.tagFor(callId, sessionId)) {
+                        context.getString(R.string.incoming_call_claimed_tag_unverified, it)
+                    }?.let { setSubText(it) }
+                }
                 .setCategory(NotificationCompat.CATEGORY_CALL)
                 .setPriority(NotificationCompat.PRIORITY_MAX)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)

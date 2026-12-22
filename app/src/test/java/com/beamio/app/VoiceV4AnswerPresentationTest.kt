@@ -56,7 +56,7 @@ class VoiceV4AnswerPresentationTest {
         VoiceV4AnswerPresentationTestIds.registerClaimedTag()
         assertEquals("", VerifiedCallerRegistry.addressFor(VoiceV4AnswerPresentationTestIds.CALL, VoiceV4AnswerPresentationTestIds.SESSION))
         assertEquals("", IncomingCallTitle.title(""))
-        assertTrue(IncomingCallTitle.secondary("@alice")!!.endsWith(IncomingCallTitle.UNVERIFIED_SUFFIX))
+        assertEquals("@alice (Unverified)", IncomingCallTitle.secondary("@alice", "") { "$it (Unverified)" })
     }
 
     // Positive control: the page shows its unlock entry and the host accepts it, so the screen closes and the app is raised.
