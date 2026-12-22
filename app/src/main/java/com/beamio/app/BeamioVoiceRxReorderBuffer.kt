@@ -8,13 +8,15 @@ package com.beamio.app
  * head gap changes, and a timeout skips only the current hole (not later held
  * frames). Counters split [skippedByWindow] / [skippedByTimeout].
  *
- * Default window 8 frames; absolute ahead cap 12. Not thread-safe — the caller
- * holds its own lock.
+ * Default window 8 frames; absolute ahead cap 12. The wait for a missing frame is
+ * capped at [DEFAULT_MAX_HOLD_MS] whatever the window and frame length give.
+ * Not thread-safe — the caller holds its own lock.
  */
 class BeamioVoiceRxReorderBuffer(
     windowN: Int = DEFAULT_WINDOW,
     maxAhead: Int = DEFAULT_MAX_AHEAD,
     private val frameMs: Int = DEFAULT_FRAME_MS,
+    private val maxHoldMs: Int = DEFAULT_MAX_HOLD_MS,
 ) {
     data class HeldSlot(val payload: ByteArray, val arrivedAtMs: Long)
 
@@ -22,6 +24,8 @@ class BeamioVoiceRxReorderBuffer(
         const val DEFAULT_WINDOW = 8
         const val DEFAULT_MAX_AHEAD = 12
         const val DEFAULT_FRAME_MS = 80
+        /** Upper bound of the wait for a missing frame (guide §0A clause 71 item 3). */
+        const val DEFAULT_MAX_HOLD_MS = 240
         private const val SEQ_MAX = 0xFFFF_FFFEL
         private const val NO_DEADLINE = Long.MIN_VALUE
     }
@@ -37,7 +41,7 @@ class BeamioVoiceRxReorderBuffer(
 
     val windowN: Int = windowN
     val maxAhead: Int = maxAhead
-    val holdMs: Int get() = windowN * frameMs
+    val holdMs: Int get() = minOf(windowN * frameMs, maxHoldMs)
 
     var next: Long? = null
         private set

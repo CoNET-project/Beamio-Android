@@ -41,6 +41,9 @@ internal fun interface VoiceV4MediaSender {
         { sendMedia(kind, payload, captureMs, captureMs) }
 }
 
+/** Counts of one call's playout path. */
+internal data class VoiceV4PlayoutStats(val interrupt: Int, val evict: Int)
+
 /** Android device boundary for the PWA's BPCM and BJPG media payloads, and the Opus path when caps agree. */
 internal class VoiceV4AndroidMedia(
     private val runtime: VoiceV4MediaSender,
@@ -58,7 +61,14 @@ internal class VoiceV4AndroidMedia(
     private val closed = AtomicBoolean(false)
     private val captureStarted = AtomicBoolean(false)
     private val outgoingAudio = ArrayBlockingQueue<VoiceV4TimedFrame>(2)
-    private val incomingAudio = ArrayBlockingQueue<ByteArray>(4)
+    /** Released BPCM waiting for the playout thread; bounded by duration, every drop counted. */
+    private val incomingAudio = VoiceV4PlayoutBacklog()
+    private val playoutPacer = VoiceV4PlayoutPacer(
+        backlog = incomingAudio,
+        opusActive = { link.rxSource() == VoiceV4RxSource.OPUS },
+        pullOpus = { link.pullPcm16k(System.currentTimeMillis()) },
+        isClosed = { closed.get() },
+    )
     private val outgoingVideo = ArrayBlockingQueue<ByteArray>(1)
     /** BV01 frames, whole: a frame is queued or dropped as a unit, and its packets go out in order. */
     private val bvFrames = VoiceV4WholeFrameQueue<List<ByteArray>>(BV01_PACKET_SLOTS)
@@ -304,7 +314,7 @@ internal class VoiceV4AndroidMedia(
     }
 
     private fun enqueueReleasedAudio(frames: List<Pair<Long, ByteArray>>) {
-        frames.forEach { (_, pcm) -> if (!closed.get()) offerLatest(incomingAudio, pcm) }
+        frames.forEach { (_, pcm) -> if (!closed.get()) incomingAudio.offer(pcm) }
     }
 
     private fun syncReorderTimer() {
@@ -406,7 +416,7 @@ internal class VoiceV4AndroidMedia(
         mediaSendPool.shutdownNow()
         synchronized(devices) { effects.forEach { runCatching { it.release() } }; effects.clear() }
         outgoingAudio.clear()
-        incomingAudio.clear()
+        incomingAudio.close()
         outgoingVideo.clear()
         onVideo(null)
     }
@@ -414,7 +424,6 @@ internal class VoiceV4AndroidMedia(
     private fun scheduleTicks() {
         runCatching {
             reorderExecutor.scheduleAtFixedRate({ runCatching { capsTick() } }, 0L, 50L, TimeUnit.MILLISECONDS)
-            reorderExecutor.scheduleAtFixedRate({ runCatching { playoutTick() } }, 60L, 60L, TimeUnit.MILLISECONDS)
         }
     }
 
@@ -424,66 +433,59 @@ internal class VoiceV4AndroidMedia(
         bvRx.submit(dropNotice = false) { rxGuard.run { bvReceiver.tick(System.currentTimeMillis()) } }
     }
 
-    private fun playoutTick() {
-        if (closed.get()) return
-        link.pullPcm16k(System.currentTimeMillis())?.let { offerLatest(incomingAudio, it) }
-    }
+    /** Counts of the playout path: times it ran dry, and queued blocks dropped. Not for the audio threads. */
+    fun playoutStats(): VoiceV4PlayoutStats =
+        VoiceV4PlayoutStats(playoutPacer.underrunCount, incomingAudio.evictedCount)
 
+    /**
+     * The playout thread. It runs until the call closes; a track whose write fails (route change, dead object) is
+     * released here, after the write returned, and a new one is built with a growing pause.
+     */
     private fun play() {
         prioritize(Process.THREAD_PRIORITY_AUDIO)
+        var pauseMs = TRACK_RETRY_MIN_MS
+        while (!closed.get()) {
+            val wrote = runCatching { playOnTrack() }.getOrDefault(false)
+            if (closed.get()) break
+            if (wrote) pauseMs = TRACK_RETRY_MIN_MS
+            Thread.sleep(pauseMs)
+            pauseMs = minOf(pauseMs * 2, TRACK_RETRY_MAX_MS)
+        }
+    }
+
+    /** One AudioTrack from creation to release. True when it took at least one block. */
+    private fun playOnTrack(): Boolean {
         val min = AudioTrack.getMinBufferSize(RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
-        if (min <= 0) return
+        if (min <= 0) return false
         val player = AudioTrack.Builder().setAudioAttributes(AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
             .setAudioFormat(AudioFormat.Builder().setSampleRate(RATE).setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                 .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
-            .setTransferMode(AudioTrack.MODE_STREAM).setBufferSizeInBytes(maxOf(min, PCM_BYTES * 2)).build()
+            .setTransferMode(AudioTrack.MODE_STREAM).setBufferSizeInBytes(maxOf(min, TRACK_BUFFER_BYTES)).build()
+        var wrote = false
         try {
             synchronized(devices) {
-                if (closed.get() || player.state != AudioTrack.STATE_INITIALIZED) return
+                if (closed.get() || player.state != AudioTrack.STATE_INITIALIZED) return false
                 // P2/Q3: from API 31 the track starts at one frame, before play(). A failure here must not end the playout thread.
                 if (Build.VERSION.SDK_INT >= 31) runCatching { player.setStartThresholdInFrames(1) }
                 track = player
+                player.play()
             }
-            // A7/R4: hold 240 ms, at most 160 ms from the first held block; re-buffer only after every written frame has played.
-            val gate = VoicePlayoutGate()
-            val pending = java.io.ByteArrayOutputStream()
-            var startedPlaying = false
-            fun start() {
-                if (!startedPlaying) {
-                    startedPlaying = true
-                    player.play()
-                }
-                val held = pending.toByteArray()
-                pending.reset()
-                gate.startPlayback(player.playbackHeadPosition)
-                writeAllBlocking(player, held)
-            }
+            playoutPacer.attach(object : VoiceV4PlayoutTrack {
+                // Blocking and outside the device lock, so a close can still stop the track.
+                override fun write(bytes: ByteArray, offset: Int, length: Int): Int =
+                    player.write(bytes, offset, length, AudioTrack.WRITE_BLOCKING)
+
+                override fun headFrames(): Int = player.playbackHeadPosition
+            })
             while (!closed.get()) {
-                val next = incomingAudio.poll(gate.pollTimeoutMs(SystemClock.elapsedRealtime()), TimeUnit.MILLISECONDS)
-                val now = SystemClock.elapsedRealtime()
-                if (gate.buffering) {
-                    if (next != null) {
-                        pending.write(next)
-                        if (gate.onBlockWhileBuffering(now, (next.size / 2).toLong())) start()
-                    } else if (gate.onTimeout(now)) {
-                        start()
-                    }
-                    continue
+                when (playoutPacer.step(SystemClock.elapsedRealtime())) {
+                    VoiceV4PlayoutStep.IDLE -> incomingAudio.awaitData(VoiceV4PlayoutPacer.IDLE_WAIT_MS)
+                    VoiceV4PlayoutStep.ERROR -> return wrote
+                    else -> wrote = true
                 }
-                if (next == null) {
-                    // Nothing arrived in the window: this is an underrun only when the track has played everything written.
-                    gate.onIdle(player.playbackHeadPosition)
-                    continue
-                }
-                // P1: a block after full playout is held for a fresh start, as iOS does; otherwise it is written at once.
-                if (!gate.onBlockWhilePlaying(player.playbackHeadPosition, (next.size / 2).toLong())) {
-                    writeAllBlocking(player, next)
-                    continue
-                }
-                pending.write(next)
-                if (gate.onBlockWhileBuffering(SystemClock.elapsedRealtime(), (next.size / 2).toLong())) start()
             }
+            return wrote
         } finally {
             synchronized(devices) {
                 track = null
@@ -528,16 +530,6 @@ internal class VoiceV4AndroidMedia(
                 val captureMs = if (f.captureMs >= 0L) f.captureMs else System.currentTimeMillis()
                 runtime.prepareMedia(0, f.container, captureMs)?.let { send -> { if (!closed.get()) send() } }
             }
-        }
-    }
-
-    /** A7: writes every byte in blocking mode, outside the device lock, so a close can still stop the track. */
-    private fun writeAllBlocking(player: AudioTrack, bytes: ByteArray) {
-        var offset = 0
-        while (offset < bytes.size && !closed.get()) {
-            val n = player.write(bytes, offset, bytes.size - offset, AudioTrack.WRITE_BLOCKING)
-            if (n <= 0) break
-            offset += n
         }
     }
 
@@ -599,6 +591,10 @@ internal class VoiceV4AndroidMedia(
         private const val RATE = 16_000
         /** A6: one BPCM packet is 160 ms (5120 bytes), as iOS 134 sends; receivers still accept the older 80 ms packets. */
         private const val PCM_BYTES = RATE * 2 * 160 / 1_000
+        /** Playout track buffer: 180 ms (three 60 ms blocks), so the blocking write paces the thread closely. */
+        private const val TRACK_BUFFER_BYTES = RATE * 2 * 180 / 1_000
+        private const val TRACK_RETRY_MIN_MS = 100L
+        private const val TRACK_RETRY_MAX_MS = 1_000L
 
         private fun ByteArray.hasMagic(magic: String): Boolean =
             size >= magic.length && magic.indices.all { this[it] == magic[it].code.toByte() }
