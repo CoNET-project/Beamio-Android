@@ -100,4 +100,15 @@ class VoiceV4PliChannelGateTest {
         val got = c.state.receive(sid, blob(c.offer, "cV", sid, 2, pli(c)), now)
         assertTrue("the same sequence is still admitted after a refused control", got is VoiceV4ChannelState.Receive.Media)
     }
+
+    /** The media capability announce on the voice channel is a media control, so audio ordering is told about its sequence. */
+    @Test fun mediaCapsAnnounceOnTheVoiceChannelIsAMediaControl() {
+        val c = call()
+        activate(c)
+        val sid = c.state.ownVoiceSid
+        val caps = JSONObject().put("type", "voice_media_caps_v1").toString()
+        val got = c.state.receive(sid, blob(c.offer, "cv", sid, 1, caps), now)
+        assertTrue(got is VoiceV4ChannelState.Receive.Media)
+        assertTrue("a caps announce must mark the audio control sequence", (got as VoiceV4ChannelState.Receive.Media).mediaControl)
+    }
 }

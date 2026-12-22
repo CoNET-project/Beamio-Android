@@ -103,7 +103,8 @@ internal class VoiceV4ChannelState private constructor(
                     Receive.Ready(sid, false, announce, header.seq)
                 }
                 // Media caps (section 3A.3): passed up as a kind 2 media frame; the host verifies and answers it.
-                "voice_media_caps_v1" -> Receive.Media(2, decoded.payload, header.seq, header.captureMs)
+                // It is a media control, so the voice channel's audio order is told its sequence (no hole to wait for).
+                "voice_media_caps_v1" -> Receive.Media(2, decoded.payload, header.seq, header.captureMs, mediaControl = true)
                 // Media controls count only while the call is active. A refused one is dropped before the header window moves.
                 VoiceV4Bv01.PLI_TYPE, VoiceV4MediaControl.ENABLE_TYPE, VoiceV4MediaControl.DISABLE_TYPE -> {
                     if (!active || !VoiceV4MediaControl.accepts(frame, decoded.payload.size, offer.getString("callId"),
