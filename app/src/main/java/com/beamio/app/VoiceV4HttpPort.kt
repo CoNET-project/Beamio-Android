@@ -314,7 +314,18 @@ internal class VoiceV4HttpPort(
         // it touches routing alone, never this port's closed handles.
         val pick = routing.entryPick(target)
         return { literal ->
-            val entry = pick.warm() ?: pick.probe()
+            // PLAN-H46-r3 §4 / r2 §2.3: on the terminal worker, outside the host lock, a frame whose exclusion table is not cached
+            // yet waits up to 8 s, polling the pick, before it is dropped. Exclusion rules are not relaxed.
+            val waitUntil = System.currentTimeMillis() + 8_000L
+            var entry = pick.warm() ?: pick.probe()
+            while (entry == null && System.currentTimeMillis() < waitUntil) {
+                try {
+                    Thread.sleep(250L)
+                } catch (_: InterruptedException) {
+                    break
+                }
+                entry = pick.warm() ?: pick.probe()
+            }
             if (entry != null) {
                 val armor = routing.sealLiteral(entry, target, literal)
                 if (armor != null) VoiceV4RelayHttp.post(entry.domain, armor, routing::connect)
