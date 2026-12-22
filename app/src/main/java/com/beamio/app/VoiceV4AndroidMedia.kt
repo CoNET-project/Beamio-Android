@@ -49,7 +49,12 @@ internal class VoiceV4AndroidMedia(
     private val onPeerVideo: (Boolean) -> Unit = {},
     private val onVideo: (android.graphics.Bitmap?) -> Unit,
 ) {
-    private val peerVideoGate = BeamioPeerVideoGate()
+    /** H44: every peer video control and picture passes through this gate before it reaches the screen. */
+    private val peerVideo = VoiceV4PeerVideo<android.graphics.Bitmap>(onPeerVideo, onVideo)
+    /** H44: set when the peer turns its camera off; the BV01 worker then drops the decoder before its next packet. */
+    private val bvResetWanted = AtomicBoolean(false)
+    /** H44: this side's camera controls and video packet times. */
+    private val localVideo = VoiceV4LocalVideo(System::currentTimeMillis, ::laterVideoControl, ::sendVideoControl)
     private val closed = AtomicBoolean(false)
     private val captureStarted = AtomicBoolean(false)
     private val outgoingAudio = ArrayBlockingQueue<VoiceV4TimedFrame>(2)
@@ -109,7 +114,7 @@ internal class VoiceV4AndroidMedia(
         },
     )
     /** P3: the receive guard; decoded pictures reach the screen only through it, and only while the call is open. */
-    private val rxGuard = VoiceV4RxGuard<Bitmap> { bitmap -> onVideo(bitmap) }
+    private val rxGuard = VoiceV4RxGuard<Bitmap> { bitmap -> peerVideo.show(bitmap) }
     /** R5c: BV01 accept, tick and release run on this one serial worker; the caller never waits on decode. */
     private val bvRx = VoiceV4SerialQueue(
         capacity = BV01_RX_QUEUE_CAPACITY,
@@ -258,16 +263,24 @@ internal class VoiceV4AndroidMedia(
                     "voice_video_disable_v1" -> false
                     else -> null
                 }
-                if (peerVideoOn != null && peerVideoGate.apply(enable = peerVideoOn, timestamp = obj.optLong("at", 0L))) {
-                    onPeerVideo(!peerVideoGate.off)
-                }
+                if (peerVideoOn != null && peerVideo.control(peerVideoOn, obj.optLong("at", 0L))) bvResetWanted.set(true)
                 link.onRemoteCaps(obj, System.currentTimeMillis())
             }
             1 -> {
                 // BV01 (magic checked before queuing) goes to the serial worker and ends here; other payloads fall through
                 // to the BJPG and BJP2 path, as the SDK's PASSTHROUGH does.
                 if (payload.hasMagic("BV01")) {
-                    bvRx.submit { rxGuard.run { bvReceiver.accept(VoiceV4Bv01.PEER_DIRECTION, System.currentTimeMillis(), payload) } }
+                    if (!peerVideo.admit(captureMs)) return
+                    bvRx.submit {
+                        rxGuard.run {
+                            // H44: the camera may have gone off while this packet waited.
+                            if (peerVideo.wanted(captureMs)) {
+                                // Pictures still inside the decoder from before the "off" must not come out after it.
+                                if (bvResetWanted.compareAndSet(true, false)) bvReceiver.release()
+                                bvReceiver.accept(VoiceV4Bv01.PEER_DIRECTION, System.currentTimeMillis(), payload)
+                            }
+                        }
+                    }
                     return
                 }
                 val offset = when {
@@ -275,11 +288,11 @@ internal class VoiceV4AndroidMedia(
                     payload.hasMagic("BJP2") -> 20
                     else -> return
                 }
-                if (payload.size <= offset) return
+                if (payload.size <= offset || !peerVideo.admit(captureMs)) return
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeByteArray(payload, offset, payload.size - offset, bounds)
                 if (bounds.outWidth !in 1..1024 || bounds.outHeight !in 1..1024) return
-                BitmapFactory.decodeByteArray(payload, offset, payload.size - offset)?.let(onVideo)
+                BitmapFactory.decodeByteArray(payload, offset, payload.size - offset)?.let { peerVideo.show(it, captureMs) }
             }
         }
     }
@@ -308,8 +321,36 @@ internal class VoiceV4AndroidMedia(
         }
     }
 
+    /** H44: tells the peer that this side's camera went on or off. */
+    fun setLocalVideo(on: Boolean) {
+        if (closed.get()) return
+        if (on) {
+            // The first picture after the camera returns is a keyframe: the peer may have dropped its decoder.
+            bvEncode.noteLost()
+            localVideo.on()
+        } else {
+            localVideo.off()
+            outgoingVideo.clear()
+        }
+    }
+
+    private fun sendVideoControl(enable: Boolean, at: Long) {
+        val frame = if (enable) {
+            val v = if (link.videoSendCodec() == VoiceV4Bv01.CAPS_H264) 3 else 2
+            VoiceV4MediaControl.enable(link.callId, link.sessionId, link.localEoa, at, v)
+        } else {
+            VoiceV4MediaControl.disable(link.callId, link.sessionId, link.localEoa, at)
+        }
+        offerLatest(outgoingCaps, frame.toString().toByteArray(Charsets.UTF_8))
+    }
+
+    /** Repeats of "camera off" run on the call's scheduler, which [close] shuts down. */
+    private fun laterVideoControl(delayMs: Long, action: () -> Unit) {
+        runCatching { reorderExecutor.schedule({ runCatching(action) }, delayMs, TimeUnit.MILLISECONDS) }
+    }
+
     @Synchronized fun video(jpeg: ByteArray, width: Int, height: Int): Boolean {
-        if (closed.get() || jpeg.size !in 1..8892 || width !in 1..1024 || height !in 1..1024) return false
+        if (closed.get() || localVideo.isOff() || jpeg.size !in 1..8892 || width !in 1..1024 || height !in 1..1024) return false
         val payload = ByteBuffer.allocate(12 + jpeg.size).order(ByteOrder.LITTLE_ENDIAN)
             .put(byteArrayOf(66, 74, 80, 71)).putShort(width.toShort()).putShort(height.toShort())
             .putInt(++frameId).put(jpeg).array()
@@ -327,6 +368,8 @@ internal class VoiceV4AndroidMedia(
      */
     fun sendBv01Frame(nv21: ByteArray, width: Int, height: Int, captureMs: Long): Boolean {
         if (!bv01Wanted()) return false
+        // H44: a frame that arrives after the camera went off is dropped here and counts as handled.
+        if (localVideo.isOff()) return true
         bvEncode.submit { sender -> sender.submitNv21(nv21, width, height, captureMs) }
         return true
     }
@@ -335,6 +378,9 @@ internal class VoiceV4AndroidMedia(
         if (!closed.compareAndSet(false, true)) return
         // Revoke the Opus object first: late callbacks return nothing after this point.
         link.close()
+        // H44: no camera repeat and no peer picture of this call survives it.
+        localVideo.close()
+        peerVideo.close()
         // The encode thread finishes its current frame, skips a waiting one and releases the sender; nothing waits for it here.
         bvEncode.close()
         // P3: the guard closes first, so queued work decodes nothing; R5c: release is the final task, exactly once.
@@ -452,7 +498,8 @@ internal class VoiceV4AndroidMedia(
         while (!closed.get()) {
             val packet = outgoingVideo.poll(200, TimeUnit.MILLISECONDS) ?: continue
             VoiceV4Uplink.submitOne(packet, videoSlots, mediaSendPool) { p ->
-                runtime.prepareMedia(1, p, System.currentTimeMillis())?.let { send -> { if (!closed.get()) send() } }
+                localVideo.frame { captureMs -> runtime.prepareMedia(1, p, captureMs) }
+                    ?.let { send -> { if (!closed.get()) send() } }
             }
         }
     }
@@ -462,8 +509,8 @@ internal class VoiceV4AndroidMedia(
             val frame = bvFrames.poll(200L) ?: continue
             // R2: packets are framed in order here; they are then sent concurrently and each returns its slot.
             VoiceV4Uplink.sendFrame(frame, bvSlots, videoSendPool, { packet ->
-                val captureMs = System.currentTimeMillis()
-                runtime.prepareMedia(1, packet, captureMs)?.let { send -> { if (!closed.get()) send() } }
+                localVideo.frame { captureMs -> runtime.prepareMedia(1, packet, captureMs) }
+                    ?.let { send -> { if (!closed.get()) send() } }
             }) {
                 // A frame that could not be framed is lost: the next frame is a keyframe.
                 bvEncode.noteLost()

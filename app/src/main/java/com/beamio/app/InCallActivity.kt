@@ -674,7 +674,8 @@ class InCallActivity : ComponentActivity() {
             if (result.isSuccess) {
                 localVideoOn = true
                 preview?.visibility = View.VISIBLE
-                if (!MainActivity.ownsVoiceV4(callId, sessionId)) BeamioNativeVoiceChannel.sendVideoEnableControl(true)
+                if (MainActivity.ownsVoiceV4(callId, sessionId)) MainActivity.setVoiceV4LocalVideo(callId, sessionId, true)
+                else BeamioNativeVoiceChannel.sendVideoEnableControl(true)
                 Log.i(TAG, "local video ON callId=${callId.take(12)}")
             } else {
                 localVideoOn = false
@@ -694,7 +695,8 @@ class InCallActivity : ComponentActivity() {
         if (BeamioInCallVideoCapture.isRunning || wasOn || wasStarting) BeamioInCallVideoCapture.stop()
         findViewById<View>(R.id.in_call_local_preview)?.visibility = View.GONE
         if (wasOn && sendControl) {
-            if (!MainActivity.ownsVoiceV4(callId, sessionId)) BeamioNativeVoiceChannel.sendVideoEnableControl(false)
+            if (MainActivity.ownsVoiceV4(callId, sessionId)) MainActivity.setVoiceV4LocalVideo(callId, sessionId, false)
+            else BeamioNativeVoiceChannel.sendVideoEnableControl(false)
             Log.i(TAG, "local video OFF callId=${callId.take(12)}")
         }
         if (!isFinishing) refreshVideoUi()

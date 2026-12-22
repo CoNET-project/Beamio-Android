@@ -382,6 +382,13 @@ class MainActivity : ComponentActivity() {
                 it.mediaFor(it.voiceV4.identity(callId, sessionId))?.video(jpeg, w, h) == true
             }
 
+        /** H44: the in-call screen's camera went on or off; the media of this V4 call tells the peer. */
+        internal fun setVoiceV4LocalVideo(callId: String, sessionId: String, on: Boolean) {
+            activeInstance?.takeIf { it.voiceV4.owns(callId, sessionId) }?.let {
+                it.mediaFor(it.voiceV4.identity(callId, sessionId))?.setLocalVideo(on)
+            }
+        }
+
         internal fun retryVoiceV4Mic(callId: String, sessionId: String): Boolean {
             val activity = activeInstance?.takeIf { it.voiceV4.owns(callId, sessionId) } ?: return false
             activity.mediaFor(activity.voiceV4.identity(callId, sessionId))?.capture()

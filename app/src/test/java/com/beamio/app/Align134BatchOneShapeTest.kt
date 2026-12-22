@@ -60,7 +60,9 @@ class Align134BatchOneShapeTest {
     fun peerVideoControlReachesInCallOrientation() {
         val media = source("VoiceV4AndroidMedia.kt")
         assertTrue(media.contains("\"voice_video_enable_v1\" -> true"))
-        assertTrue(media.contains("onPeerVideo(!peerVideoGate.off)"))
+        // H44: the gate moved into VoiceV4PeerVideo, which also takes the picture down.
+        assertTrue(media.contains("peerVideo.control(peerVideoOn, obj.optLong(\"at\", 0L))"))
+        assertTrue(source("VoiceV4PeerVideo.kt").contains("onState(!gate.off)"))
         val inCall = source("InCallActivity.kt")
         assertTrue(inCall.contains("peerVideoShowing = peerVideoActive || peerVideoControlOn"))
     }

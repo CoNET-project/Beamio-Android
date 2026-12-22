@@ -44,6 +44,15 @@ internal object VoiceV4MediaControl {
         JSONObject().put("type", VoiceV4Bv01.PLI_TYPE).put("callId", callId).put("sessionId", sessionId)
             .put("from", from).put("at", atMs)
 
+    /** This device's "camera on": the six fields the SDK builds; [v] is 3 for BV01 and 2 for the older video line. */
+    fun enable(callId: String, sessionId: String, from: String, atMs: Long, v: Int): JSONObject =
+        disable(callId, sessionId, from, atMs).put("type", ENABLE_TYPE).put("v", v)
+
+    /** This device's "camera off". */
+    fun disable(callId: String, sessionId: String, from: String, atMs: Long): JSONObject =
+        JSONObject().put("type", DISABLE_TYPE).put("callId", callId).put("sessionId", sessionId)
+            .put("from", from).put("at", atMs)
+
     private val VIDEO_VERSIONS = setOf<Long?>(2L, 3L)
     private fun integer(v: Any?): Long? = when (v) { is Int -> v.toLong(); is Long -> v; else -> null }
 }
