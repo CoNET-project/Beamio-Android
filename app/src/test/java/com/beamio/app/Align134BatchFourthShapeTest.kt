@@ -20,10 +20,16 @@ class Align134BatchFourthShapeTest {
         assertTrue(text.contains("setStartThresholdInFrames(1)"))
     }
 
-    /** P1: a block that arrives while playing goes through the gate before it is written. */
+    /**
+     * P1: a block that arrives while playing reaches the track through the backlog and the pacer, not through the old
+     * gate. Wiring only; the write order (queued BPCM first) is checked in VoiceV4PlayoutTest.queuedBpcmIsWrittenFirst.
+     */
     @Test
-    fun playingBlocksPassTheGateBeforeWrite() {
-        assertTrue(media().contains("gate.onBlockWhilePlaying("))
+    fun playingBlocksPassTheBacklogAndPacerBeforeWrite() {
+        val text = media()
+        assertTrue(text.contains("VoiceV4PlayoutBacklog("))
+        assertTrue(text.contains("VoiceV4PlayoutPacer("))
+        assertFalse(text.contains("gate.onBlockWhilePlaying("))
     }
 
     /** d: the unused prebuffer constants are gone; the gate owns the hold rules. */

@@ -37,7 +37,7 @@ class BeamioVoiceRxReorderBufferTest {
         val b = BeamioVoiceRxReorderBuffer()
         assertEquals(8, b.windowN)
         assertEquals(12, b.maxAhead)
-        assertEquals(640, b.holdMs)
+        assertEquals(240, b.holdMs)
     }
 
     @Test
@@ -79,7 +79,7 @@ class BeamioVoiceRxReorderBufferTest {
         assertEquals(2L, b.next)
         assertTrue(b.needsHoldTimer())
         b.markHoldTimerArmed(2)
-        val released = b.onHoldTimeout(640L)
+        val released = b.onHoldTimeout(240L)
         // Skipped hole 2 only; then drains 3 and 4.
         assertEquals(1, b.skippedByTimeout)
         assertEquals(0, b.skippedByWindow)
@@ -129,13 +129,13 @@ class BeamioVoiceRxReorderBufferTest {
         b.accept(1L, pcm(1), 0L)
         b.accept(3L, pcm(3), 100L)
         b.accept(4L, pcm(4), 400L)
-        assertEquals(740L, b.nextHoldDeadlineMs())
+        assertEquals(340L, b.nextHoldDeadlineMs())
 
         val second = BeamioVoiceRxReorderBuffer()
         second.accept(1L, pcm(1), 0L)
         second.accept(5L, pcm(5), 0L)
         second.accept(2L, pcm(2), 300L)
-        assertEquals(640L, second.nextHoldDeadlineMs())
+        assertEquals(240L, second.nextHoldDeadlineMs())
     }
 
     @Test
@@ -146,7 +146,7 @@ class BeamioVoiceRxReorderBufferTest {
         assertReleasedLong(listOf(2L to pcm(2), 3L to pcm(3)), b.accept(2L, pcm(2), 320L))
         assertEquals(null, b.nextHoldDeadlineMs())
         b.accept(5L, pcm(5), 320L)
-        assertTrue(b.onHoldTimeout(640L).isEmpty())
+        assertTrue(b.onHoldTimeout(500L).isEmpty())
         assertEquals(0, b.skippedByTimeout)
         assertReleasedLong(listOf(5L to pcm(5)), b.onHoldTimeout(960L))
     }
@@ -157,7 +157,7 @@ class BeamioVoiceRxReorderBufferTest {
         b.accept(1L, pcm(1), 0L)
         b.accept(3L, pcm(3), 0L)
         b.accept(5L, pcm(5), 320L)
-        assertReleasedLong(listOf(3L to pcm(3)), b.onHoldTimeout(640L))
+        assertReleasedLong(listOf(3L to pcm(3)), b.onHoldTimeout(240L))
         assertEquals(1, b.skippedByTimeout)
         assertEquals(1, b.heldSize)
         assertReleasedLong(listOf(5L to pcm(5)), b.onHoldTimeout(960L))
@@ -169,7 +169,7 @@ class BeamioVoiceRxReorderBufferTest {
         val b = BeamioVoiceRxReorderBuffer()
         b.accept(1L, pcm(1), 0L)
         b.accept(4L, pcm(4), 0L)
-        assertReleasedLong(listOf(4L to pcm(4)), b.onHoldTimeout(640L))
+        assertReleasedLong(listOf(4L to pcm(4)), b.onHoldTimeout(240L))
         assertEquals(2, b.skippedByTimeout)
     }
 
@@ -191,7 +191,7 @@ class BeamioVoiceRxReorderBufferTest {
         b.accept(1L, pcm(1), 0L)
         b.accept(3L, pcm(3), 0L)
         b.accept(4L, pcm(4), 0L)
-        val released = b.onHoldTimeout(640L)
+        val released = b.onHoldTimeout(240L)
         assertTrue(
             "timeout must release later held frames, not discard them",
             released.any { it.first == 3L } && released.any { it.first == 4L },
@@ -214,5 +214,28 @@ class BeamioVoiceRxReorderBufferTest {
             "armed timer must clear when head gap changes (else stale timeout skips wrong hole)",
             b.armedHoldSeq() == null || b.armedHoldSeq() == b.next,
         )
+    }
+
+    @Test
+    fun waitForAMissingFrameNeverExceeds240Ms() {
+        // Even with the default window of 8 frames of 80 ms, the wait for a hole is capped at 240 ms.
+        val b = BeamioVoiceRxReorderBuffer()
+        b.accept(1L, pcm(1), 0L)
+        b.accept(3L, pcm(3), 0L)
+        assertEquals(240L, b.nextHoldDeadlineMs())
+        assertTrue(b.onHoldTimeout(239L).isEmpty())
+        assertReleasedLong(listOf(3L to pcm(3)), b.onHoldTimeout(240L))
+    }
+
+    @Test
+    fun burstReleaseKeepsEveryHeldFrame() {
+        // One hole filled while eight later frames are held: all nine come out, in order, none dropped.
+        val b = BeamioVoiceRxReorderBuffer()
+        b.accept(1L, pcm(1), 0L)
+        for (s in 3L..10L) b.accept(s, pcm(s.toInt()), 0L)
+        val released = b.accept(2L, pcm(2), 10L)
+        assertEquals((2L..10L).toList(), released.map { it.first })
+        assertEquals(0, b.heldSize)
+        assertEquals(0, b.skippedHoles)
     }
 }

@@ -46,11 +46,16 @@ class Align134BatchFiveShapeTest {
         assertFalse(media.contains("val pcm = ByteArray(PCM_BYTES)"))
     }
 
-    /** R4: the prebuffer poll waits only for the remaining time and re-buffers only after the written audio has played. */
+    /**
+     * R4: the playout wait is paced by the played position of the track. Wiring only: the behaviour (silence on a dry
+     * BPCM path, no re-buffer, Opus paced by the blocking write) is in VoiceV4PlayoutTest. The former VoicePlayoutGate
+     * is no longer on the media path (AND219, B-W 2026-12-22).
+     */
     @Test fun playoutUsesRemainingWaitAndPlayedPosition() {
         val media = source("VoiceV4AndroidMedia.kt")
         assertTrue(media.contains("playbackHeadPosition"))
-        assertTrue(media.contains("VoicePlayoutGate("))
+        assertTrue(media.contains("VoiceV4PlayoutPacer("))
+        assertFalse(media.contains("VoicePlayoutGate("))
     }
 
     /** R5c: BV01 accept, tick and release all run on one serial queue; the magic check is done before queuing. */
