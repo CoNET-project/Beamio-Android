@@ -32,6 +32,8 @@ internal class VoiceV4HttpPort(
     interface Routing {
         /** Waits, bounded, until the peer's mailbox keys are cached. Only ever called on a background worker. Default: no wait. */
         fun awaitPeerMailbox(budgetMs: Long): Boolean = true
+        /** The call has ended: drops per-call state (the dial deadline). Default: nothing to drop. */
+        fun release() {}
         fun candidates(): List<BeamioVoiceV3.Relay>
         /** Latest current infrastructure candidates after caller exclusions are applied. */
         fun eligibleEntries(exclude: Set<String>): List<BeamioVoiceV3.Relay> = candidates().filter {
@@ -345,6 +347,7 @@ internal class VoiceV4HttpPort(
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
+        routing.release()
         val listeners = synchronized(this) {
             val detached = handles.values.toList()
             workers.values.forEach(Thread::interrupt)
@@ -366,10 +369,18 @@ internal class VoiceV4HttpPort(
                                  private val callId: String, private val callee: Boolean) : Routing {
         @Volatile private var verifiedPeerMailbox: BeamioAddressPgp.Keys? = null
 
-        override fun awaitPeerMailbox(budgetMs: Long): Boolean =
-            PeerMailboxWait.await(budgetMs, 250L, { System.currentTimeMillis() }, { Thread.sleep(it) },
+        override fun awaitPeerMailbox(budgetMs: Long): Boolean {
+            // The caller's listen shares its dial's deadline; a callee starts its own bounded wait.
+            val deadline = if (callee) VoiceV4DialDeadlineRegistry.shared.start(peer, budgetMs)
+                else VoiceV4DialDeadlineRegistry.shared.getOrStart(peer, budgetMs)
+            return PeerMailboxWait.awaitWithin(deadline, 250L, { Thread.sleep(it) },
                 peek = { verifiedPeerMailbox ?: BeamioAddressPgp.peek(peer)?.also { verifiedPeerMailbox = it } },
                 prefetch = { BeamioAddressPgp.prefetch(peer) }) != null
+        }
+
+        override fun release() {
+            VoiceV4DialDeadlineRegistry.shared.release(peer)
+        }
         /** The caller's own group route, read once per transport and kept. Every use is still behind [secrets]' account check. */
         @Volatile private var verifiedOwnRoute: String? = null
         /** The enumerated pick failure is logged at most once per transport. */

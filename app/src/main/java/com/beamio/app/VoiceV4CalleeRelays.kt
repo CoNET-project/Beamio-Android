@@ -117,9 +117,10 @@ internal object VoiceV4CalleeRelays {
         val ownRoute = BeamioChatPgpStore.publicRouteForCallee(app, callerEoa.trim().lowercase())
         ?: run { Log.i(TAG, "voiceV4 enum offerSub cause=route_own_missing"); return null }
         val secrets = BeamioChatPgpStore.load(app) ?: return null
-        val calleeRoute = BeamioAddressPgp.searchKeyWithin(
-            calleeEoa, AddressPgpRpcPolicy.Kind.DIAL, BeamioAddressPgp.newDeadline(AddressPgpRpcPolicy.Kind.DIAL),
-        )?.routePublicKeyArmored.orEmpty()
+        // PLAN-H46 CONFIRM-r3 item 1: this dial's 8 s deadline starts here and is shared with the listen wait (until the call ends).
+        val dialDeadline = VoiceV4DialDeadlineRegistry.shared.start(calleeEoa)
+        val calleeRoute = BeamioAddressPgp.searchKeyWithin(calleeEoa, AddressPgpRpcPolicy.Kind.DIAL, dialDeadline)
+            ?.routePublicKeyArmored.orEmpty()
         if (calleeRoute.isBlank()) {
             Log.i(TAG, "voiceV4 enum offerSub cause=callee_route_missing")
             return null
