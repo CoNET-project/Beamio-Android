@@ -17,6 +17,10 @@ object InCallLayoutForm {
     fun showsGrabber(landscape: Boolean, peerVideoActive: Boolean, toolsExpanded: Boolean): Boolean =
         !landscape && peerVideoActive && toolsExpanded
 
+    /** The dark rounded backdrop behind the expanded tools: only while the peer's video is showing. */
+    fun showsToolsBackground(landscape: Boolean, peerVideoActive: Boolean, toolsExpanded: Boolean): Boolean =
+        peerVideoActive && !showsCollapsedStrip(landscape, peerVideoActive, toolsExpanded)
+
     fun panelTapCollapses(landscape: Boolean, peerVideoActive: Boolean, toolsExpanded: Boolean): Boolean =
         !landscape && InCallToolsPanelTap.collapses(peerVideoActive, toolsExpanded)
 }

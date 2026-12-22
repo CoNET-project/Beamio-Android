@@ -70,7 +70,7 @@ class InCallVideoRotationWiringTest {
     }
 
     /**
-     * R5 (P1 rework): the side insets go on the whole control column (in_call_content), on top of its own 20dp.
+     * R5 (P1 rework): the side insets go on the whole control column (in_call_content), on top of its own side padding.
      * The top row and the expanded tools keep their original left/right padding, so nothing is inset twice.
      */
     @Test fun r5_side_insets_applied_on_control_column() {
@@ -99,8 +99,13 @@ class InCallVideoRotationWiringTest {
             throw AssertionError("no element $id")
         }
         val column = byId("@+id/in_call_content")
-        assertEquals("20dp", column.getAttributeNS(ns, "paddingStart"))
-        assertEquals("20dp", column.getAttributeNS(ns, "paddingEnd"))
+        // H44: 8dp here plus 12dp on the top row and the collapsed strip, so those two stay 20dp from the edge.
+        assertEquals("8dp", column.getAttributeNS(ns, "paddingStart"))
+        assertEquals("8dp", column.getAttributeNS(ns, "paddingEnd"))
+        for (id in listOf("@+id/in_call_top_row", "@+id/in_call_tools_collapsed")) {
+            assertEquals("12dp", byId(id).getAttributeNS(ns, "layout_marginStart"))
+            assertEquals("12dp", byId(id).getAttributeNS(ns, "layout_marginEnd"))
+        }
         var node: org.w3c.dom.Node? = byId("@+id/in_call_tools_collapsed").parentNode
         var found = false
         while (node != null) {

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Backdrop of the expanded call tools while the peer's video fills the screen (same as iOS). No padding element:
+     the screen sets the panel padding itself. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="#7A000000" />
+    <stroke
+        android:width="1dp"
+        android:color="#1FFFFFFF" />
+    <corners android:radius="28dp" />
+</shape>

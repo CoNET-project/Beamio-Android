@@ -458,6 +458,12 @@ class InCallActivity : ComponentActivity() {
         val showCollapsed = InCallLayoutForm.showsCollapsedStrip(landscape, peerVideoActive, toolsExpanded)
         expanded?.visibility = if (showCollapsed) View.GONE else View.VISIBLE
         collapsed?.visibility = if (showCollapsed) View.VISIBLE else View.GONE
+        val backdrop = InCallLayoutForm.showsToolsBackground(landscape, peerVideoActive, toolsExpanded)
+        expanded?.apply {
+            setBackgroundResource(if (backdrop) R.drawable.bg_in_call_tools_video else 0)
+            val top = if (!backdrop) 0 else if (landscape) dp(4f) else dp(16f)
+            setPadding(paddingLeft, top, paddingRight, paddingBottom)
+        }
         val showGrabber = InCallLayoutForm.showsGrabber(landscape, peerVideoActive, toolsExpanded)
         grabber?.visibility = if (showGrabber) View.VISIBLE else View.GONE
         // Only tappable while a tap would collapse it (TalkBack skips it otherwise).
@@ -508,6 +514,15 @@ class InCallActivity : ComponentActivity() {
         findViewById<View>(R.id.in_call_end)?.editLinear {
             width = endPx
             height = endPx
+        }
+        // Mute, Video and Speaker are the same size as End in both forms.
+        for (id in intArrayOf(R.id.in_call_mute, R.id.in_call_video, R.id.in_call_speaker)) {
+            val key = findViewById<View>(id) ?: continue
+            key.editLinear { width = endPx }
+            key.findViewById<View>(R.id.in_call_control_disc)?.editLinear {
+                width = endPx
+                height = endPx
+            }
         }
         val avatarPx = if (l) dp(56f) else dp(88f)
         val avatarBottom = if (l) dp(8f) else dp(16f)
@@ -613,7 +628,7 @@ class InCallActivity : ComponentActivity() {
         )
         root.findViewById<ImageView>(R.id.in_call_control_icon)?.imageTintList =
             if (muted) {
-                android.content.res.ColorStateList.valueOf(0xFF1C1C1E.toInt())
+                android.content.res.ColorStateList.valueOf(0xFF161E2A.toInt())
             } else {
                 android.content.res.ColorStateList.valueOf(0xFFFFFFFF.toInt())
             }
@@ -718,7 +733,7 @@ class InCallActivity : ComponentActivity() {
         )
         root.findViewById<ImageView>(R.id.in_call_control_icon)?.imageTintList =
             android.content.res.ColorStateList.valueOf(
-                if (localVideoOn) 0xFF1C1C1E.toInt() else 0xFFFFFFFF.toInt(),
+                if (localVideoOn) 0xFF161E2A.toInt() else 0xFFFFFFFF.toInt(),
             )
     }
 
@@ -736,7 +751,7 @@ class InCallActivity : ComponentActivity() {
         )
         root.findViewById<ImageView>(R.id.in_call_control_icon)?.imageTintList =
             if (on) {
-                android.content.res.ColorStateList.valueOf(0xFF1C1C1E.toInt())
+                android.content.res.ColorStateList.valueOf(0xFF161E2A.toInt())
             } else {
                 android.content.res.ColorStateList.valueOf(0xFFFFFFFF.toInt())
             }

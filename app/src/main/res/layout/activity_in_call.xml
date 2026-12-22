@@ -31,14 +31,18 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:orientation="vertical"
-        android:paddingStart="20dp"
-        android:paddingEnd="20dp">
+        android:paddingStart="8dp"
+        android:paddingEnd="8dp">
+
+        <!-- The page keeps its 20dp sides; only the expanded tools (and their video backdrop) sit 8dp from the edge. -->
 
         <!-- Top chrome: minimize + optional local preview. -->
         <FrameLayout
             android:id="@+id/in_call_top_row"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:layout_marginStart="12dp"
+            android:layout_marginEnd="12dp"
             android:paddingTop="12dp">
 
             <ImageButton
@@ -102,6 +106,8 @@
             android:id="@+id/in_call_tools_collapsed"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:layout_marginStart="12dp"
+            android:layout_marginEnd="12dp"
             android:layout_marginBottom="28dp"
             android:background="@drawable/bg_in_call_tools_sheet"
             android:gravity="center_horizontal"
@@ -225,7 +231,7 @@
                 android:fontFamily="monospace"
                 android:text="00:00"
                 android:textColor="#B3FFFFFF"
-                android:textSize="16sp"
+                android:textSize="18sp"
                 android:textStyle="bold" />
 
             <LinearLayout
@@ -277,29 +283,27 @@
                 android:gravity="center"
                 android:orientation="horizontal"
                 android:paddingTop="26dp"
-                android:paddingBottom="22dp"
-                android:weightSum="3">
+                android:paddingBottom="22dp">
 
                 <include
                     android:id="@+id/in_call_mute"
                     layout="@layout/include_in_call_control"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1" />
+                    android:layout_width="78dp"
+                    android:layout_height="wrap_content" />
 
                 <include
                     android:id="@+id/in_call_video"
                     layout="@layout/include_in_call_control"
-                    android:layout_width="0dp"
+                    android:layout_width="78dp"
                     android:layout_height="wrap_content"
-                    android:layout_weight="1" />
+                    android:layout_marginStart="26dp" />
 
                 <include
                     android:id="@+id/in_call_speaker"
                     layout="@layout/include_in_call_control"
-                    android:layout_width="0dp"
+                    android:layout_width="78dp"
                     android:layout_height="wrap_content"
-                    android:layout_weight="1" />
+                    android:layout_marginStart="26dp" />
             </LinearLayout>
 
             <!-- Row 2: End, centered. Clickable so a tap on the "End" label
@@ -328,8 +332,8 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
                     android:text="@string/in_call_end_short"
-                    android:textColor="#E6FFFFFF"
-                    android:textSize="13sp" />
+                    android:textColor="#FFFFFFFF"
+                    android:textSize="14sp" />
             </LinearLayout>
             </LinearLayout>
         </LinearLayout>

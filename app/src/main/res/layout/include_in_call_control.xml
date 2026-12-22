@@ -7,8 +7,8 @@
 
     <FrameLayout
         android:id="@+id/in_call_control_disc"
-        android:layout_width="64dp"
-        android:layout_height="64dp"
+        android:layout_width="78dp"
+        android:layout_height="78dp"
         android:background="@drawable/bg_in_call_control_disc"
         android:foreground="?android:attr/selectableItemBackgroundBorderless">
 
@@ -28,6 +28,6 @@
         android:layout_height="wrap_content"
         android:layout_marginTop="8dp"
         android:gravity="center"
-        android:textColor="#E6FFFFFF"
-        android:textSize="12sp" />
+        android:textColor="#FFFFFFFF"
+        android:textSize="14sp" />
 </LinearLayout>
