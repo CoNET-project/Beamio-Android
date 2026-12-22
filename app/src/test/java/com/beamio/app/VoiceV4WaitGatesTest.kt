@@ -66,7 +66,7 @@ class VoiceV4WaitGatesTest {
 
     @Test fun listenGetsOnlyTheTimeTheDialLeftWhenTheDialStalledSevenSeconds() {
         val c = Clock()
-        val registry = VoiceV4DialDeadlineRegistry(c::now)
+        val registry = VoiceV4DialDeadlineRegistry<String>(c::now)
         val dial = registry.start("0xPeer")
         c.t = 7_000L // the dial's route lookup took 7 s
         val listen = registry.getOrStart("0xpeer")
@@ -78,7 +78,7 @@ class VoiceV4WaitGatesTest {
 
     @Test fun bothStagesStalledTotalNeverExceedsEightSeconds() {
         val c = Clock()
-        val registry = VoiceV4DialDeadlineRegistry(c::now)
+        val registry = VoiceV4DialDeadlineRegistry<String>(c::now)
         val dial = registry.start("0xPeer")
         // The dial's route lookup runs the whole 8 s through the real policy: every RPC hangs to its cap.
         val policy = AddressPgpRpcPolicy(
@@ -98,7 +98,7 @@ class VoiceV4WaitGatesTest {
 
     @Test fun releaseEndsTheDeadlineSoANewCallStartsFresh() {
         val c = Clock()
-        val registry = VoiceV4DialDeadlineRegistry(c::now)
+        val registry = VoiceV4DialDeadlineRegistry<String>(c::now)
         val first = registry.start("0xPeer")
         registry.release("0xPEER")
         assertNotSame(first, registry.getOrStart("0xpeer"))

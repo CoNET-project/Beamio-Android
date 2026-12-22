@@ -90,7 +90,7 @@ class HangupAcceptWiringTest {
     }
 
     @Test fun hangupPickWaitsEightSecondsOnTheTerminalWorker() {
-        assertTrue(main("VoiceV4HttpPort.kt").contains("System.currentTimeMillis() + 8_000L"))
+        assertTrue(main("VoiceV4HttpPort.kt").contains("DeferredEntryWait.within(8_000L"))
     }
 
     @Test fun notApprovedAcceptEndsExplicitly() {

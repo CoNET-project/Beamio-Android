@@ -40,12 +40,29 @@ internal object PeerMailboxWait {
  * One dial's shared deadline, per peer. It starts at dial establishment (forCaller) and is read by the dial's route
  * lookup and by the listen wait, so the two together stay within [DIAL_BUDGET_MS]. [release] runs when the call ends.
  */
-internal class VoiceV4DialDeadlineRegistry(private val now: () -> Long) {
+internal class VoiceV4DialDeadlineRegistry<M : Any>(private val now: () -> Long) {
     private val byPeer = ConcurrentHashMap<String, AddressPgpDeadline>()
+    private val mailboxByPeer = ConcurrentHashMap<String, M>()
 
-    /** A fresh deadline for [peer], replacing any earlier one. */
-    fun start(peer: String, budgetMs: Long = DIAL_BUDGET_MS): AddressPgpDeadline =
-        AddressPgpDeadline(now, budgetMs).also { byPeer[key(peer)] = it }
+    /**
+     * A fresh deadline for [peer], replacing any earlier one. A mailbox left by an earlier dial to [peer] is dropped,
+     * so this dial's lookup is the only one it can use.
+     */
+    fun start(peer: String, budgetMs: Long = DIAL_BUDGET_MS): AddressPgpDeadline {
+        mailboxByPeer.remove(key(peer))
+        return AddressPgpDeadline(now, budgetMs).also { byPeer[key(peer)] = it }
+    }
+
+    /**
+     * The mailbox the dial looked up for [peer] (PLAN-H46 M4). It is kept with the call, not with the cache, so a cache
+     * entry that expires while the call rings does not lose it. Released with the deadline.
+     */
+    fun rememberMailbox(peer: String, mailbox: M) {
+        mailboxByPeer[key(peer)] = mailbox
+    }
+
+    /** The mailbox remembered for [peer] by this dial, or null. */
+    fun mailboxOf(peer: String): M? = mailboxByPeer[key(peer)]
 
     /** The deadline the dial started for [peer], or a new one from now when none was started. */
     fun getOrStart(peer: String, budgetMs: Long = DIAL_BUDGET_MS): AddressPgpDeadline =
@@ -53,6 +70,7 @@ internal class VoiceV4DialDeadlineRegistry(private val now: () -> Long) {
 
     fun release(peer: String) {
         byPeer.remove(key(peer))
+        mailboxByPeer.remove(key(peer))
     }
 
     private fun key(peer: String) = peer.trim().lowercase()
@@ -60,7 +78,7 @@ internal class VoiceV4DialDeadlineRegistry(private val now: () -> Long) {
     companion object {
         const val DIAL_BUDGET_MS = 8_000L
         /** The process-wide registry used by the Android classes. */
-        val shared = VoiceV4DialDeadlineRegistry(System::currentTimeMillis)
+        val shared = VoiceV4DialDeadlineRegistry<BeamioAddressPgp.Keys>(System::currentTimeMillis)
     }
 }
 
@@ -87,6 +105,8 @@ internal object CallThreadMailbox {
         if (cached != null && sendOnce(cached)) return Outcome.SENT
         val scheduled = gate.offer(callKey, issuedAtMs, submit) {
             val keys = cached ?: fullLookup() ?: return@offer
+            // The lookup can take up to 12 s: the 30 s age is checked again before anything is sent.
+            if (!gate.isFresh(issuedAtMs)) return@offer
             sendRetrying(keys)
         }
         return if (scheduled) Outcome.LATER else Outcome.DROPPED
@@ -103,13 +123,16 @@ internal class MailboxLaterGate(
 ) {
     private val keys = HashSet<String>()
 
+    /** True while [issuedAtMs] is within [maxAgeMs] by the clock now. */
+    fun isFresh(issuedAtMs: Long): Boolean = clock() - issuedAtMs <= maxAgeMs
+
     /** True when a task was submitted. False when [callKey] was already offered. */
     fun offer(callKey: String, issuedAtMs: Long, submit: (Runnable) -> Unit, job: () -> Unit): Boolean {
         synchronized(keys) {
             if (!keys.add(callKey)) return false
         }
         submit(Runnable {
-            if (clock() - issuedAtMs > maxAgeMs) return@Runnable
+            if (!isFresh(issuedAtMs)) return@Runnable
             job()
         })
         return true
@@ -121,5 +144,45 @@ internal object NonBlockingRoute {
     fun <T : Any> peekOrPrefetch(peek: () -> T?, prefetch: () -> Unit): T? = peek() ?: run {
         prefetch()
         null
+    }
+}
+
+/**
+ * The hang-up entry wait (PLAN-H46 M5). [attempt] is re-run on every poll, so a table that becomes known within the
+ * budget is used. The first non-null value is returned; null after [budgetMs] of [now]. An interrupted sleep returns null.
+ * Runs only on the terminal worker, never under a lock.
+ */
+internal object DeferredEntryWait {
+    fun <T : Any> within(budgetMs: Long, pollMs: Long, now: () -> Long, sleep: (Long) -> Unit, attempt: () -> T?): T? {
+        val until = now() + budgetMs
+        attempt()?.let { return it }
+        while (true) {
+            val left = until - now()
+            if (left <= 0L) return null
+            try {
+                sleep(minOf(pollMs, left))
+            } catch (_: InterruptedException) {
+                return null
+            }
+            attempt()?.let { return it }
+        }
+    }
+}
+
+/**
+ * What a non-pass key verdict does to a held incoming offer (PLAN-H46 M1). Pass verdicts never touch it.
+ * - [SILENT_END]: not tapped. Quiet local end, no frame to the caller.
+ * - [REFUSED_END]: tapped, and the verdict is a definite mismatch. Local end now, no frame, the failure text once.
+ * - [KEEP_INTENT]: tapped, and the verdict is unconfirmed. The tap is kept; the accept gate checks again, and the
+ *   offer's own deadline ends it locally if the check still fails.
+ */
+internal object HeldVerdictAction {
+    enum class Action { NONE, SILENT_END, REFUSED_END, KEEP_INTENT }
+
+    fun decide(verdict: String, answered: Boolean): Action = when {
+        verdict.startsWith("pass_") -> Action.NONE
+        !answered -> Action.SILENT_END
+        verdict == "deny_mismatch" -> Action.REFUSED_END
+        else -> Action.KEEP_INTENT
     }
 }

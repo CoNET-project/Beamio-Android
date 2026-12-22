@@ -251,6 +251,17 @@ class MainActivity : ComponentActivity() {
 
         internal fun outgoingVoiceV4Session(callId: String): String? = activeInstance?.voiceV4?.outgoingSession(callId)
 
+        /**
+         * A tapped answer refused by a definite key mismatch (PLAN-H46 M1): the failure text once, then a quiet local end.
+         * No frame is sent to the caller. A host-managed call never reaches here (its slot was released to the host).
+         */
+        internal fun endRefusedAnswer(context: Context, body: JSONObject) {
+            val callId = body.optString("callId")
+            val sessionId = body.optString("sessionId")
+            noteSubmittedAnswerFailed(context, callId, sessionId, AnswerFailure.INCOMING_REJECTED.name)
+            BeamioTelecomService.endVoiceV4(context, callId, sessionId)
+        }
+
         internal fun adoptColdVoiceV4() {
             val activity = activeInstance ?: return
             activity.runOnUiThread {

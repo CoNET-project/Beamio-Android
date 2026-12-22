@@ -180,13 +180,16 @@ class AddressPgpCacheTest {
     /** Relay selection reads the stored keys; a message sealed to a key, and the published-key comparison, always ask. */
     @Test fun onlyRelaySelectionReadsStoredKeys() {
         val lookup = source("BeamioAddressPgp.kt")
-        assertTrue(lookup.contains("fun searchKey(address: String): Keys? = cache.get(address)"))
+        assertTrue(lookup.contains("fun searchKey(address: String): Keys? =\n        searchKeyWithin(address, AddressPgpRpcPolicy.Kind.WAIT, newDeadline(AddressPgpRpcPolicy.Kind.WAIT))"))
+        assertTrue(lookup.contains("fun peek(address: String): Keys? = cache.peek(address)"))
         assertTrue(lookup.contains("fun searchKeyLatest(address: String): Keys? = cache.latest(address)"))
         assertTrue(lookup.contains("clock = { SystemClock.elapsedRealtime() }"))
         assertTrue(source("BeamioVoiceOfferIdentity.kt").contains("BeamioAddressPgp.searchKeyLatest(secrets.eoa)"))
         val signaling = source("BeamioNativeVoiceSignaling.kt")
+        // Call thread: cache only (peek). The full lookup is handed to the background task (fullLookup), which reads the latest value.
         for (function in listOf("private fun postHangupToMailbox(", "fun endPeerMailboxAfterRelayLoss(")) {
             val body = signaling.substringAfter(function).substringBefore("\n    }")
+            assertTrue(function, body.contains("BeamioAddressPgp.peek("))
             assertTrue(function, body.contains("BeamioAddressPgp.searchKeyLatest("))
             assertFalse(function, body.contains("BeamioAddressPgp.searchKey("))
         }

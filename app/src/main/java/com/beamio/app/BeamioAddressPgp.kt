@@ -108,14 +108,14 @@ object BeamioAddressPgp {
     }
 
     /** A new shared deadline for one operation of [kind] (accept, dial). Pass it to every lookup inside that operation. */
-    fun newDeadline(kind: AddressPgpRpcPolicy.Kind): AddressPgpDeadline = rpcPolicy.deadline(kind)
+    internal fun newDeadline(kind: AddressPgpRpcPolicy.Kind): AddressPgpDeadline = rpcPolicy.deadline(kind)
 
     /**
      * The published keys of [address], at most ten minutes old (see [AddressPgpCache]), within the shared [deadline] of
      * [kind]: the lookup takes the remaining time, never a fresh budget. A failed lookup is null, never an older value.
      * Blocking; never call it on a hang-up, control or audio thread.
      */
-    fun searchKeyWithin(address: String, kind: AddressPgpRpcPolicy.Kind, deadline: AddressPgpDeadline): Keys? =
+    internal fun searchKeyWithin(address: String, kind: AddressPgpRpcPolicy.Kind, deadline: AddressPgpDeadline): Keys? =
         cache.get(address, source = { eoa -> lookup(eoa, kind, deadline) }, followerWaitMs = deadline.remaining())
 
     /** Inbound offers and the callee's own route: [searchKeyWithin] with a fresh wait budget. Blocking. */

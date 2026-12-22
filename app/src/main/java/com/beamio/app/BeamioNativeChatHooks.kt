@@ -52,7 +52,9 @@ object BeamioNativeChatHooks {
         BeamioConetChatModule.callKeyVerdictObserver = { callId, sessionId, _, verdict ->
             VoiceV4ColdOffer.onKeyVerdict(callId, sessionId, verdict)
             closeIncomingOnKeyVerdict(callId, sessionId, verdict) { c, s ->
-                BeamioTelecomService.dismissIncomingLocal(app, c, s)
+                // A tapped answer is held: its connection is not disconnected here (PLAN-H46 M1).
+                if (VoiceV4ColdOffer.isAnsweredHeld(c, s)) false
+                else BeamioTelecomService.dismissIncomingLocal(app, c, s)
             }
         }
         trackAppForeground(app)

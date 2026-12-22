@@ -1237,7 +1237,7 @@ object BeamioNativeVoiceSignaling {
             gate = mailboxLaterGate, submit = { mailboxLater.execute(it) },
             peek = { pickFrom { BeamioAddressPgp.peek(live.peerEoa) } },
             sendOnce = { k -> BeamioVoiceV3.postChatMessage(app, text, live.localEoa, k.first, k.second, noPush = true) },
-            fullLookup = { pickFrom { BeamioAddressPgp.searchKey(live.peerEoa) } },
+            fullLookup = { pickFrom { BeamioAddressPgp.searchKeyLatest(live.peerEoa) } },
             sendRetrying = { k -> sendTwice(app, text, live.localEoa, k) },
         )
         return outcome == CallThreadMailbox.Outcome.SENT
@@ -1267,7 +1267,7 @@ object BeamioNativeVoiceSignaling {
             gate = mailboxLaterGate, submit = { mailboxLater.execute(it) },
             peek = { BeamioAddressPgp.peek(peerEoa)?.let { mailboxPair(it) } },
             sendOnce = { k -> BeamioVoiceV3.postChatMessage(app, text, localEoa, k.first, k.second, noPush = true) },
-            fullLookup = { BeamioAddressPgp.searchKey(peerEoa)?.let { mailboxPair(it) } },
+            fullLookup = { BeamioAddressPgp.searchKeyLatest(peerEoa)?.let { mailboxPair(it) } },
             sendRetrying = { k -> sendTwice(app, text, localEoa, k) },
         )
         return outcome == CallThreadMailbox.Outcome.SENT

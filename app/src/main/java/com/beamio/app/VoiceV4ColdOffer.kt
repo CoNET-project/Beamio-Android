@@ -81,6 +81,18 @@ internal class VoiceV4ColdOfferSlot {
         return true
     }
 
+    /** True when this exact call is held and its Answer was tapped (not yet adopted). */
+    @Synchronized fun answeredFor(callId: String, sessionId: String): Boolean =
+        owns(callId, sessionId) && pending?.answered == true
+
+    /** Releases a tapped answer for this exact call and returns it, so it can be ended locally at once (PLAN-H46 M1). */
+    @Synchronized fun takeAnswered(callId: String, sessionId: String): JSONObject? {
+        if (!answeredFor(callId, sessionId)) return null
+        val item = pending ?: return null
+        pending = null
+        return JSONObject(item.body.toString())
+    }
+
     /** The held call was reported to the system. Until then the slot keeps it, so the host's takeover cannot silence the ring. */
     @Synchronized fun markRung(callId: String, sessionId: String) {
         if (owns(callId, sessionId)) pending?.rung = true
@@ -113,10 +125,34 @@ internal object VoiceV4ColdOffer {
     }
     private val verdicts = ColdOfferVerdictGate()
 
-    /** A key verdict from the SDK, before or after this call is held. A non-pass one clears a held slot. */
+    /** The app context of the last held offer, for the local ends a verdict may trigger. */
+    @Volatile private var appContext: Context? = null
+
+    /**
+     * A key verdict from the SDK, before or after this call is held. A non-pass verdict acts on a held offer by
+     * [HeldVerdictAction]: not tapped → quiet local end; tapped and mismatched → local end now; tapped and unconfirmed →
+     * the tap is kept and the offer's deadline ends it. No frame is sent to the caller on any of these paths.
+     */
     fun onKeyVerdict(callId: String, sessionId: String, verdict: String, now: Long = System.currentTimeMillis()) {
-        if (verdicts.record(callId, sessionId, verdict, now)) slot.clear(callId, sessionId)
+        if (!verdicts.record(callId, sessionId, verdict, now)) return
+        val app = appContext
+        when (HeldVerdictAction.decide(verdict, slot.answeredFor(callId, sessionId))) {
+            HeldVerdictAction.Action.SILENT_END -> if (clear(callId, sessionId) && app != null) {
+                BeamioTelecomService.endVoiceV4(app, callId, sessionId)
+            }
+            HeldVerdictAction.Action.REFUSED_END -> {
+                val body = slot.takeAnswered(callId, sessionId)
+                if (body != null && app != null) {
+                    VoiceV4PreconnectRejects.forget(callId, sessionId)
+                    MainActivity.endRefusedAnswer(app, body)
+                }
+            }
+            HeldVerdictAction.Action.KEEP_INTENT, HeldVerdictAction.Action.NONE -> Unit
+        }
     }
+
+    /** True while this call's tapped Answer is held here. The window is not closed under it (PLAN-H46 M1). */
+    fun isAnsweredHeld(callId: String, sessionId: String): Boolean = slot.answeredFor(callId, sessionId)
 
     /** True when a non-pass verdict is on record for this call, so it must not ring. Read by the host ring path too. */
     fun verdictBlocks(callId: String, sessionId: String, now: Long = System.currentTimeMillis()): Boolean =
@@ -145,6 +181,7 @@ internal object VoiceV4ColdOffer {
 
     private fun retain(app: Context, offer: JSONObject, admission: VoiceV4Admission) {
         if (!VoiceV4PwaCompatibility.canWake(app)) return
+        appContext = app
         val account = currentAccount(app) ?: return
         val now = System.currentTimeMillis()
         // Order: verify → busy → key (silent via other errors) → relay key check (A1-1).
@@ -185,7 +222,8 @@ internal object VoiceV4ColdOffer {
                 return@post
             }
             if (verdicts.blocks(callId, sessionId, System.currentTimeMillis())) {
-                clear(callId, sessionId)
+                // A tapped answer is not dropped here: onKeyVerdict already decided it (PLAN-H46 M1).
+                if (!slot.answeredFor(callId, sessionId)) clear(callId, sessionId)
                 return@post
             }
             if (slot.canRing(callId, sessionId, activeAccount, System.currentTimeMillis()) &&
@@ -197,6 +235,11 @@ internal object VoiceV4ColdOffer {
                 BeamioTelecomService.reportIncoming(app, callId, signer, "", sessionId,
                     onRingingEntered = { VoiceV4Ringing.sendIfNeeded(app, offer, admission) })
                 slot.markRung(callId, sessionId)
+                // A verdict that landed between the check above and this ring is applied now, not left to ring (PLAN-H46 L1).
+                if (verdicts.blocks(callId, sessionId, System.currentTimeMillis())) {
+                    if (clear(callId, sessionId)) BeamioTelecomService.endVoiceV4(app, callId, sessionId)
+                    return@post
+                }
                 // The verified caller's published keys are needed at accept to exclude its relays: looked up while it rings.
                 BeamioAddressPgp.prefetch(signer)
                 refreshVerifiedTag(app, callId, sessionId, signer)
@@ -236,6 +279,11 @@ internal object VoiceV4ColdOffer {
                 )
                 when (outcome) {
                     LateCallerTagOutcome.RINGING -> {
+                        // A non-pass verdict on record means this call must not ring again (PLAN-H46 L1).
+                        if (verdicts.blocks(callId, sessionId, System.currentTimeMillis())) {
+                            android.util.Log.i("BeamioVoiceCall", "Caller tag DROP")
+                            return@post
+                        }
                         if (!IncomingCallTitle.adoptVerifiedTag(callId, sessionId, tag, true)) {
                             android.util.Log.i("BeamioVoiceCall", "Caller tag DROP")
                             return@post
