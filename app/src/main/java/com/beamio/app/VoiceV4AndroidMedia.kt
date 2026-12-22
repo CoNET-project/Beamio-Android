@@ -150,6 +150,8 @@ internal class VoiceV4AndroidMedia(
     private var track: AudioTrack? = null
 
     fun start() {
+        // Fixed enum only (SEAM §4): whether the SDK audio object came up at all.
+        Log.i("BeamioVoiceCall", "voiceV4 enum opusInit=${if (link.stats().opusInitOk) "ok" else "fail"}")
         link.activate(System.currentTimeMillis())
         scheduleTicks()
         thread("play", ::play)
@@ -275,6 +277,12 @@ internal class VoiceV4AndroidMedia(
                 }
                 if (peerVideoOn != null && peerVideo.control(peerVideoOn, obj.optLong("at", 0L))) bvResetWanted.set(true)
                 link.onRemoteCaps(obj, System.currentTimeMillis())
+                // The negotiated codec, logged when it changes (Opus needs both caps): fixed enums only.
+                val codecNow = if (link.opusActive()) 1 else 0
+                if (codecLogged.getAndSet(codecNow) != codecNow) {
+                    Log.i("BeamioVoiceCall", "voiceV4 enum codec=${if (codecNow == 1) "opus" else "bpcm"} " +
+                        "rxSource=${rxSourceName(link.rxSource())}")
+                }
             }
             1 -> {
                 // BV01 (magic checked before queuing) goes to the serial worker and ends here; other payloads fall through
@@ -386,6 +394,12 @@ internal class VoiceV4AndroidMedia(
 
     fun close() {
         if (!closed.compareAndSet(false, true)) return
+        // One summary line per call, read before the Opus object is revoked (counts and fixed enums only).
+        val opus = link.stats()
+        val playout = playoutStats()
+        Log.i("BeamioVoiceCall", "voiceV4 enum hangup codec=${if (opus.usedOpus) "opus" else "bpcm"} " +
+            "rxSource=${rxSourceName(opus.rxSource)} fec=${opus.fec} plc=${opus.plc} " +
+            "interrupt=${playout.interrupt} evict=${playout.evict}")
         // Revoke the Opus object first: late callbacks return nothing after this point.
         link.close()
         // H44: no camera repeat and no peer picture of this call survives it.
@@ -434,6 +448,16 @@ internal class VoiceV4AndroidMedia(
     }
 
     /** Counts of the playout path: times it ran dry, and queued blocks dropped. Not for the audio threads. */
+    /** Fixed log names of the receive source (none, opus, bpcm); never free text. */
+    private fun rxSourceName(source: VoiceV4RxSource): String = when (source) {
+        VoiceV4RxSource.NONE -> "none"
+        VoiceV4RxSource.OPUS -> "opus"
+        VoiceV4RxSource.BPCM -> "bpcm"
+    }
+
+    /** Last codec written to the log: -1 none yet, 0 bpcm, 1 opus. */
+    private val codecLogged = java.util.concurrent.atomic.AtomicInteger(-1)
+
     fun playoutStats(): VoiceV4PlayoutStats =
         VoiceV4PlayoutStats(playoutPacer.underrunCount, incomingAudio.evictedCount)
 
