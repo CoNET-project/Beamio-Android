@@ -31,21 +31,30 @@ class HangupAcceptWiringTest {
     @Test fun hangupMailboxReadsCacheOnlyOnItsThread() {
         val body = fn(main("BeamioNativeVoiceSignaling.kt"), "private fun postHangupToMailbox(")
         assertTrue("hang-up must read the cache", body.contains("BeamioAddressPgp.peek("))
-        assertFalse("hang-up thread must not do a full lookup", body.contains("BeamioAddressPgp.searchKey("))
-        assertTrue("a miss must go to the background sender", body.contains("sendMailboxLater("))
+        assertFalse("the call-thread part must not do a full lookup", body.substringBefore("fullLookup =").contains("searchKey("))
+        assertTrue("a miss goes through CallThreadMailbox", body.contains("CallThreadMailbox.deliver("))
+        assertFalse("the call thread must never sleep", body.contains("Thread.sleep"))
     }
 
     @Test fun f7MailboxReadsCacheOnlyAndDefersTheMiss() {
         val body = fn(main("BeamioNativeVoiceSignaling.kt"), "fun endPeerMailboxAfterRelayLoss(")
         assertTrue(body.contains("BeamioAddressPgp.peek("))
-        assertTrue(body.contains("sendMailboxLater("))
-        assertFalse("F7 thread must not do a full lookup", body.substringBefore("sendMailboxLater(").contains("searchKey("))
+        assertTrue(body.contains("CallThreadMailbox.deliver("))
+        assertFalse("F7 call thread must not do a full lookup", body.substringBefore("fullLookup =").contains("searchKey("))
+        assertFalse("F7 call thread must never sleep", body.contains("Thread.sleep"))
     }
 
     @Test fun laterSendGoesThroughTheGateOnTheDedicatedThread() {
-        val body = fn(main("BeamioNativeVoiceSignaling.kt"), "private fun sendMailboxLater(")
-        assertTrue(body.contains("mailboxLaterGate.offer("))
-        assertTrue(body.contains("submit = { mailboxLater.execute(it) }"))
+        val src = main("BeamioNativeVoiceSignaling.kt")
+        assertTrue(src.contains("submit = { mailboxLater.execute(it) }"))
+        assertTrue(src.contains("gate = mailboxLaterGate"))
+        assertFalse("the old late-send function is gone", src.contains("private fun sendMailboxLater("))
+    }
+
+    @Test fun dialStartsTheSharedDeadlineThatTheListenWaitReads() {
+        assertTrue(fn(main("VoiceV4CalleeRelays.kt"), "fun forCaller(").contains("VoiceV4DialDeadlineRegistry.shared.start(calleeEoa)"))
+        assertTrue(main("VoiceV4HttpPort.kt").contains("VoiceV4DialDeadlineRegistry.shared.getOrStart(peer, budgetMs)"))
+        assertTrue("the call end releases the deadline", main("VoiceV4HttpPort.kt").contains("routing.release()"))
     }
 
     @Test fun listenWaitsForThePeerMailboxBeforeAnyRouteRead() {

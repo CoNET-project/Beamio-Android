@@ -103,4 +103,109 @@ class VoiceV4WaitGatesTest {
         registry.release("0xPEER")
         assertNotSame(first, registry.getOrStart("0xpeer"))
     }
+
+    // ---------- Call-thread delivery: hang-up and F7 (CONFIRM-r3 item 4) ----------
+
+    private class Harness(val clock: Clock = Clock()) {
+        val submitted = mutableListOf<Runnable>()
+        var lookups = 0
+        var sendOnceCalls = 0
+        var sendRetryingCalls = 0
+        val gate = MailboxLaterGate(clock = clock::now)
+        fun submit(r: Runnable) {
+            submitted += r
+        }
+        fun runAll() = submitted.forEach { it.run() }
+    }
+
+    /** hangup_not_delayed_by_dns_failure: the lookup would take 8 s (a DNS stall). The call thread must not run it at all. */
+    @Test fun hangupNotDelayedByDnsFailure() {
+        val h = Harness()
+        val outcome = CallThreadMailbox.deliver(
+            callKey = "hangup|c1|s1", issuedAtMs = 0L, gate = h.gate, submit = h::submit,
+            peek = { null as String? },
+            sendOnce = { h.sendOnceCalls++; true },
+            fullLookup = { h.lookups++; h.clock.t += 8_000L; "keys" }, // a DNS stall, if it ever ran here
+            sendRetrying = { h.sendRetryingCalls++ },
+        )
+        assertEquals(CallThreadMailbox.Outcome.LATER, outcome)
+        assertEquals("call thread returned with fake clock 0", 0L, h.clock.t)
+        assertEquals("zero chain reads on the call thread", 0, h.lookups)
+        assertEquals("nothing sent on the call thread", 0, h.sendOnceCalls)
+        // The background task does the lookup once the call thread is gone.
+        h.runAll()
+        assertEquals(1, h.lookups)
+        assertEquals(1, h.sendRetryingCalls)
+    }
+
+    @Test fun cachedKeysSendOnceOnTheCallThreadWithNoLookupAndNoWait() {
+        val h = Harness()
+        val outcome = CallThreadMailbox.deliver(
+            callKey = "hangup|c1|s1", issuedAtMs = 0L, gate = h.gate, submit = h::submit,
+            peek = { "keys" }, sendOnce = { h.sendOnceCalls++; true },
+            fullLookup = { h.lookups++; "keys" }, sendRetrying = { h.sendRetryingCalls++ },
+        )
+        assertEquals(CallThreadMailbox.Outcome.SENT, outcome)
+        assertEquals(1, h.sendOnceCalls)
+        assertEquals(0, h.lookups)
+        assertTrue(h.submitted.isEmpty())
+        assertEquals(0L, h.clock.t)
+    }
+
+    @Test fun cachedKeysThatFailToSendAreRetriedLaterWithoutALookup() {
+        val h = Harness()
+        val outcome = CallThreadMailbox.deliver(
+            callKey = "hangup|c1|s1", issuedAtMs = 0L, gate = h.gate, submit = h::submit,
+            peek = { "keys" }, sendOnce = { h.sendOnceCalls++; false },
+            fullLookup = { h.lookups++; "keys" }, sendRetrying = { h.sendRetryingCalls++ },
+        )
+        assertEquals(CallThreadMailbox.Outcome.LATER, outcome)
+        h.runAll()
+        assertEquals("the retry uses the cached keys, no lookup", 0, h.lookups)
+        assertEquals(1, h.sendRetryingCalls)
+    }
+
+    @Test fun sameCallIsDeliveredOnlyOnce() {
+        val h = Harness()
+        fun go() = CallThreadMailbox.deliver("hangup|c1|s1", 0L, h.gate, h::submit,
+            peek = { null as String? }, sendOnce = { true }, fullLookup = { h.lookups++; "keys" }, sendRetrying = { h.sendRetryingCalls++ })
+        assertEquals(CallThreadMailbox.Outcome.LATER, go())
+        assertEquals(CallThreadMailbox.Outcome.DROPPED, go())
+        h.runAll()
+        assertEquals(1, h.sendRetryingCalls)
+    }
+
+    @Test fun aFrameMoreThanThirtySecondsOldIsNeverSent() {
+        val h = Harness()
+        CallThreadMailbox.deliver("hangup|c1|s1", 0L, h.gate, h::submit,
+            peek = { null as String? }, sendOnce = { true }, fullLookup = { h.lookups++; "keys" }, sendRetrying = { h.sendRetryingCalls++ })
+        h.clock.t = 30_001L
+        h.runAll()
+        assertEquals("dropped after 30 s, no lookup and no send", 0, h.lookups)
+        assertEquals(0, h.sendRetryingCalls)
+    }
+
+    @Test fun exactlyThirtySecondsIsStillSent() {
+        val h = Harness()
+        CallThreadMailbox.deliver("hangup|c1|s1", 0L, h.gate, h::submit,
+            peek = { null as String? }, sendOnce = { true }, fullLookup = { "keys" }, sendRetrying = { h.sendRetryingCalls++ })
+        h.clock.t = 30_000L
+        h.runAll()
+        assertEquals(1, h.sendRetryingCalls)
+    }
+
+    // ---------- Control and audio uplink: never blocks on a miss (CONFIRM-r3 item 4) ----------
+
+    /** A miss returns null with one prefetch. The function has no lookup parameter at all, so it cannot read the chain. */
+    @Test fun uplinkMissReturnsNullAtOnceAndPrefetchesOnce() {
+        var prefetches = 0
+        assertNull(NonBlockingRoute.peekOrPrefetch(peek = { null as String? }, prefetch = { prefetches++ }))
+        assertEquals(1, prefetches)
+    }
+
+    @Test fun uplinkHitReturnsTheCachedValueWithoutPrefetch() {
+        var prefetches = 0
+        assertEquals("route", NonBlockingRoute.peekOrPrefetch(peek = { "route" }, prefetch = { prefetches++ }))
+        assertEquals(0, prefetches)
+    }
 }

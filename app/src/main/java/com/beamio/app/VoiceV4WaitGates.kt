@@ -65,6 +65,35 @@ internal class VoiceV4DialDeadlineRegistry(private val now: () -> Long) {
 }
 
 /**
+ * Hang-up and F7 mailbox delivery as the call thread runs it. The call thread reads the cache only ([peek]) and sends
+ * a hit once ([sendOnce]). Anything else is handed to [gate]'s task on the submitted thread: the full lookup
+ * ([fullLookup]) and the retried send ([sendRetrying]) happen there, never on the calling thread. A cached key that
+ * fail to send are retried there too, without a lookup. One task per [callKey]; a task older than 30 s is dropped.
+ */
+internal object CallThreadMailbox {
+    enum class Outcome { SENT, LATER, DROPPED }
+
+    fun <K : Any> deliver(
+        callKey: String,
+        issuedAtMs: Long,
+        gate: MailboxLaterGate,
+        submit: (Runnable) -> Unit,
+        peek: () -> K?,
+        sendOnce: (K) -> Boolean,
+        fullLookup: () -> K?,
+        sendRetrying: (K) -> Unit,
+    ): Outcome {
+        val cached = peek()
+        if (cached != null && sendOnce(cached)) return Outcome.SENT
+        val scheduled = gate.offer(callKey, issuedAtMs, submit) {
+            val keys = cached ?: fullLookup() ?: return@offer
+            sendRetrying(keys)
+        }
+        return if (scheduled) Outcome.LATER else Outcome.DROPPED
+    }
+}
+
+/**
  * At most one late task per call key. [offer] returns at once and never runs [job] on the calling thread. [job] runs
  * only on the task that [submit] receives, and only while [clock] is within [maxAgeMs] of [issuedAtMs] at that time.
  */
@@ -84,5 +113,13 @@ internal class MailboxLaterGate(
             job()
         })
         return true
+    }
+}
+
+/** The uplink exclusion route on a control or audio thread: the cached value at once. A miss starts one prefetch and returns null. */
+internal object NonBlockingRoute {
+    fun <T : Any> peekOrPrefetch(peek: () -> T?, prefetch: () -> Unit): T? = peek() ?: run {
+        prefetch()
+        null
     }
 }
