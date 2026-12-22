@@ -16,6 +16,77 @@ import java.nio.charset.StandardCharsets
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import kotlin.random.Random
+
+/** One RPC attempt's outcome: a JSON-RPC hex result, or anything else (HTTP error, 429, JSON-RPC error, bad body, timeout). */
+internal sealed class RpcReply {
+    class Result(val hex: String) : RpcReply()
+    class Failed(val retryAfterMs: Long?) : RpcReply()
+}
+
+/**
+ * Retry and fallback for one read-only eth_call, under one budget of [budgetMs]. The primary RPC gets its first try,
+ * then retries at +1.2 s and +2.3 s from its first failure (covers a ~2 s DNS negative cache). Only then does the
+ * secondary RPC get tries, with a valid Retry-After (capped at [RETRY_AFTER_CAP_MS]) or 1 s and 2 s backoff plus jitter.
+ * Returns null when no RPC gave a hex result in time; a null is never a "no record" answer.
+ */
+internal class AddressPgpRpcPolicy(
+    private val rpcs: List<String>,
+    private val post: (rpc: String, body: String, connectMs: Int, readMs: Int) -> RpcReply,
+    private val now: () -> Long,
+    /** False when the wait was interrupted. */
+    private val pause: (Long) -> Boolean,
+    private val jitterMs: () -> Long,
+    private val budgetMs: Long = BUDGET_MS,
+) {
+    companion object {
+        const val BUDGET_MS = 12_000L
+        val PRIMARY_RETRY_AT_MS = longArrayOf(1_200L, 2_300L)
+        const val SECONDARY_TRIES = 3
+        const val RETRY_AFTER_CAP_MS = 3_000L
+        const val CONNECT_CAP_MS = 4_000
+        const val READ_CAP_MS = 6_000
+        const val MIN_ATTEMPT_MS = 500L
+    }
+
+    fun call(body: String): String? {
+        val deadline = now() + budgetMs
+        val primary = rpcs.firstOrNull() ?: return null
+        var firstFailureAt = -1L
+        for (attempt in 0..PRIMARY_RETRY_AT_MS.size) {
+            if (attempt > 0) {
+                val wait = firstFailureAt + PRIMARY_RETRY_AT_MS[attempt - 1] - now()
+                if (now() + maxOf(wait, 0L) >= deadline - MIN_ATTEMPT_MS) break
+                if (wait > 0L && !pause(wait)) return null
+            }
+            val left = deadline - now()
+            if (left < MIN_ATTEMPT_MS) break
+            when (val reply = post(primary, body, capMs(CONNECT_CAP_MS, left), capMs(READ_CAP_MS, left))) {
+                is RpcReply.Result -> return reply.hex
+                is RpcReply.Failed -> if (firstFailureAt < 0L) firstFailureAt = now()
+            }
+        }
+        val secondary = rpcs.getOrNull(1) ?: return null
+        var retryAfter: Long? = null
+        for (attempt in 0 until SECONDARY_TRIES) {
+            if (attempt > 0) {
+                val wait = retryAfter?.coerceIn(0L, RETRY_AFTER_CAP_MS)
+                    ?: (if (attempt == 1) 1_000L else 2_000L) + jitterMs()
+                if (now() + wait >= deadline - MIN_ATTEMPT_MS) break
+                if (wait > 0L && !pause(wait)) return null
+            }
+            val left = deadline - now()
+            if (left < MIN_ATTEMPT_MS) break
+            when (val reply = post(secondary, body, capMs(CONNECT_CAP_MS, left), capMs(READ_CAP_MS, left))) {
+                is RpcReply.Result -> return reply.hex
+                is RpcReply.Failed -> retryAfter = reply.retryAfterMs
+            }
+        }
+        return null
+    }
+
+    private fun capMs(cap: Int, left: Long): Int = minOf(cap.toLong(), left).toInt()
+}
 
 /**
  * Read-only AddressPGP `searchKey(address)` over CoNET RPC.
@@ -37,6 +108,23 @@ object BeamioAddressPgp {
         val routePgpKeyID: String,
         val routePublicKeyArmored: String,
         val routeOnline: Boolean,
+    )
+
+    /** Retry and fallback policy of one lookup; the clock, pauses and jitter are injected so tests never really wait. */
+    private val rpcPolicy = AddressPgpRpcPolicy(
+        rpcs = RPCS,
+        post = { rpc, body, connectMs, readMs -> postRpc(rpc, body, connectMs, readMs) },
+        now = { SystemClock.elapsedRealtime() },
+        pause = { ms ->
+            try {
+                Thread.sleep(ms)
+                true
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                false
+            }
+        },
+        jitterMs = { Random.nextLong(0L, 250L) },
     )
 
     private val cache = AddressPgpCache<Keys>(
@@ -114,29 +202,35 @@ object BeamioAddressPgp {
                     .put("latest"),
             )
             .toString()
-        for (rpc in RPCS) {
-            var conn: HttpURLConnection? = null
-            try {
-                conn = (BeamioSiEndpoint.openRegistryRpc(rpc) ?: continue).apply {
-                    requestMethod = "POST"
-                    connectTimeout = 12_000
-                    readTimeout = 14_000
-                    doOutput = true
-                    setRequestProperty("Content-Type", "application/json")
-                }
-                OutputStreamWriter(conn.outputStream, StandardCharsets.UTF_8).use { it.write(body) }
-                if (conn.responseCode !in 200..299) continue
-                val text = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
-                val hex = JSONObject(text).optString("result", "")
-                if (hex.startsWith("0x") && hex.length > 2) return hex
-            } catch (e: Exception) {
-                Log.w(TAG, "eth_call failed rpc=$rpc: ${e.message}")
-            } finally {
-                conn?.disconnect()
-            }
-        }
-        return null
+        return rpcPolicy.call(body)
     }
+
+    private fun postRpc(rpc: String, body: String, connectMs: Int, readMs: Int): RpcReply {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (BeamioSiEndpoint.openRegistryRpc(rpc) ?: return RpcReply.Failed(null)).apply {
+                requestMethod = "POST"
+                connectTimeout = connectMs
+                readTimeout = readMs
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+            }
+            OutputStreamWriter(conn.outputStream, StandardCharsets.UTF_8).use { it.write(body) }
+            if (conn.responseCode !in 200..299) return RpcReply.Failed(retryAfterMs(conn))
+            val text = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
+            val hex = JSONObject(text).optString("result", "")
+            if (hex.startsWith("0x") && hex.length > 2) RpcReply.Result(hex) else RpcReply.Failed(null)
+        } catch (e: Exception) {
+            Log.w(TAG, "eth_call failed rpc=$rpc: ${e.message}")
+            RpcReply.Failed(null)
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    /** A Retry-After in whole seconds, as milliseconds; null when absent or not a number. */
+    private fun retryAfterMs(conn: HttpURLConnection): Long? =
+        conn.getHeaderField("Retry-After")?.trim()?.toLongOrNull()?.takeIf { it >= 0L }?.let { it * 1_000L }
 
     private fun decodeMaybeBase64Armor(raw: String): String {
         val trimmed = raw.trim()
