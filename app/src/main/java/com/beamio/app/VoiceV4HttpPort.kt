@@ -30,6 +30,8 @@ internal class VoiceV4HttpPort(
         this(listenerEoa, routing, { kind, payload, _, _ -> onMedia(kind, payload) }, onActive, onTerminal, {}, backoffMs)
 
     interface Routing {
+        /** Waits, bounded, until the peer's mailbox keys are cached. Only ever called on a background worker. Default: no wait. */
+        fun awaitPeerMailbox(budgetMs: Long): Boolean = true
         fun candidates(): List<BeamioVoiceV3.Relay>
         /** Latest current infrastructure candidates after caller exclusions are applied. */
         fun eligibleEntries(exclude: Set<String>): List<BeamioVoiceV3.Relay> = candidates().filter {
@@ -167,6 +169,9 @@ internal class VoiceV4HttpPort(
                         onReady: () -> Unit, onDrop: () -> Unit, onRelayFailed: () -> Unit,
                         onBlob: (ByteArray) -> Unit): Boolean {
         if (closed.get()) return false
+        // CONFIRM-r3 item 3: listen() runs on the call's background worker (MainActivity.voiceV4Worker), never under a lock.
+        // The peer mailbox must be cached before the first pick, or the listen is refused; wait here, bounded to 8 s.
+        routing.awaitPeerMailbox(8_000L)
         val target = handleOf(relay) ?: return false
         synchronized(this) {
             if (closed.get() || sid in workers) return false
@@ -360,6 +365,11 @@ internal class VoiceV4HttpPort(
     private class AndroidRouting(private val app: Context, private val account: String, private val peer: String,
                                  private val callId: String, private val callee: Boolean) : Routing {
         @Volatile private var verifiedPeerMailbox: BeamioAddressPgp.Keys? = null
+
+        override fun awaitPeerMailbox(budgetMs: Long): Boolean =
+            PeerMailboxWait.await(budgetMs, 250L, { System.currentTimeMillis() }, { Thread.sleep(it) },
+                peek = { verifiedPeerMailbox ?: BeamioAddressPgp.peek(peer)?.also { verifiedPeerMailbox = it } },
+                prefetch = { BeamioAddressPgp.prefetch(peer) }) != null
         /** The caller's own group route, read once per transport and kept. Every use is still behind [secrets]' account check. */
         @Volatile private var verifiedOwnRoute: String? = null
         /** The enumerated pick failure is logged at most once per transport. */

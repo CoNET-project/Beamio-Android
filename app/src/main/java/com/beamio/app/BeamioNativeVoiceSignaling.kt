@@ -55,8 +55,7 @@ object BeamioNativeVoiceSignaling {
     private val io = Executors.newSingleThreadExecutor()
     /** Mailbox frames whose keys were not cached: one background thread, never the [io] thread. See [sendMailboxLater]. */
     private val mailboxLater = Executors.newSingleThreadExecutor { task -> Thread(task, "voice-mailbox-later").apply { isDaemon = true } }
-    private val mailboxLaterCalls = HashSet<String>()
-    private const val MAILBOX_LATER_MAX_AGE_MS = 30_000L
+    private val mailboxLaterGate = MailboxLaterGate()
     private val main = Handler(Looper.getMainLooper())
     private val cache = ConcurrentHashMap<String, BeamioVoiceOfferIdentity.ResolvedIdentity>()
     private val inFlightDecline = ConcurrentHashMap.newKeySet<String>()
@@ -518,6 +517,9 @@ object BeamioNativeVoiceSignaling {
             localEoa = localEoa,
             mediaEnabled = false,
         )
+        // Old-style (v3) call setup, not an audio thread: prefetch the peer's keys now, so the uplink exclusion table is cached
+        // before the first control frame. Non-blocking.
+        BeamioAddressPgp.prefetch(peer)
         activeCall.set(active)
         dropDialerCancel(null, null)
         val attachedAt = System.currentTimeMillis()
@@ -1250,7 +1252,7 @@ object BeamioNativeVoiceSignaling {
 
     /**
      * A mailbox frame whose keys were not cached. Returns at once. One background thread then looks the keys up in full
-     * and sends the frame. Once per [callKey]. A frame more than [MAILBOX_LATER_MAX_AGE_MS] after [issuedAtMs] is not sent.
+     * and sends the frame. Once per [callKey]. A frame more than 30 s after [issuedAtMs] is not sent ([MailboxLaterGate]).
      */
     private fun sendMailboxLater(
         app: Context,
@@ -1260,17 +1262,12 @@ object BeamioNativeVoiceSignaling {
         issuedAtMs: Long,
         keys: () -> Pair<String, String>?,
     ) {
-        synchronized(mailboxLaterCalls) { if (!mailboxLaterCalls.add(callKey)) return }
-        mailboxLater.execute {
+        mailboxLaterGate.offer(callKey, issuedAtMs, submit = { mailboxLater.execute(it) }) {
             try {
-                if (System.currentTimeMillis() - issuedAtMs > MAILBOX_LATER_MAX_AGE_MS) {
-                    Log.i(TAG, "mailbox later skipped: too old key=${callKey.take(24)}")
-                    return@execute
-                }
-                val k = keys() ?: return@execute
+                val k = keys() ?: return@offer
                 repeat(2) { attempt ->
                     if (attempt > 0) runCatching { Thread.sleep(600L) }
-                    if (BeamioVoiceV3.postChatMessage(app, text, localEoa, k.first, k.second, noPush = true)) return@execute
+                    if (BeamioVoiceV3.postChatMessage(app, text, localEoa, k.first, k.second, noPush = true)) return@offer
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "mailbox later failed: ${e.javaClass.simpleName}")
