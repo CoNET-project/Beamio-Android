@@ -20,9 +20,18 @@ internal class ColdOfferVerdictGate(
     /** key → expiresAt, in insertion order. */
     private val nonPass = LinkedHashMap<String, Long>()
 
+    /** key → the last verdict recorded for the call, pass included (RULING-H46-android-r3 §二: the accept waits on it). */
+    private val last = LinkedHashMap<String, String>()
+
+    /** The last verdict recorded for this call, or null when none has arrived. */
+    @Synchronized fun lastVerdict(callId: String, sessionId: String): String? = last[key(callId, sessionId)]
+
     /** Records a verdict. Returns true when it is non-pass, so the caller may clear a held slot. A pass removes any block. */
     @Synchronized fun record(callId: String, sessionId: String, verdict: String, now: Long): Boolean {
         val k = key(callId, sessionId)
+        last.remove(k)
+        last[k] = verdict
+        while (last.size > maxEntries) last.remove(last.keys.first())
         if (isPass(verdict)) {
             nonPass.remove(k)
             return false

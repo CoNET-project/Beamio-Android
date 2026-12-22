@@ -176,6 +176,15 @@ internal object DeferredEntryWait {
  * - [KEEP_INTENT]: tapped, and the verdict is unconfirmed. The tap is kept; the accept gate checks again, and the
  *   offer's own deadline ends it locally if the check still fails.
  */
+/** The deadline of a held tap (RULING-H46-android-r3 §二): a kept tap with no pass in time ends explicitly, once. */
+internal object HeldDeadlineAction {
+    enum class Action { NONE, REFUSED_END }
+
+    /** [kept]: an unconfirmed verdict was kept for the tap. [passSeen]: a pass is the last verdict recorded for the call. */
+    fun decide(kept: Boolean, passSeen: Boolean): Action =
+        if (kept && !passSeen) Action.REFUSED_END else Action.NONE
+}
+
 internal object HeldVerdictAction {
     enum class Action { NONE, SILENT_END, REFUSED_END, KEEP_INTENT }
 

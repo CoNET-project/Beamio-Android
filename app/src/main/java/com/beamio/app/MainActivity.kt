@@ -235,7 +235,8 @@ class MainActivity : ComponentActivity() {
             // A tap whose unconfirmed verdict was kept ends explicitly at its deadline: failure text once, no frame (rework item 1).
             val kept = VoiceV4ColdOffer.keptAnswerHeld()
             val body = VoiceV4ColdOffer.takeUnadoptedAnswer(null) ?: return
-            if (kept) {
+            val passSeen = VoiceV4ColdOffer.passSeenFor(body.optString("callId"), body.optString("sessionId"))
+            if (HeldDeadlineAction.decide(kept, passSeen) == HeldDeadlineAction.Action.REFUSED_END) {
                 val activity = activeInstance
                 if (activity != null) activity.runOnUiThread { endRefusedAnswer(context, body) }
                 else endRefusedAnswer(context, body)
@@ -682,7 +683,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private val voiceV4: VoiceV4HostSession by lazy { VoiceV4HostSession(voiceV4Admission, voiceV4Ledger, voiceV4CallerOffer,
-        VoiceV4CalleeAccept(voiceV4Admission, voiceV4Ledger, relays = { offer -> VoiceV4CalleeRelays.forOffer(applicationContext, offer) }),
+        VoiceV4CalleeAccept(voiceV4Admission, voiceV4Ledger, relays = { offer -> VoiceV4CalleeRelays.forOffer(applicationContext, offer) },
+            verdictOf = { callId, sessionId -> VoiceV4ColdOffer.verdictOf(callId, sessionId) }),
         VoiceV4AnswerIntent(voiceV4Ledger,
             BeamioConetChatModule::incomingCallBind, BeamioConetChatModule::incomingCallAuthorizeAnswer,
             BeamioConetChatModule::incomingCallUnbind),

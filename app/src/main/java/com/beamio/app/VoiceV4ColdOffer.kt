@@ -176,6 +176,13 @@ internal object VoiceV4ColdOffer {
     /** True while this call's tapped Answer is held here. The window is not closed under it (PLAN-H46 M1). */
     fun isAnsweredHeld(callId: String, sessionId: String): Boolean = slot.answeredFor(callId, sessionId)
 
+    /** The last verdict of this call (pass included), or null when none has arrived. Read by the accept wait. */
+    fun verdictOf(callId: String, sessionId: String): String? = verdicts.lastVerdict(callId, sessionId)
+
+    /** True when a pass verdict is the last one recorded for this call. Read by the held-tap deadline path. */
+    fun passSeenFor(callId: String, sessionId: String): Boolean =
+        verdicts.lastVerdict(callId, sessionId)?.let { ColdOfferVerdictGate.isPass(it) } == true
+
     /** True when a non-pass verdict is on record for this call, so it must not ring. Read by the host ring path too. */
     fun verdictBlocks(callId: String, sessionId: String, now: Long = System.currentTimeMillis()): Boolean =
         verdicts.blocks(callId, sessionId, now)
