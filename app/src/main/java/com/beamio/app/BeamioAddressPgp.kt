@@ -49,7 +49,7 @@ object BeamioAddressPgp {
      * Runs one request at a time per slot, at most [RPC_THREADS] in flight. A request stuck in DNS cannot be interrupted, so
      * when every slot is taken the next request fails at once instead of queueing.
      */
-    private const val RPC_THREADS = 4
+    private const val RPC_THREADS = 6
     private val rpcExecutor by lazy {
         ThreadPoolExecutor(RPC_THREADS, RPC_THREADS, 30L, TimeUnit.SECONDS, SynchronousQueue<Runnable>()) { task ->
             Thread(task, "address-pgp-rpc").apply { isDaemon = true }
@@ -68,7 +68,7 @@ object BeamioAddressPgp {
             future.get(timeout, TimeUnit.MILLISECONDS)
         } catch (_: TimeoutException) {
             future.cancel(true)
-            RpcReply.Failed(null)
+            RpcReply.Failed(null, timedOut = true)
         } catch (_: Exception) {
             future.cancel(true)
             RpcReply.Failed(null)
@@ -93,7 +93,7 @@ object BeamioAddressPgp {
     )
 
     private val cache = AddressPgpCache<Keys>(
-        load = { eoa -> lookup(eoa, AddressPgpRpcPolicy.Kind.WAIT) },
+        load = { eoa -> lookup(eoa, AddressPgpRpcPolicy.Kind.WAIT, rpcPolicy.deadline(AddressPgpRpcPolicy.Kind.WAIT)) },
         complete = { keys ->
             keys.userPublicKeyArmored.contains("BEGIN PGP PUBLIC KEY") &&
                 keys.routePublicKeyArmored.contains("BEGIN PGP PUBLIC KEY") && keys.routePgpKeyID.isNotBlank()
@@ -107,39 +107,37 @@ object BeamioAddressPgp {
         }.apply { allowCoreThreadTimeOut(true) }
     }
 
-    /**
-     * The published keys of [address], at most ten minutes old (see [AddressPgpCache]). Used to pick and exclude relays.
-     * A failed lookup is null, never an older value. Blocking.
-     */
-    fun searchKey(address: String): Keys? = cache.get(address)
+    /** A new shared deadline for one operation of [kind] (accept, dial). Pass it to every lookup inside that operation. */
+    fun newDeadline(kind: AddressPgpRpcPolicy.Kind): AddressPgpDeadline = rpcPolicy.deadline(kind)
 
     /**
-     * The fresh cached keys only, zero network: null when absent or stale. For hot paths (exclusions, hang-up delivery), which
-     * must never wait on a lookup; a miss is followed by [prefetch].
+     * The published keys of [address], at most ten minutes old (see [AddressPgpCache]), within the shared [deadline] of
+     * [kind]: the lookup takes the remaining time, never a fresh budget. A failed lookup is null, never an older value.
+     * Blocking; never call it on a hang-up, control or audio thread.
+     */
+    fun searchKeyWithin(address: String, kind: AddressPgpRpcPolicy.Kind, deadline: AddressPgpDeadline): Keys? =
+        cache.get(address, source = { eoa -> lookup(eoa, kind, deadline) }, followerWaitMs = deadline.remaining())
+
+    /** Inbound offers and the callee's own route: [searchKeyWithin] with a fresh wait budget. Blocking. */
+    fun searchKey(address: String): Keys? =
+        searchKeyWithin(address, AddressPgpRpcPolicy.Kind.WAIT, newDeadline(AddressPgpRpcPolicy.Kind.WAIT))
+
+    /**
+     * The fresh cached keys only, zero network: null when absent or stale. For hang-up, control and audio threads, which
+     * must never wait on a lookup; a miss is followed by [prefetch] or a deferred full lookup on another thread.
      */
     fun peek(address: String): Keys? = cache.peek(address)
-
-    /**
-     * The fresh cached keys, else one attempt per endpoint within [AddressPgpRpcPolicy.ONCE_BUDGET_MS]. Blocking, and never
-     * longer than that budget, including the wait behind an overlapping lookup.
-     */
-    fun searchKeyOnce(address: String): Keys? =
-        cache.get(address, source = { eoa -> lookup(eoa, AddressPgpRpcPolicy.Kind.ONCE) }, followerWaitMs = AddressPgpRpcPolicy.ONCE_BUDGET_MS)
-
-    /** The fresh cached keys, else the dial budget ([AddressPgpRpcPolicy.DIAL_BUDGET_MS]). For the outgoing offer only. Blocking. */
-    fun searchKeyDial(address: String): Keys? =
-        cache.get(address, source = { eoa -> lookup(eoa, AddressPgpRpcPolicy.Kind.DIAL) }, followerWaitMs = AddressPgpRpcPolicy.DIAL_BUDGET_MS)
 
     /** The keys published now, for a message sealed to them or a comparison with them. Never served from memory. Blocking. */
     fun searchKeyLatest(address: String): Keys? = cache.latest(address)
 
-    /** Looks [address] up in the background so that the next [searchKey] needs no network. Returns at once, never throws. */
+    /** Looks [address] up in the background so that the next [peek] needs no network. Returns at once, never throws. */
     fun prefetch(address: String) = cache.prefetch(address) { prefetcher.execute(it) }
 
-    private fun lookup(eoa: String, kind: AddressPgpRpcPolicy.Kind): Keys? {
+    private fun lookup(eoa: String, kind: AddressPgpRpcPolicy.Kind, deadline: AddressPgpDeadline): Keys? {
         val addrWord = eoa.removePrefix("0x")
         val data = "0x${SELECTOR}000000000000000000000000$addrWord"
-        val hex = ethCall(data, kind) ?: return null
+        val hex = ethCall(data, kind, deadline) ?: return null
         val bytes = hexToBytes(hex.removePrefix("0x")) ?: return null
         if (bytes.size < 32 * 5) return null
         val userId = readString(bytes, 0, 0) ?: return null
@@ -172,7 +170,7 @@ object BeamioAddressPgp {
         return null
     }
 
-    private fun ethCall(data: String, kind: AddressPgpRpcPolicy.Kind): String? {
+    private fun ethCall(data: String, kind: AddressPgpRpcPolicy.Kind, deadline: AddressPgpDeadline): String? {
         val body = JSONObject()
             .put("jsonrpc", "2.0")
             .put("id", 1)
@@ -184,7 +182,7 @@ object BeamioAddressPgp {
                     .put("latest"),
             )
             .toString()
-        return rpcPolicy.call(body, kind)
+        return rpcPolicy.call(body, kind, deadline)
     }
 
     /** One request, bounded by [timeoutMs] on both connect and read. The caller also cancels it on the wall clock. */

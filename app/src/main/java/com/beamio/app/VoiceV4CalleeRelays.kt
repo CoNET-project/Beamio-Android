@@ -84,7 +84,10 @@ internal object VoiceV4CalleeRelays {
             val mailbox = bound.mailboxIp
             if (bound.eoa.trim().lowercase() != canonical) return reject("ACCOUNT_BOUND")
             val calleeRoute = BeamioChatPgpStore.publicRouteForCallee(app, account) ?: return reject("GROUP_MISSING")
-            val callerRoute = BeamioAddressPgp.searchKey(offer.optString("from"))?.routePublicKeyArmored.orEmpty()
+            // PLAN-H46-r4: the accept path's chain read is capped at 8 s in total (dial table 3.5/1.5/3.0), not 12 s.
+            val acceptDeadline = BeamioAddressPgp.newDeadline(AddressPgpRpcPolicy.Kind.DIAL)
+            val callerRoute = BeamioAddressPgp.searchKeyWithin(offer.optString("from"), AddressPgpRpcPolicy.Kind.DIAL, acceptDeadline)
+                ?.routePublicKeyArmored.orEmpty()
             if (callerRoute.isBlank()) return reject("PEER_MISSING")
             val nodes = BeamioVoiceV3.RelayNodes.all()
             // Own basis: the table IPs serving the callee route plus the stored own address when valid (the set selectFor excludes).
@@ -114,7 +117,9 @@ internal object VoiceV4CalleeRelays {
         val ownRoute = BeamioChatPgpStore.publicRouteForCallee(app, callerEoa.trim().lowercase())
         ?: run { Log.i(TAG, "voiceV4 enum offerSub cause=route_own_missing"); return null }
         val secrets = BeamioChatPgpStore.load(app) ?: return null
-        val calleeRoute = BeamioAddressPgp.searchKeyDial(calleeEoa)?.routePublicKeyArmored.orEmpty()
+        val calleeRoute = BeamioAddressPgp.searchKeyWithin(
+            calleeEoa, AddressPgpRpcPolicy.Kind.DIAL, BeamioAddressPgp.newDeadline(AddressPgpRpcPolicy.Kind.DIAL),
+        )?.routePublicKeyArmored.orEmpty()
         if (calleeRoute.isBlank()) {
             Log.i(TAG, "voiceV4 enum offerSub cause=callee_route_missing")
             return null
