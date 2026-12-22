@@ -176,6 +176,39 @@ internal object DeferredEntryWait {
  * - [KEEP_INTENT]: tapped, and the verdict is unconfirmed. The tap is kept; the accept gate checks again, and the
  *   offer's own deadline ends it locally if the check still fails.
  */
+/**
+ * A non-pass verdict for a call the host session already holds (handed over from the cold slot, RULING-H46-B1-r3 R1).
+ * - [KEEP_CONNECTION]: the user tapped Answer. The system connection stays; the SDK re-check decides (not_approved ends it).
+ * - [EXPLICIT_END]: the user tapped Answer and the verdict is a definite mismatch. One explicit end, no frame.
+ * - [QUIET_END]: not tapped. The call is cleared quietly: ring, foreground service, busy state (no frame).
+ * Keyed by the call the caller passes in; another call's verdict never reaches this decision.
+ */
+internal object IncomingVerdictAction {
+    enum class Action { KEEP_CONNECTION, EXPLICIT_END, QUIET_END }
+
+    fun forHandedCall(verdict: String, tapped: Boolean): Action = when {
+        !tapped -> Action.QUIET_END
+        verdict == "deny_mismatch" -> Action.EXPLICIT_END
+        else -> Action.KEEP_CONNECTION
+    }
+}
+
+/** The calls whose cold slot was released to the host session, bounded. Keys are callId|sessionId, exact match only. */
+internal class HandedCalls(private val maxEntries: Int = 64) {
+    private val keys = LinkedHashSet<String>()
+
+    @Synchronized fun add(callId: String, sessionId: String) {
+        val k = key(callId, sessionId)
+        keys.remove(k)
+        keys.add(k)
+        while (keys.size > maxEntries) keys.remove(keys.first())
+    }
+
+    @Synchronized fun contains(callId: String, sessionId: String): Boolean = keys.contains(key(callId, sessionId))
+
+    private fun key(callId: String, sessionId: String) = "$callId|$sessionId"
+}
+
 /** The deadline of a held tap (RULING-H46-android-r3 §二): a kept tap with no pass in time ends explicitly, once. */
 internal object HeldDeadlineAction {
     enum class Action { NONE, REFUSED_END }
@@ -189,8 +222,10 @@ internal object HeldVerdictAction {
     enum class Action { NONE, SILENT_END, REFUSED_END, KEEP_INTENT }
 
     /**
-     * [kept]: an unconfirmed verdict was already kept for this tap. Another non-pass verdict (the re-check failed) ends
-     * the tap explicitly. The offer's deadline does the same when no pass arrives in time (see MainActivity).
+     * [kept]: an unconfirmed verdict was already kept for this tap. The SDK notifies the first unconfirmed verdict only; a
+     * re-check that still fails ends the tap through create's not_approved (explicit end). A second non-pass verdict on a
+     * kept tap is a supplementary entry and ends it explicitly too. The offer's deadline does the same when no pass
+     * arrives in time (see MainActivity).
      */
     fun decide(verdict: String, answered: Boolean, kept: Boolean = false): Action = when {
         verdict.startsWith("pass_") -> Action.NONE

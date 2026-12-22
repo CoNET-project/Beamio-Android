@@ -136,6 +136,7 @@ internal object VoiceV4ColdOffer {
         Thread(task, "voice-v4-inbox").apply { isDaemon = true }
     }
     private val verdicts = ColdOfferVerdictGate()
+    private val handed = HandedCalls()
 
     /** The app context of the last held offer, for the local ends a verdict may trigger. */
     @Volatile private var appContext: Context? = null
@@ -320,6 +321,8 @@ internal object VoiceV4ColdOffer {
                                 // vc202 F: the verified tag is the title (IncomingCallTitle.forCall), so it is not repeated as a labelled line.
                                 BeamioTelecomService.showIncomingCallNotification(app, callId, caller, "", sessionId)
                                 InCallActivity.refreshIdentityIfShowing(callId, sessionId, tag = tag, address = caller)
+                            } else {
+                                android.util.Log.i("BeamioVoiceCall", "Caller tag DROP")
                             }
                         }
                         if (!shown) android.util.Log.i("BeamioVoiceCall", "Caller tag DROP")
@@ -362,7 +365,11 @@ internal object VoiceV4ColdOffer {
      * The host session took this call over: see the slot. The prepared decline stays, because the call is still ringing;
      * it is dropped when the call ends.
      */
-    fun releaseToHost(callId: String, sessionId: String): Boolean? = slot.releaseToHost(callId, sessionId)
+    fun releaseToHost(callId: String, sessionId: String): Boolean? =
+        slot.releaseToHost(callId, sessionId)?.also { handed.add(callId, sessionId) }
+
+    /** True when this exact call's cold slot was released to the host session (RULING-H46-B1-r3 R1). Read-only. */
+    fun handedToHost(callId: String, sessionId: String): Boolean = handed.contains(callId, sessionId)
 
     /** The verified caller of the cold offer for this exact call, or null. */
     fun peerFor(callId: String, sessionId: String): String? = slot.peerFor(callId, sessionId)

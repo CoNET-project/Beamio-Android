@@ -264,6 +264,17 @@ class MainActivity : ComponentActivity() {
          * A tapped answer refused by a definite key mismatch (PLAN-H46 M1): the failure text once, then a quiet local end.
          * No frame is sent to the caller. A host-managed call never reaches here (its slot was released to the host).
          */
+        /** A handed-over call whose tapped answer a mismatch verdict refused: one explicit end, once, no frame (RULING R1). */
+        internal fun endHandedRefused(context: Context, callId: String, sessionId: String) {
+            val activity = activeInstance
+            if (activity == null) {
+                noteSubmittedAnswerFailed(context, callId, sessionId, AnswerFailure.INCOMING_REJECTED.name)
+                BeamioTelecomService.endVoiceV4(context, callId, sessionId)
+                return
+            }
+            activity.runOnUiThread { activity.endAnswerExplicitly(callId, sessionId, AnswerFailure.INCOMING_REJECTED) }
+        }
+
         internal fun endRefusedAnswer(context: Context, body: JSONObject) {
             val callId = body.optString("callId")
             val sessionId = body.optString("sessionId")
@@ -1066,7 +1077,13 @@ class MainActivity : ComponentActivity() {
      * [endAnswerExplicitly] (the existing F7 pre-connect end, see [CallerUnadoptedNotice]).
      */
     private fun endUnadoptedAnswer(account: String?) {
+        // A kept tap ends without a frame, as at its deadline (RULING-H46-B1-r3 item 3).
+        val kept = VoiceV4ColdOffer.keptAnswerHeld()
         val body = VoiceV4ColdOffer.takeUnadoptedAnswer(account) ?: return
+        if (kept) {
+            endRefusedAnswer(applicationContext, body)
+            return
+        }
         endHeldUnadopted(body)
     }
 

@@ -50,14 +50,36 @@ object BeamioNativeChatHooks {
         // A caller key verdict that is not a pass closes this call's incoming window silently.
         // No decline is sent and the SDK is not changed.
         BeamioConetChatModule.callKeyVerdictObserver = { callId, sessionId, _, verdict ->
+            // Read before the cold slot acts on the verdict (RULING-H46-B1-r3 R1): whether this call was tapped, and
+            // whether the host session already holds it.
+            val coldTapped = VoiceV4ColdOffer.isAnsweredHeld(callId, sessionId)
+            val handed = VoiceV4ColdOffer.handedToHost(callId, sessionId)
+            val phase = BeamioTelecomService.answerSubmitGate.phase(AnswerSubmitGate.keyOf(callId, sessionId))
+            val tapped = phase == AnswerSubmitGate.Phase.SUBMITTING || phase == AnswerSubmitGate.Phase.SUBMITTED
             VoiceV4ColdOffer.onKeyVerdict(callId, sessionId, verdict)
             closeIncomingOnKeyVerdict(callId, sessionId, verdict) { c, s ->
-                // A tapped answer is held: its connection is not disconnected here (PLAN-H46 M1).
-                if (VoiceV4ColdOffer.isAnsweredHeld(c, s)) false
-                else BeamioTelecomService.dismissIncomingLocal(app, c, s)
+                when {
+                    handed -> applyHandedVerdict(app, c, s, verdict, tapped)
+                    // A held tap on the cold slot is decided by the slot (PLAN-H46 M1); no connection is touched here.
+                    coldTapped -> false
+                    else -> BeamioTelecomService.dismissIncomingLocal(app, c, s)
+                }
             }
         }
         trackAppForeground(app)
+    }
+
+    /**
+     * A non-pass verdict for a call the host session holds (RULING-H46-B1-r3 R1). A tapped call keeps its connection
+     * while the re-check runs; a definite mismatch ends it once; an untapped call is cleared quietly. No frame is sent.
+     */
+    internal fun applyHandedVerdict(app: Context, callId: String, sessionId: String, verdict: String, tapped: Boolean): Boolean {
+        when (IncomingVerdictAction.forHandedCall(verdict, tapped)) {
+            IncomingVerdictAction.Action.KEEP_CONNECTION -> Unit
+            IncomingVerdictAction.Action.EXPLICIT_END -> MainActivity.endHandedRefused(app, callId, sessionId)
+            IncomingVerdictAction.Action.QUIET_END -> BeamioTelecomService.endVoiceV4(app, callId, sessionId)
+        }
+        return true
     }
 
     /**
