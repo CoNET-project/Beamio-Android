@@ -111,6 +111,16 @@ internal object VoiceV4ColdOffer {
     private val mailbox = java.util.concurrent.Executors.newSingleThreadExecutor { task ->
         Thread(task, "voice-v4-inbox").apply { isDaemon = true }
     }
+    private val verdicts = ColdOfferVerdictGate()
+
+    /** A key verdict from the SDK, before or after this call is held. A non-pass one clears a held slot. */
+    fun onKeyVerdict(callId: String, sessionId: String, verdict: String, now: Long = System.currentTimeMillis()) {
+        if (verdicts.record(callId, sessionId, verdict, now)) slot.clear(callId, sessionId)
+    }
+
+    /** True when a non-pass verdict is on record for this call, so it must not ring. Read by the host ring path too. */
+    fun verdictBlocks(callId: String, sessionId: String, now: Long = System.currentTimeMillis()): Boolean =
+        verdicts.blocks(callId, sessionId, now)
 
     fun observe(context: Context, payload: JSONObject, admission: VoiceV4Admission) {
         val event = payload.optJSONObject("event") ?: return
@@ -157,6 +167,7 @@ internal object VoiceV4ColdOffer {
             BeamioTelecomService.endVoiceV4(app, callId, sessionId)
             return
         }
+        if (verdicts.blocks(callId, sessionId, now)) return
         if (!slot.offer(VoiceV4ColdOfferSlot.body(offer, account), deadline) {
             if (BeamioTelecomService.hasLiveCall() || BeamioTelecomService.hasRingingCall()) return@offer false
             val store = offers ?: VoiceOfferDedupeStore(java.io.File(app.filesDir, "voice_v4_offer_dedupe.json"),
@@ -171,6 +182,10 @@ internal object VoiceV4ColdOffer {
             if (activeAccount != account) {
                 if (!MainActivity.managesVoiceV4(callId, sessionId) && clear(callId, sessionId))
                     BeamioTelecomService.endVoiceV4(app, callId, sessionId)
+                return@post
+            }
+            if (verdicts.blocks(callId, sessionId, System.currentTimeMillis())) {
+                clear(callId, sessionId)
                 return@post
             }
             if (slot.canRing(callId, sessionId, activeAccount, System.currentTimeMillis()) &&

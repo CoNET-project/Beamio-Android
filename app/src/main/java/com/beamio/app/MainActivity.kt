@@ -686,7 +686,8 @@ class MainActivity : ComponentActivity() {
             override fun ring(call: VoiceV4BridgeLedger.Call, peer: String) {
                 mainHandler.post {
                     if (voiceV4.identity(call.callId, call.sessionId) == call && voiceV4Account() == call.eoa &&
-                        !VoiceV4ColdOffer.owns(call.callId, call.sessionId)) {
+                        !VoiceV4ColdOffer.owns(call.callId, call.sessionId) &&
+                        !VoiceV4ColdOffer.verdictBlocks(call.callId, call.sessionId)) {
                         val heldOffer = voiceV4.heldOffer(call.callId, call.sessionId)
                         // The verified peer is written only after the offer is verified and this call is held.
                         VerifiedCallerRegistry.put(call.callId, call.sessionId, peer)

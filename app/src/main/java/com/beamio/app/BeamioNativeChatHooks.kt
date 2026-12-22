@@ -50,6 +50,7 @@ object BeamioNativeChatHooks {
         // A caller key verdict that is not a pass closes this call's incoming window silently.
         // No decline is sent and the SDK is not changed.
         BeamioConetChatModule.callKeyVerdictObserver = { callId, sessionId, _, verdict ->
+            VoiceV4ColdOffer.onKeyVerdict(callId, sessionId, verdict)
             closeIncomingOnKeyVerdict(callId, sessionId, verdict) { c, s ->
                 BeamioTelecomService.dismissIncomingLocal(app, c, s)
             }
