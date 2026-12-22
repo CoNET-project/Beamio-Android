@@ -232,7 +232,15 @@ class MainActivity : ComponentActivity() {
          * Runs even when no activity exists; the call is then ended through the telecom service.
          */
         internal fun endExpiredUnadoptedAnswer(context: Context) {
+            // A tap whose unconfirmed verdict was kept ends explicitly at its deadline: failure text once, no frame (rework item 1).
+            val kept = VoiceV4ColdOffer.keptAnswerHeld()
             val body = VoiceV4ColdOffer.takeUnadoptedAnswer(null) ?: return
+            if (kept) {
+                val activity = activeInstance
+                if (activity != null) activity.runOnUiThread { endRefusedAnswer(context, body) }
+                else endRefusedAnswer(context, body)
+                return
+            }
             val activity = activeInstance
             if (activity == null) {
                 noteSubmittedAnswerFailed(context, body.optString("callId"), body.optString("sessionId"), AnswerFailure.WAIT_EXPIRED.name)

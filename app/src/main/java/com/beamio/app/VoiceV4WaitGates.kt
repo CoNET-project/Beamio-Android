@@ -179,10 +179,15 @@ internal object DeferredEntryWait {
 internal object HeldVerdictAction {
     enum class Action { NONE, SILENT_END, REFUSED_END, KEEP_INTENT }
 
-    fun decide(verdict: String, answered: Boolean): Action = when {
+    /**
+     * [kept]: an unconfirmed verdict was already kept for this tap. Another non-pass verdict (the re-check failed) ends
+     * the tap explicitly. The offer's deadline does the same when no pass arrives in time (see MainActivity).
+     */
+    fun decide(verdict: String, answered: Boolean, kept: Boolean = false): Action = when {
         verdict.startsWith("pass_") -> Action.NONE
         !answered -> Action.SILENT_END
         verdict == "deny_mismatch" -> Action.REFUSED_END
+        kept -> Action.REFUSED_END
         else -> Action.KEEP_INTENT
     }
 }

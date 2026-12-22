@@ -27,7 +27,8 @@ internal class VoiceV4ColdOfferSlot {
             .put("peerAddress", offer.getString("from")).put("to", account).put("offer", offer)
     }
 
-    private data class Pending(val body: JSONObject, val deadline: Long, var answered: Boolean = false, var rung: Boolean = false)
+    private data class Pending(val body: JSONObject, val deadline: Long, var answered: Boolean = false, var rung: Boolean = false,
+                               var kept: Boolean = false)
     private var pending: Pending? = null
 
     @Synchronized fun offer(body: JSONObject, deadline: Long, admit: () -> Boolean): Boolean {
@@ -81,7 +82,18 @@ internal class VoiceV4ColdOfferSlot {
         return true
     }
 
+    /** An unconfirmed verdict was kept for the tapped answer of this exact call (PLAN-H46 rework item 1). */
+    @Synchronized fun markKept(callId: String, sessionId: String) {
+        if (answeredFor(callId, sessionId)) pending?.kept = true
+    }
+
+    /** True when the held tap of any call is one whose unconfirmed verdict was kept. */
+    @Synchronized fun keptNow(): Boolean = pending?.let { it.answered && it.kept } == true
+
     /** True when this exact call is held and its Answer was tapped (not yet adopted). */
+    @Synchronized fun keptFor(callId: String, sessionId: String): Boolean =
+        owns(callId, sessionId) && pending?.kept == true
+
     @Synchronized fun answeredFor(callId: String, sessionId: String): Boolean =
         owns(callId, sessionId) && pending?.answered == true
 
@@ -136,9 +148,12 @@ internal object VoiceV4ColdOffer {
     fun onKeyVerdict(callId: String, sessionId: String, verdict: String, now: Long = System.currentTimeMillis()) {
         if (!verdicts.record(callId, sessionId, verdict, now)) return
         val app = appContext
-        when (HeldVerdictAction.decide(verdict, slot.answeredFor(callId, sessionId))) {
-            HeldVerdictAction.Action.SILENT_END -> if (clear(callId, sessionId) && app != null) {
-                BeamioTelecomService.endVoiceV4(app, callId, sessionId)
+        when (HeldVerdictAction.decide(verdict, slot.answeredFor(callId, sessionId), slot.keptFor(callId, sessionId))) {
+            HeldVerdictAction.Action.SILENT_END -> {
+                // A reported ring is cancelled through its guard (once); an unreported held offer is cleared here.
+                val ring = liveRing
+                if (ring != null && ring.isFor(callId, sessionId) && ring.isReported()) ring.verdictArrived()
+                else if (clear(callId, sessionId) && app != null) BeamioTelecomService.endVoiceV4(app, callId, sessionId)
             }
             HeldVerdictAction.Action.REFUSED_END -> {
                 val body = slot.takeAnswered(callId, sessionId)
@@ -147,9 +162,16 @@ internal object VoiceV4ColdOffer {
                     MainActivity.endRefusedAnswer(app, body)
                 }
             }
-            HeldVerdictAction.Action.KEEP_INTENT, HeldVerdictAction.Action.NONE -> Unit
+            HeldVerdictAction.Action.KEEP_INTENT -> slot.markKept(callId, sessionId)
+            HeldVerdictAction.Action.NONE -> Unit
         }
     }
+
+    /** The ring guard of the offer last reported (or about to be). Only read and written on the main thread and the verdict thread. */
+    @Volatile private var liveRing: ColdRingGuard? = null
+
+    /** True while a tapped answer is held whose unconfirmed verdict was kept (read by the deadline path). */
+    fun keptAnswerHeld(): Boolean = slot.keptNow()
 
     /** True while this call's tapped Answer is held here. The window is not closed under it (PLAN-H46 M1). */
     fun isAnsweredHeld(callId: String, sessionId: String): Boolean = slot.answeredFor(callId, sessionId)
@@ -229,17 +251,20 @@ internal object VoiceV4ColdOffer {
             if (slot.canRing(callId, sessionId, activeAccount, System.currentTimeMillis()) &&
                 !BeamioTelecomService.wasVoiceV4Ended(app, callId, sessionId) &&
                 !BeamioIncomingPushGate.endPushSeen(callId, sessionId)) {
-                // The verified signer of this held call. Written after canRing and the ended/push checks, so a refused
-                // or repeated offer leaves no entry.
-                VerifiedCallerRegistry.put(callId, sessionId, signer)
-                BeamioTelecomService.reportIncoming(app, callId, signer, "", sessionId,
-                    onRingingEntered = { VoiceV4Ringing.sendIfNeeded(app, offer, admission) })
-                slot.markRung(callId, sessionId)
-                // A verdict that landed between the check above and this ring is applied now, not left to ring (PLAN-H46 L1).
-                if (verdicts.blocks(callId, sessionId, System.currentTimeMillis())) {
-                    if (clear(callId, sessionId)) BeamioTelecomService.endVoiceV4(app, callId, sessionId)
-                    return@post
-                }
+                // The ring decision and its order live in ColdRingGuard: report once when no verdict is on record; a
+                // verdict that lands during the report cancels once after it (PLAN-H46 rework item 2).
+                val ring = ColdRingGuard(callId, sessionId,
+                    blocked = { verdicts.blocks(callId, sessionId, System.currentTimeMillis()) },
+                    report = {
+                        // The verified signer of this held call. Written after canRing and the ended/push checks.
+                        VerifiedCallerRegistry.put(callId, sessionId, signer)
+                        BeamioTelecomService.reportIncoming(app, callId, signer, "", sessionId,
+                            onRingingEntered = { VoiceV4Ringing.sendIfNeeded(app, offer, admission) })
+                        slot.markRung(callId, sessionId)
+                    },
+                    cancel = { if (clear(callId, sessionId)) BeamioTelecomService.endVoiceV4(app, callId, sessionId) })
+                liveRing = ring
+                if (!ring.reportIfAllowed()) return@post
                 // The verified caller's published keys are needed at accept to exclude its relays: looked up while it rings.
                 BeamioAddressPgp.prefetch(signer)
                 refreshVerifiedTag(app, callId, sessionId, signer)
@@ -279,19 +304,18 @@ internal object VoiceV4ColdOffer {
                 )
                 when (outcome) {
                     LateCallerTagOutcome.RINGING -> {
-                        // A non-pass verdict on record means this call must not ring again (PLAN-H46 L1).
-                        if (verdicts.blocks(callId, sessionId, System.currentTimeMillis())) {
-                            android.util.Log.i("BeamioVoiceCall", "Caller tag DROP")
-                            return@post
+                        // A late tag re-shows the ring only while no non-pass verdict is on record (PLAN-H46 L1, rework item 2).
+                        val shown = ColdRingGuard(callId, sessionId,
+                            blocked = { verdicts.blocks(callId, sessionId, System.currentTimeMillis()) },
+                            report = {}, cancel = {}).lateTagShown {
+                            if (IncomingCallTitle.adoptVerifiedTag(callId, sessionId, tag, true)) {
+                                android.util.Log.i("BeamioVoiceCall", "Caller tag HIT")
+                                // vc202 F: the verified tag is the title (IncomingCallTitle.forCall), so it is not repeated as a labelled line.
+                                BeamioTelecomService.showIncomingCallNotification(app, callId, caller, "", sessionId)
+                                InCallActivity.refreshIdentityIfShowing(callId, sessionId, tag = tag, address = caller)
+                            }
                         }
-                        if (!IncomingCallTitle.adoptVerifiedTag(callId, sessionId, tag, true)) {
-                            android.util.Log.i("BeamioVoiceCall", "Caller tag DROP")
-                            return@post
-                        }
-                        android.util.Log.i("BeamioVoiceCall", "Caller tag HIT")
-                        // vc202 F: the verified tag is the title (IncomingCallTitle.forCall), so it is not repeated as a labelled line.
-                        BeamioTelecomService.showIncomingCallNotification(app, callId, caller, "", sessionId)
-                        InCallActivity.refreshIdentityIfShowing(callId, sessionId, tag = tag, address = caller)
+                        if (!shown) android.util.Log.i("BeamioVoiceCall", "Caller tag DROP")
                     }
                     LateCallerTagOutcome.ANSWERED -> {
                         // Answered and held: the registry keeps the tag for a page that opens later; the page, if open,

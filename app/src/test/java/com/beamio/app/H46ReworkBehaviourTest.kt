@@ -149,4 +149,60 @@ class H46ReworkBehaviourTest {
         )
         assertEquals(1, sends)
     }
+
+    @Test fun keptTapThenAnotherUnconfirmedVerdictEndsExplicitly() {
+        // The re-check failed while the tap was kept: explicit end (no silent end, no frame).
+        assertEquals(HeldVerdictAction.Action.REFUSED_END, HeldVerdictAction.decide("unconfirmed", answered = true, kept = true))
+        assertEquals(HeldVerdictAction.Action.NONE, HeldVerdictAction.decide("pass_match", answered = true, kept = true))
+    }
+
+    // ---- Item 2: the cold ring decision and its order (ColdRingGuard, called from VoiceV4ColdOffer) ----
+
+    private class Probe {
+        var blockedNow = false
+        var reports = 0
+        var cancels = 0
+        var shows = 0
+        fun guard(onReport: () -> Unit = {}) = ColdRingGuard("call", "sess",
+            blocked = { blockedNow }, report = { reports++; onReport() }, cancel = { cancels++ })
+    }
+
+    @Test fun verdictBeforeReportReportsNothing() {
+        val p = Probe()
+        p.blockedNow = true
+        assertFalse(p.guard().reportIfAllowed())
+        assertEquals(0, p.reports)
+        assertEquals(0, p.cancels)
+    }
+
+    @Test fun reportThenVerdictCancelsOnce() {
+        val p = Probe()
+        val g = p.guard()
+        assertTrue(g.reportIfAllowed())
+        assertEquals(1, p.reports)
+        p.blockedNow = true
+        g.verdictArrived()
+        g.verdictArrived()
+        assertEquals(1, p.cancels)
+    }
+
+    @Test fun verdictDuringReportCancelsAfterReportOnce() {
+        val p = Probe()
+        val g = p.guard(onReport = { p.blockedNow = true })
+        assertFalse(g.reportIfAllowed())
+        assertEquals(1, p.reports)
+        assertEquals(1, p.cancels)
+        g.verdictArrived()
+        assertEquals(1, p.cancels)
+    }
+
+    @Test fun lateTagAfterVerdictDoesNotRingAgain() {
+        val p = Probe()
+        p.blockedNow = true
+        assertFalse(p.guard().lateTagShown { p.shows++ })
+        assertEquals(0, p.shows)
+        p.blockedNow = false
+        assertTrue(p.guard().lateTagShown { p.shows++ })
+        assertEquals(1, p.shows)
+    }
 }
