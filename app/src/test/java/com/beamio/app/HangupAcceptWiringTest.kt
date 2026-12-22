@@ -42,13 +42,23 @@ class HangupAcceptWiringTest {
         assertFalse("F7 thread must not do a full lookup", body.substringBefore("sendMailboxLater(").contains("searchKey("))
     }
 
-    @Test fun laterSendIsOncePerCallAndExpires() {
+    @Test fun laterSendGoesThroughTheGateOnTheDedicatedThread() {
+        val body = fn(main("BeamioNativeVoiceSignaling.kt"), "private fun sendMailboxLater(")
+        assertTrue(body.contains("mailboxLaterGate.offer("))
+        assertTrue(body.contains("submit = { mailboxLater.execute(it) }"))
+    }
+
+    @Test fun listenWaitsForThePeerMailboxBeforeAnyRouteRead() {
+        val src = main("VoiceV4HttpPort.kt")
+        val body = fn(src, "override fun listen(")
+        assertTrue(body.contains("routing.awaitPeerMailbox(8_000L)"))
+        assertTrue("the wait must come before handleOf", body.indexOf("awaitPeerMailbox") < body.indexOf("handleOf(relay)"))
+    }
+
+    @Test fun dialerPrefetchesThePeerBeforeTheActiveCallIsSet() {
         val src = main("BeamioNativeVoiceSignaling.kt")
-        val body = fn(src, "private fun sendMailboxLater(")
-        assertTrue("must dedupe per call", body.contains("mailboxLaterCalls.add(callKey)"))
-        assertTrue("must expire after 30 s", body.contains("MAILBOX_LATER_MAX_AGE_MS"))
-        assertTrue("must run on the dedicated thread, not io", body.contains("mailboxLater.execute"))
-        assertTrue(src.contains("MAILBOX_LATER_MAX_AGE_MS = 30_000L"))
+        val at = src.indexOf("BeamioAddressPgp.prefetch(peer)\n        activeCall.set(active)")
+        assertTrue("prefetch must sit right before activeCall.set", at >= 0)
     }
 
     @Test fun v3UplinkSkipsOnAMissInsteadOfTreatingItAsEmpty() {
