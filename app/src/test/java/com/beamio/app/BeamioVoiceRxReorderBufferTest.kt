@@ -229,12 +229,13 @@ class BeamioVoiceRxReorderBufferTest {
 
     @Test
     fun burstReleaseKeepsEveryHeldFrame() {
-        // One hole filled while eight later frames are held: all nine come out, in order, none dropped.
+        // One hole filled while seven later frames are held (the window of 8 holds at most 7 ahead of the hole;
+        // an eighth would force-skip the hole): all eight come out, in order, none dropped.
         val b = BeamioVoiceRxReorderBuffer()
         b.accept(1L, pcm(1), 0L)
-        for (s in 3L..10L) b.accept(s, pcm(s.toInt()), 0L)
+        for (s in 3L..9L) b.accept(s, pcm(s.toInt()), 0L)
         val released = b.accept(2L, pcm(2), 10L)
-        assertEquals((2L..10L).toList(), released.map { it.first })
+        assertEquals((2L..9L).toList(), released.map { it.first })
         assertEquals(0, b.heldSize)
         assertEquals(0, b.skippedHoles)
     }

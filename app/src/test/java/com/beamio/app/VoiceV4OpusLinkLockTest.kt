@@ -41,6 +41,7 @@ class VoiceV4OpusLinkLockTest {
     private fun negotiatedLink(audio: BlockingAudio): VoiceV4OpusLink {
         val l = VoiceV4OpusLink(call, session, me, peer, { audio }, { 1_000L })
         l.activate(1_000L)
+        l.takeCapsFrames(1_000L) // the first local caps go out before the peer's, as in VoiceV4OpusLinkTest
         l.onRemoteCaps(MediaCaps.build(MediaCaps.Local.androidDefault(), call, session, peer, 1_000L), 1_000L)
         assertTrue(l.opusActive())
         return l
