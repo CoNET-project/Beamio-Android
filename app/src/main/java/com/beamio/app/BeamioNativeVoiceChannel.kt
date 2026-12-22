@@ -797,13 +797,20 @@ object BeamioNativeVoiceChannel {
     }
 
     /** Entry exclusions for v3 frames: both mailboxes and all four relays. */
-    private fun v3UplinkExcludes(active: BeamioNativeVoiceSignaling.ActiveCall, peer: String, own: String?): Set<String> {
+    /**
+     * The entry exclusions for one v3 frame. Null when the peer's route is not cached yet: the frame is then skipped (a
+     * background lookup is started) instead of being chosen with the peer's relay left out. Never a network read here.
+     */
+    private fun v3UplinkExcludes(active: BeamioNativeVoiceSignaling.ActiveCall, peer: String, own: String?): Set<String>? {
         val live = activeRef.get() ?: active
         val v3 = live.v3 ?: return setOfNotNull(own)
         val peerRoute = if (live.role == BeamioNativeVoiceSignaling.Role.CALLEE) {
             live.offer.callerRouteArmored
         } else {
-            BeamioAddressPgp.searchKeyOnce(peer)?.routePublicKeyArmored.orEmpty()
+            BeamioAddressPgp.peek(peer)?.routePublicKeyArmored ?: run {
+                BeamioAddressPgp.prefetch(peer)
+                return null
+            }
         }
         val excludedIps = buildSet {
             own?.let { add(it) }
@@ -840,8 +847,11 @@ object BeamioNativeVoiceChannel {
         val secrets = BeamioChatPgpStore.load(app) ?: return false
         val roster = BeamioNativeVoiceSignaling.rosterOf(secrets)
         val current = activeRef.get()
-        val exclude = if (current != null) v3UplinkExcludes(current, current.peerEoa, secrets.mailboxIp)
-            else setOfNotNull(BeamioSiCipherPost.normalizeIp(secrets.mailboxIp))
+        val exclude: Set<String> = if (current != null) {
+            v3UplinkExcludes(current, current.peerEoa, secrets.mailboxIp) ?: return false
+        } else {
+            setOfNotNull(BeamioSiCipherPost.normalizeIp(secrets.mailboxIp))
+        }
         val entry = pickEntry(roster, exclude) ?: return false
         return postDirect(armor, entry)
     }
@@ -1760,7 +1770,8 @@ object BeamioNativeVoiceChannel {
     ): Pair<String, Set<String>>? {
         val own = BeamioSiCipherPost.normalizeIp(secrets.mailboxIp)
         val v3 = (activeRef.get() ?: active).v3 ?: return null
-        return (v3.peerVoice.relay?.armor.orEmpty()) to v3UplinkExcludes(active, peer, own)
+        val excludes = v3UplinkExcludes(active, peer, own) ?: return null
+        return (v3.peerVoice.relay?.armor.orEmpty()) to excludes
     }
 
     /**
