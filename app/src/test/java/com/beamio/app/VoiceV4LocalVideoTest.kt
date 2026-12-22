@@ -1,5 +1,8 @@
 package com.beamio.app
 
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -66,6 +69,47 @@ class VoiceV4LocalVideoTest {
         s.video.off()
         assertEquals(emptyList<Pair<Boolean, Long>>(), s.sent)
         assertNull(s.video.frame { it })
+    }
+
+    /**
+     * Runs [call] on another thread while a packet thread is parked inside [VoiceV4LocalVideo.frame], as it can be while
+     * it waits for the call runtime. Latches only; every wait is bounded, and a call that waits fails here.
+     */
+    private fun returnsWhileFraming(s: Side, what: String, call: () -> Unit) {
+        val inside = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val returned = CountDownLatch(1)
+        val framing = thread(isDaemon = true) {
+            s.video.frame { inside.countDown(); release.await(10, TimeUnit.SECONDS) }
+        }
+        var calling: Thread? = null
+        try {
+            assertTrue("frame action never ran", inside.await(5, TimeUnit.SECONDS))
+            calling = thread(isDaemon = true) { call(); returned.countDown() }
+            assertTrue("$what waited for the frame in progress", returned.await(2, TimeUnit.SECONDS))
+        } finally {
+            release.countDown()
+            framing.join(5_000)
+            calling?.join(5_000)
+        }
+    }
+
+    /** The close runs on the main thread under the call host's lock: it must not wait for a packet thread. */
+    @Test fun closeReturnsWhileAPacketIsBeingFramed() {
+        val s = Side()
+        returnsWhileFraming(s, "close()") { s.video.close() }
+        s.video.on()
+        s.video.off()
+        s.runPending()
+        assertNull(s.video.frame { it })
+        assertEquals(emptyList<Pair<Boolean, Long>>(), s.sent)
+    }
+
+    @Test fun theCameraThreadCheckDoesNotWaitForAPacket() {
+        val s = Side()
+        var off: Boolean? = null
+        returnsWhileFraming(s, "isOff()") { off = s.video.isOff() }
+        assertEquals(false, off)
     }
 
     @Test fun noVideoPacketIsFramedWhileOff() {

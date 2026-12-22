@@ -80,6 +80,11 @@ class VoiceV4VideoControlWiringTest {
         val pumps = media.substringAfter("private fun pumpVideo()").substringBefore("companion object")
         assertEquals(2, pumps.split("localVideo.frame { captureMs -> runtime.prepareMedia(1,").size - 1)
         assertEquals(2, pumps.split("runtime.prepareMedia(1,").size - 1)
+        // Closing the camera state takes no lock, so what was already framed is refused at the send.
+        val videoPumps = pumps.substringBefore("private fun pumpAudio()")
+        assertEquals(2, videoPumps.split("?.let { send -> { if (!closed.get()) send() } }").size - 1)
+        val close = media.substringAfter("    fun close() {").substringBefore("\n    }\n")
+        assertTrue(close.indexOf("closed.compareAndSet(false, true)") in 0 until close.indexOf("localVideo.close()"))
     }
 
     @Test fun theInCallScreenTellsTheCallWhenItsCameraChanges() {

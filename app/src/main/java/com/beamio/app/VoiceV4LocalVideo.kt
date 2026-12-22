@@ -15,14 +15,18 @@ internal class VoiceV4LocalVideo(
     /** Sends one `voice_video_enable_v1` / `voice_video_disable_v1` with send time [at]. */
     private val send: (enable: Boolean, at: Long) -> Unit,
 ) {
-    private var off = false
-    private var closed = false
+    @Volatile private var off = false
+    @Volatile private var closed = false
     private var generation = 0
     private var controlMs = 0L
     private var offMs = 0L
     private var frameMs = 0L
 
-    @Synchronized fun isOff(): Boolean = off
+    /**
+     * Read without the lock, so the camera thread never waits behind a packet that is being framed. A read that races
+     * [off] costs nothing: [frame] checks [off] again under the lock before anything is stamped.
+     */
+    fun isOff(): Boolean = off
 
     /** The camera is on. Pending repeats of an earlier "off" are dropped. */
     @Synchronized fun on() {
@@ -57,8 +61,13 @@ internal class VoiceV4LocalVideo(
         return action(frameMs)
     }
 
-    @Synchronized fun close() {
+    /**
+     * Takes no lock on purpose. The owner closes on the main thread while it holds the call host's lock, and [frame] holds
+     * this object's lock while it takes the call runtime's lock, whose holder can be waiting for the host: waiting here
+     * would close that circle. Every entry point reads [closed], so nothing new is issued after this returns; what was
+     * already framed is refused by the media's own closed flag, which is set before this is called.
+     */
+    fun close() {
         closed = true
-        generation++
     }
 }
