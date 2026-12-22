@@ -840,6 +840,10 @@ class MainActivity : ComponentActivity() {
                     InCallActivity.finishIfMatching(call.callId, call.sessionId)
                 }
             }
+            override fun answerNotApproved(call: VoiceV4BridgeLedger.Call) {
+                // Same explicit end and connection-failure notice as a failed answer; the page is never handed the call.
+                runOnUiThread { endAnswerExplicitly(call.callId, call.sessionId, AnswerFailure.ANSWER_EMPTY) }
+            }
             override fun declineRelayCheckFailed(offer: org.json.JSONObject) {
                 VoiceV4PreconnectRejects.declineByUser(applicationContext, offer)
                 BeamioTelecomService.endVoiceV4(

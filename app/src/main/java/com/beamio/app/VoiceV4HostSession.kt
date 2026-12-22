@@ -145,6 +145,8 @@ internal class VoiceV4HostSession(
          * Sends I-6 preconnect reject (declined) once; does not ring or cache.
          */
         fun declineRelayCheckFailed(offer: JSONObject) {}
+        /** The native accept could not be built as not approved, and the build's retry found nothing: an explicit end, no page fallback. */
+        fun answerNotApproved(call: VoiceV4BridgeLedger.Call) {}
         /** The incoming offer is verified and ringing. The callee may pre-select its relays now (no accept, no mic, no camera). */
         fun prewarmRelays(offer: JSONObject) {}
         /** The callee of this outgoing call declined, was busy, or timed out; the page is told with [action] (callRejected, callBusy or callTimedOut). */
@@ -480,7 +482,10 @@ internal class VoiceV4HostSession(
         item.nativeAnswer = true
         Log.i(TAG, "voiceV4 enum nativeAnswer state=claimed")
         platform.work {
-            val event = callee.build(item.call, clock()) { current === item && live(item) && answer.authorized(item.call) }
+            var rejected: String? = null
+            val event = callee.build(item.call, clock(), onRejected = { rejected = it }) {
+                current === item && live(item) && answer.authorized(item.call)
+            }
             synchronized(this) {
                 if (current !== item) {
                     VoiceV4CalleeRelays.CallOwnBasis.clear(item.call.callId)
@@ -494,6 +499,11 @@ internal class VoiceV4HostSession(
                     item.nativeAnswer = false
                     item.nativeFailed = true
                     answer.releaseNative(item.call)
+                    if (NativeAnswerFailure.endsExplicitly(rejected)) {
+                        Log.i(TAG, "voiceV4 enum nativeAnswer state=not_approved_end")
+                        platform.answerNotApproved(item.call)
+                        return@synchronized
+                    }
                     Log.i(TAG, "voiceV4 enum nativeAnswer state=page_fallback")
                     replayUnlock()
                     return@synchronized
