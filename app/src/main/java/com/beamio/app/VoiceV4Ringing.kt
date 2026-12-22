@@ -139,7 +139,7 @@ internal object VoiceV4Ringing {
         }
     }
 
-    private fun prepareMaterial(app: Context, offer: JSONObject): VoiceV4RingingMaterial? {
+    internal fun prepareMaterial(app: Context, offer: JSONObject): VoiceV4RingingMaterial? {
         val latch = CountDownLatch(1)
         var material: VoiceV4RingingMaterial? = null
         runCatching {
@@ -152,7 +152,7 @@ internal object VoiceV4Ringing {
         return material
     }
 
-    private fun encrypt(app: Context, plain: String, armor: String): String? {
+    internal fun encrypt(app: Context, plain: String, armor: String): String? {
         val latch = CountDownLatch(1)
         var encrypted: String? = null
         runCatching {
@@ -165,8 +165,9 @@ internal object VoiceV4Ringing {
         return encrypted
     }
 
-    private fun post(app: Context, innerArmor: String, material: VoiceV4RingingMaterial): Boolean {
-        val wake = BeamioNativeVoiceSignaling.acquireUplinkWakeLock(app, "ringing")
+    internal fun post(app: Context, innerArmor: String, material: VoiceV4RingingMaterial,
+                      tag: String = "ringing"): Boolean {
+        val wake = BeamioNativeVoiceSignaling.acquireUplinkWakeLock(app, tag)
         return try {
             BeamioVoiceV3.postChatMessage(
                 app, innerArmor, material.localEoa, material.callerUserPgp, material.callerRoute, noPush = true,

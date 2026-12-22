@@ -154,6 +154,14 @@ internal class VoiceV4HostSession(
          * own deadline came first). The host session has already ended the call; this only announces the failure.
          */
         fun answerUnadopted(call: VoiceV4BridgeLedger.Call) {}
+        /** H43: true when the app is not visible or the device is locked, so the page cannot be waited for. */
+        fun answerNativelyAllowed(): Boolean = false
+        /**
+         * H43: posts the accept built natively to the caller, encrypted to the offer's cv key, at most once per call.
+         * Must not block; [stillValid] is read before every attempt and [done] reports whether the post succeeded.
+         */
+        fun sendAccept(call: VoiceV4BridgeLedger.Call, offer: JSONObject, accept: JSONObject,
+                       stillValid: () -> Boolean, done: (Boolean) -> Unit) = done(false)
     }
 
     companion object {
@@ -174,6 +182,10 @@ internal class VoiceV4HostSession(
         /** The callee's voiceV4AcceptReady, held until both own listens are ready (relay announce §5.2). */
         var pendingAccept: JSONObject? = null
         var constructing = false
+        /** H43: native took this answer over; native alone sends its accept. */
+        @Volatile var nativeAnswer = false
+        /** H43: no accept could be built natively once; the page path keeps this call. */
+        var nativeFailed = false
     }
 
     private class SystemEnd(val delivery: () -> Unit) {
@@ -430,8 +442,45 @@ internal class VoiceV4HostSession(
     @Synchronized fun replayUnlock() {
         val item = current ?: return
         if (!live(item) || answer.authorized(item.call)) return
+        if (item.registered && takeNatively(item)) return
         if (seenOnce(item, "unlockReplay")) Log.i(TAG, "voiceV4 enum unlock result=replayed")
         answer.request(item.call, clock())?.let { platform.event(it.put("action", "incomingCallUnlockRequest")) }
+    }
+
+    /**
+     * H43: the user answered while the app is not visible or the device is locked. When the SDK allows this call and the
+     * accept can actually be built, native answers it without the page. Anything less leaves the page path untouched:
+     * no hang-up and no accept. The application passcode is not read. True when native holds the answer.
+     */
+    private fun takeNatively(item: Running): Boolean {
+        if (item.nativeFailed || !platform.answerNativelyAllowed() || !answer.claimNative(item.call, clock())) return false
+        item.nativeAnswer = true
+        Log.i(TAG, "voiceV4 enum nativeAnswer state=claimed")
+        platform.work {
+            val event = callee.build(item.call, clock()) { current === item && live(item) && answer.authorized(item.call) }
+            synchronized(this) {
+                if (current !== item) {
+                    VoiceV4CalleeRelays.CallOwnBasis.clear(item.call.callId)
+                    return@synchronized
+                }
+                if (!live(item)) {
+                    finish(item, "connection_lost", "native_answer")
+                    return@synchronized
+                }
+                if (event == null) {
+                    item.nativeAnswer = false
+                    item.nativeFailed = true
+                    answer.releaseNative(item.call)
+                    Log.i(TAG, "voiceV4 enum nativeAnswer state=page_fallback")
+                    replayUnlock()
+                    return@synchronized
+                }
+                item.verifiedAccept = event.getJSONObject("accept")
+                item.pendingAccept = event
+                startTransport(item)
+            }
+        }
+        return true
     }
 
     /** S3: unlock requests are re-sent at 1, 3, 6 and 10 s after registration, as iOS 134 does; nothing after that. */
@@ -550,6 +599,16 @@ internal class VoiceV4HostSession(
             }
             "voiceV4AcceptReceived" -> startTransport(item)
         }
+    }
+
+    /**
+     * A page hang-up or dismiss. It applies to a call that is not connected yet, but not to an answer native has taken
+     * over: the page does not hold that call, so its leftover incoming screen must not end it.
+     */
+    @Synchronized fun pageEnd(callId: String, sessionId: String): Boolean {
+        val item = current?.takeIf { owns(callId, sessionId) } ?: return false
+        if (item.nativeAnswer) return true
+        return localEnd(callId, sessionId, beforeConnectOnly = true)
     }
 
     @Synchronized fun localEnd(callId: String, sessionId: String, beforeConnectOnly: Boolean): Boolean {
@@ -699,9 +758,31 @@ internal class VoiceV4HostSession(
                 return
             }
             item.pendingAccept = null
+            if (item.nativeAnswer) {
+                sendNatively(item, event)
+                return
+            }
             Log.i(TAG, "voiceV4 enum accept emit=sent")
             platform.event(event)
         }
+    }
+
+    /**
+     * H43: the accept native built leaves through the host, never through the page. A failed post leaves the call to its
+     * own deadline (the accept may have arrived).
+     */
+    private fun sendNatively(item: Running, event: JSONObject) {
+        val offer = ledger.retainedOffer(item.call) ?: return
+        Log.i(TAG, "voiceV4 enum accept emit=native")
+        platform.sendAccept(item.call, offer, event.getJSONObject("accept"),
+            stillValid = { current === item && live(item) },
+            done = { sent ->
+                synchronized(this) {
+                    // The accept left natively: the answer is adopted, so its end is not reported as unadopted.
+                    if (sent && current === item) item.pageTookOver = true
+                }
+                Log.i(TAG, if (sent) "voiceV4 enum accept native=posted" else "voiceV4 enum accept native=failed")
+            })
     }
 
     private fun scheduleTick(item: Running) {

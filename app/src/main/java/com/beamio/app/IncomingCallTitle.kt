@@ -30,6 +30,16 @@ object IncomingCallTitle {
         return true
     }
 
+    /**
+     * H43 B1: a tag looked up by address. Only the exact verified address of this call adopts it, so a lookup that lands
+     * before the verified-tag refresh titles the call instead of showing up as an unverified claim.
+     */
+    fun adoptLookedUp(callId: String, sessionId: String, address: String, tag: String, stillRinging: Boolean): Boolean {
+        val verified = VerifiedCallerRegistry.addressFor(callId, sessionId)
+        if (verified.isBlank() || !verified.equals(address.trim(), ignoreCase = true)) return false
+        return adoptVerifiedTag(callId, sessionId, tag, stillRinging)
+    }
+
     /** Main title of a ringing call: [forCall], else the reported peer address short form, else [generic]. */
     fun mainTitle(callId: String, sessionId: String, peerAddress: String, generic: String): String =
         forCall(callId, sessionId).ifBlank { title(peerAddress) }.ifBlank { generic }

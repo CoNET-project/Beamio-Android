@@ -18,6 +18,7 @@ internal class VoiceV4AnswerIntent(
         var unlockKind: String? = null,
         var unlockAck: Boolean = false,
         var resumed: Boolean = false,
+        var nativeClaim: Boolean = false,
     )
     private val waiting = HashMap<VoiceV4BridgeLedger.Call, Waiting>()
 
@@ -107,6 +108,27 @@ internal class VoiceV4AnswerIntent(
             authorize(call.callId, call.eoa) != "allow") return null
         item.resumed = true
         return call
+    }
+
+    /**
+     * H43: the user's registered answer is taken over natively (app not visible or device locked). The same SDK
+     * authorization as [resume], with no page step and no passcode reading. One side only: once taken, the page's
+     * resume is refused, and once the page has resumed, this is refused.
+     */
+    @Synchronized fun claimNative(call: VoiceV4BridgeLedger.Call, nowMs: Long): Boolean {
+        val item = waiting[call] ?: return false
+        if (item.resumed || request(call, nowMs) == null || authorize(call.callId, call.eoa) != "allow") return false
+        item.resumed = true
+        item.nativeClaim = true
+        return true
+    }
+
+    /** No accept could be built natively: the page path gets the registered answer back. Only undoes [claimNative]. */
+    @Synchronized fun releaseNative(call: VoiceV4BridgeLedger.Call) {
+        val item = waiting[call] ?: return
+        if (!item.nativeClaim) return
+        item.nativeClaim = false
+        item.resumed = false
     }
 
     @Synchronized fun authorized(call: VoiceV4BridgeLedger.Call): Boolean = waiting[call]?.resumed == true &&

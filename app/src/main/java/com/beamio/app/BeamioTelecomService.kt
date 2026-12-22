@@ -3296,6 +3296,8 @@ class BeamioTelecomService : ConnectionService() {
                 if (lookedUp.isNullOrBlank()) return@Thread
                 incomingRingHandler.post {
                     Log.i(TAG, "Caller BeamioTag resolved")
+                    IncomingCallTitle.adoptLookedUp(callId, sessionId, address, lookedUp,
+                        stillRinging = !incomingActionAlreadySettled(callId, sessionId))
                     listOf(callId, sessionId, aliasCallId)
                         .map { it.trim() }
                         .filter { it.isNotBlank() }

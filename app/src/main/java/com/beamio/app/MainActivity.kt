@@ -840,6 +840,13 @@ class MainActivity : ComponentActivity() {
                     offer.optString("sessionId"),
                 )
             }
+            override fun answerNativelyAllowed(): Boolean = VoiceV4NativeAccept.allowed(uiVisible) {
+                BeamioTelecomService.isDeviceKeyguardLocked(this@MainActivity)
+            }
+            override fun sendAccept(call: VoiceV4BridgeLedger.Call, offer: org.json.JSONObject, accept: org.json.JSONObject,
+                                    stillValid: () -> Boolean, done: (Boolean) -> Unit) {
+                VoiceV4NativeAccept.send(applicationContext, call.eoa, offer, accept, stillValid, done)
+            }
         },
         callerRelays = { eoa, to -> VoiceV4CalleeRelays.forCaller(applicationContext, eoa, to) })
         .also { s -> VoiceV4PeerDecline.handler = { l, f -> s.peerRefusedLine(l, f) } } }
@@ -1075,7 +1082,7 @@ class MainActivity : ComponentActivity() {
     private var callCoverView: ImageView? = null
     private var callCoverGeneration = 0
     /** Between onStart and onStop. */
-    private var uiVisible = false
+    @Volatile private var uiVisible = false
     /** Green return-to-call pill while InCall is minimized (iOS parity). */
     private var inCallReturnPill: View? = null
     private val inCallReturnPillHandler = Handler(Looper.getMainLooper())
@@ -2216,7 +2223,7 @@ class MainActivity : ComponentActivity() {
                 val body = runCatching { JSONObject(json) }.getOrNull() ?: return@runOnUiThread
                 val callId = body.optString("callId")
                 val sessionId = body.optString("sessionId")
-                if (voiceV4.localEnd(callId, sessionId, beforeConnectOnly = true)) return@runOnUiThread
+                if (voiceV4.pageEnd(callId, sessionId)) return@runOnUiThread
                 Log.i(
                     "BeamioVoiceCall",
                     "endSystemCall bridge callIdPresent=${callId.isNotBlank()} " +
@@ -2245,7 +2252,7 @@ class MainActivity : ComponentActivity() {
             val sessionId = body.optString("sessionId").trim()
             if (!VoiceDismissInput.valid(callId, sessionId)) return "bad_request"
             runOnUiThread {
-                if (voiceV4.localEnd(callId, sessionId, beforeConnectOnly = true)) return@runOnUiThread
+                if (voiceV4.pageEnd(callId, sessionId)) return@runOnUiThread
                 BeamioTelecomService.dismissIncomingLocal(this@MainActivity, callId, sessionId)
             }
             return "ok"

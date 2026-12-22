@@ -108,6 +108,40 @@ class IncomingCallTitleTest {
         assertEquals(BeamioVoiceOfferIdentity.shortAddress(addr), IncomingCallTitle.mainTitle(call, sess, addr, generic))
     }
 
+    // H43 B1: the by-address lookup can land before the verified-tag refresh of the same call.
+
+    @Test fun lookupThatLandsFirstBecomesTheTitleNotAClaim() {
+        val call = "h43-d-call"; val sess = "h43-d-sess"
+        VerifiedCallerRegistry.put(call, sess, addr)
+        assertTrue(IncomingCallTitle.adoptLookedUp(call, sess, addr, "@alice", stillRinging = true))
+        assertEquals("@alice", IncomingCallTitle.mainTitle(call, sess, addr, generic))
+        // The notification then passes the same looked-up tag as claimedTag: it must not be labelled.
+        assertNull(IncomingCallTitle.secondary("@alice", VerifiedCallerRegistry.tagFor(call, sess), en))
+        // The verified-tag refresh that arrives afterwards leaves the same title.
+        IncomingCallTitle.adoptVerifiedTag(call, sess, "@alice", stillRinging = true)
+        assertEquals("@alice", IncomingCallTitle.forCall(call, sess))
+        VerifiedCallerRegistry.remove(call, sess)
+    }
+
+    @Test fun lookupForAnotherAddressOrAnUnverifiedOrSettledCallIsNotAdopted() {
+        val call = "h43-e-call"; val sess = "h43-e-sess"
+        assertFalse(IncomingCallTitle.adoptLookedUp(call, sess, addr, "@alice", stillRinging = true))
+        VerifiedCallerRegistry.put(call, sess, addr)
+        val other = "0x2222222222222222222222222222222222222222"
+        assertFalse(IncomingCallTitle.adoptLookedUp(call, sess, other, "@mallory", stillRinging = true))
+        assertFalse(IncomingCallTitle.adoptLookedUp(call, sess, addr, "@alice", stillRinging = false))
+        assertEquals("", VerifiedCallerRegistry.tagFor(call, sess))
+        VerifiedCallerRegistry.remove(call, sess)
+    }
+
+    @Test fun serviceAdoptsTheLookupBeforeItRepaintsTheNotification() {
+        val lookup = File("src/main/java/com/beamio/app/BeamioTelecomService.kt").readText()
+            .substringAfter("private fun scheduleBeamioTagLookup(").substringBefore("private fun fetchBeamioTag(")
+        val adopt = lookup.indexOf("IncomingCallTitle.adoptLookedUp(callId, sessionId, address, lookedUp,")
+        val repaint = lookup.indexOf("showIncomingCallNotification(")
+        assertTrue(adopt >= 0 && repaint > adopt)
+    }
+
     /** Both title entries: the notification labels only real claims; the incoming page keeps the product top line. */
     @Test fun bothEntriesUseTheSharedTitleRule() {
         val page = File("src/main/java/com/beamio/app/IncomingCallActivity.kt").readText()

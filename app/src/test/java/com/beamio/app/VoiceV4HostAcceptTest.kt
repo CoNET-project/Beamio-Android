@@ -16,6 +16,20 @@ class VoiceV4HostAcceptTest {
 
     private class Rig(private val failListen: Boolean = false,
                       private val relayFor: ((JSONObject) -> Pair<String, String>?)? = null) {
+        /**
+         * H43: the SDK readings, never forced. A session that is not ready (cold process, no page init) answers
+         * needs_unlock and not_ready, as chat SDK 0.2.61 does; [signable] false is a ready session that still cannot build.
+         */
+        var sessionReady = true
+        var signable = true
+        var verdictWhenReady = "allow"
+        var nativeAllowed = false
+        var sendResult = true
+        var prepares = 0
+        /** The two fixture sids in turn; a refused prepare restarts the pair (production draws fresh random sids). */
+        private var sidNext = 0
+        val nativeSends = ArrayList<JSONObject>()
+        var stillValid: (() -> Boolean)? = null
         val wire = JSONObject(javaClass.classLoader!!.getResource("voice-v4/vectors/wire/offer-accept.json")!!.readText())
         val offer: JSONObject = wire.getJSONObject("offer")
         val sample: JSONObject = wire.getJSONObject("accept")
@@ -57,13 +71,19 @@ class VoiceV4HostAcceptTest {
 
         private val api = object : VoiceV4CalleeAccept.Api {
             override fun prepare(sid: String): JSONObject {
+                prepares += 1
+                if (!sessionReady || !signable) {
+                    sidNext = 0
+                    return JSONObject().put("ok", false).put("error", "not_ready")
+                }
                 val role = if (sid == sample.getJSONObject("ev").getString("sid")) "ev" else "eV"
                 return JSONObject().put("ok", true).put("channel",
                     JSONObject(sample.getJSONObject(role).toString()).apply { remove("auth") })
             }
             override fun create(offer: JSONObject, ev: JSONObject, eV: JSONObject, evRelay: String, eVRelay: String,
                                 nowMs: Long, notAfter: Long) =
-                JSONObject().put("ok", true).put("accept", sample)
+                if (!sessionReady || !signable) JSONObject().put("ok", false).put("error", "not_ready")
+                else JSONObject().put("ok", true).put("accept", sample)
                     .put("offerSigSha256", VoiceV4AcceptFactory.offerSigSha256(offer))
             override fun forget(sid: String) = Unit
         }
@@ -98,6 +118,13 @@ class VoiceV4HostAcceptTest {
             override fun disconnectTelecom(call: VoiceV4BridgeLedger.Call) = Unit
             override fun later(delayMs: Long, action: () -> Unit) { timers.add(Timer(now + delayMs, timerOrder++, action)) }
             override fun answerUnadopted(call: VoiceV4BridgeLedger.Call) { unadopted.add(call) }
+            override fun answerNativelyAllowed() = nativeAllowed
+            override fun sendAccept(call: VoiceV4BridgeLedger.Call, offer: JSONObject, accept: JSONObject,
+                                    stillValid: () -> Boolean, done: (Boolean) -> Unit) {
+                this@Rig.stillValid = stillValid
+                nativeSends.add(accept)
+                done(sendResult)
+            }
             override fun work(action: () -> Unit) = action()
             override fun finishWork(action: () -> Unit) = action()
             override fun transport(call: VoiceV4BridgeLedger.Call, peer: String, listenerEoa: String, calleeTransport: Boolean, active: () -> Unit,
@@ -113,12 +140,23 @@ class VoiceV4HostAcceptTest {
         val acceptArmors =
             sample.getJSONObject("ev").getString("relayArmor") to sample.getJSONObject("eV").getString("relayArmor")
         val session = VoiceV4HostSession(VoiceV4RelayTestFixtures.admission(), ledger, VoiceV4CallerOffer(VoiceV4RelayTestFixtures.admission(), ledger),
-            VoiceV4CalleeAccept(VoiceV4RelayTestFixtures.admission(), ledger, api, sids.iterator()::next, relayFor ?: { _ -> acceptArmors }),
-            VoiceV4AnswerIntent(ledger, { _, _ -> true }, { _, _ -> "allow" }, {}),
+            VoiceV4CalleeAccept(VoiceV4RelayTestFixtures.admission(), ledger, api, { sids[sidNext++ % sids.size] }, relayFor ?: { _ -> acceptArmors }),
+            VoiceV4AnswerIntent(ledger, { _, _ -> true },
+                { _, _ -> if (sessionReady) verdictWhenReady else "needs_unlock" }, {}),
             platform, { now }, { _, _ -> JSONObject() },
             callerRelays = { _, _ ->
                 offer.getJSONObject("cv").getString("relayArmor") to offer.getJSONObject("cV").getString("relayArmor")
             })
+
+        /** The identity the page would name in a command for the held call. */
+        fun heldId(): JSONObject {
+            val call = session.busyCall()!!
+            return JSONObject().put("eoa", call.eoa).put("callId", call.callId)
+                .put("sessionId", call.sessionId).put("generation", call.generation)
+        }
+
+        fun tap() = session.systemAnswer(offer.getString("callId"), offer.getString("sessionId"))
+        fun bothListens() { listens[0](); listens[1]() }
 
         /** Registers the answer with the host session (ready, incoming, system answer). The page is not resumed yet. */
         fun answerRegistered(): JSONObject {
@@ -498,5 +536,207 @@ class VoiceV4HostAcceptTest {
         assertFalse(rig.session.owns(callId, foreign))
         assertNull(rig.session.identity(callId, foreign))
         assertFalse(rig.session.isActive(callId, foreign))
+    }
+
+    // H43: lock-screen or hidden-app answer. The application passcode is not an input anywhere here.
+
+    @Test fun lockedOrHiddenAnswerIsSentNativelyWithoutThePage() {
+        val rig = Rig()
+        rig.nativeAllowed = true
+        rig.answerRegistered()
+        assertEquals("the page is not asked to resume", 0, rig.unlockRequests())
+        assertEquals(2, rig.listens.size)
+        assertEquals("nothing leaves before both listens", 0, rig.nativeSends.size)
+        rig.bothListens()
+        assertEquals(1, rig.nativeSends.size)
+        assertEquals("voice_call_accept_v1", rig.nativeSends[0].getString("type"))
+        assertEquals("the page gets no accept to send", 0, rig.accepts())
+        assertEquals(listOf(rig.me to true), rig.transportCalls)
+        rig.bothListens()
+        rig.advanceTo(rig.created + 12_000L)
+        assertEquals(1, rig.nativeSends.size)
+        assertEquals(0, rig.unlockRequests())
+        rig.activeCb!!.invoke()
+        assertEquals("active", rig.events.single { it.optString("action") == "voiceV4CallPhase" }.getString("phase"))
+    }
+
+    @Test fun visibleUnlockedAppKeepsThePagePath() {
+        val rig = Rig()
+        val request = rig.answerRegistered()
+        assertEquals(1, rig.unlockRequests())
+        assertEquals(0, rig.prepares)
+        rig.resumePage(request)
+        rig.bothListens()
+        assertEquals(1, rig.accepts())
+        assertEquals(0, rig.nativeSends.size)
+    }
+
+    /** Cold process before the page's init: needs_unlock. No native build, no accept, no hang-up; the page path stays. */
+    @Test fun coldSessionNotReadyTakesThePagePath() {
+        val rig = Rig()
+        rig.sessionReady = false
+        rig.nativeAllowed = true
+        val request = rig.answerRegistered()
+        assertEquals("incomingCallUnlockRequest", request.getString("action"))
+        rig.advanceTo(rig.now + 4_000L)
+        assertEquals(0, rig.prepares)
+        assertEquals(0, rig.nativeSends.size)
+        assertEquals(0, rig.accepts())
+        assertEquals(0, rig.listens.size)
+        assertEquals(emptyList<String>(), rig.terminals())
+        assertNotNull(rig.session.busyCall())
+        rig.sessionReady = true
+        rig.resumePage(request)
+        rig.bothListens()
+        assertEquals(1, rig.accepts())
+        assertEquals(0, rig.nativeSends.size)
+    }
+
+    /** The page's init finishes while the device is still locked: the next replay takes the answer natively. */
+    @Test fun sessionReadyWhileStillLockedIsTakenByTheNextReplay() {
+        val rig = Rig()
+        rig.sessionReady = false
+        rig.nativeAllowed = true
+        rig.answerRegistered()
+        val asked = rig.unlockRequests()
+        rig.sessionReady = true
+        rig.advanceTo(rig.now + 1_000L)
+        rig.bothListens()
+        assertEquals(1, rig.nativeSends.size)
+        assertEquals(0, rig.accepts())
+        assertEquals(asked, rig.unlockRequests())
+    }
+
+    /** Allowed but no accept can be built: the page path gets the answer back; nothing is hung up or sent. */
+    @Test fun acceptNotBuildableFallsBackToThePageWithoutHangUp() {
+        val rig = Rig()
+        rig.signable = false
+        rig.nativeAllowed = true
+        val request = rig.answerRegistered()
+        assertEquals(emptyList<String>(), rig.terminals())
+        assertNotNull(rig.session.busyCall())
+        assertEquals("incomingCallUnlockRequest", request.getString("action"))
+        assertEquals(1, rig.unlockRequests())
+        assertEquals(0, rig.nativeSends.size)
+        assertEquals(0, rig.accepts())
+        val tried = rig.prepares
+        rig.advanceTo(rig.now + 4_000L)
+        assertEquals("one native try per call", tried, rig.prepares)
+        assertEquals(emptyList<String>(), rig.terminals())
+        rig.signable = true
+        rig.resumePage(request)
+        rig.bothListens()
+        assertEquals(1, rig.accepts())
+        assertEquals(0, rig.nativeSends.size)
+    }
+
+    @Test fun deniedAuthorizationIsNeverAnsweredNatively() {
+        val rig = Rig()
+        rig.verdictWhenReady = "deny"
+        rig.nativeAllowed = true
+        rig.answerRegistered()
+        assertEquals(0, rig.prepares)
+        assertEquals(0, rig.listens.size)
+        assertEquals(0, rig.nativeSends.size)
+    }
+
+    @Test fun nativeAnswerIsOneSidedAndSentOnce() {
+        val rig = Rig()
+        rig.nativeAllowed = true
+        rig.answerRegistered()
+        assertFalse("a repeated tap registers nothing", rig.tap())
+        rig.session.replayUnlock()
+        // A page that unlocks anyway still cannot resume an answer native has taken.
+        val id = rig.heldId()
+        assertTrue(rig.session.shown(id))
+        assertTrue(rig.session.bindUnlock(id, 1L, "nativeIdentityCheck"))
+        assertTrue(rig.session.finishUnlock(id, JSONObject().put("type", "ack").put("reqId", 1L)
+            .put("generation", id.getString("generation")).put("ok", true)
+            .put("result", JSONObject().put("match", true).put("eoa", rig.me))))
+        val ack = rig.session.command("voiceV4ResumeAnswer", 2L, id)
+        assertEquals("answer_not_authorized", ack.getString("error"))
+        rig.session.afterAck("voiceV4ResumeAnswer", id, ack)
+        assertEquals(2, rig.listens.size)
+        rig.bothListens()
+        rig.bothListens()
+        assertEquals(1, rig.nativeSends.size)
+        assertEquals(0, rig.accepts())
+        assertEquals(1, rig.transportCalls.size)
+        assertEquals(emptyList<String>(), rig.terminals())
+    }
+
+    @Test fun aPageThatAlreadyResumedKeepsTheAnswerAfterTheScreenLocks() {
+        val rig = Rig()
+        val request = rig.answerRegistered()
+        rig.resumePage(request)
+        rig.nativeAllowed = true
+        rig.session.replayUnlock()
+        rig.advanceTo(rig.now + 10_000L)
+        rig.bothListens()
+        assertEquals(1, rig.accepts())
+        assertEquals(0, rig.nativeSends.size)
+    }
+
+    /** A leftover incoming screen of the page must not end the natively answered call; the native hang-up still does. */
+    @Test fun pageDismissDoesNotEndANativeAnswer() {
+        val rig = Rig()
+        rig.nativeAllowed = true
+        rig.answerRegistered()
+        val callId = rig.offer.getString("callId")
+        val sessionId = rig.offer.getString("sessionId")
+        assertTrue(rig.session.pageEnd(callId, sessionId))
+        assertEquals(emptyList<String>(), rig.terminals())
+        rig.bothListens()
+        assertEquals(1, rig.nativeSends.size)
+        assertTrue(rig.session.localEnd(callId, sessionId, false))
+        assertEquals(listOf("local_hangup"), rig.terminals())
+        assertFalse(rig.stillValid!!.invoke())
+    }
+
+    @Test fun pageDismissStillEndsAPagePathAnswer() {
+        val rig = Rig()
+        rig.answerRegistered()
+        assertTrue(rig.session.pageEnd(rig.offer.getString("callId"), rig.offer.getString("sessionId")))
+        assertEquals(listOf("local_hangup"), rig.terminals())
+    }
+
+    @Test fun failedNativePostLeavesTheCallToItsDeadline() {
+        val rig = Rig()
+        rig.nativeAllowed = true
+        rig.sendResult = false
+        rig.answerRegistered()
+        rig.bothListens()
+        assertEquals(emptyList<String>(), rig.terminals())
+        rig.advanceTo(rig.created + 60_000L)
+        assertEquals(listOf("connection_lost"), rig.terminals())
+        assertEquals(1, rig.unadopted.size)
+        assertEquals(0, rig.accepts())
+    }
+
+    @Test fun postedNativeAnswerIsAdoptedAtTheDeadline() {
+        val rig = Rig()
+        rig.nativeAllowed = true
+        rig.answerRegistered()
+        rig.bothListens()
+        rig.advanceTo(rig.created + 60_000L)
+        assertEquals(listOf("connection_lost"), rig.terminals())
+        assertEquals(0, rig.unadopted.size)
+    }
+
+    /** No passcode reading in the native answer path: set, unset, locked, unlocked and unknown are one and the same. */
+    @Test fun nativeAnswerPathReadsNoPasscodeState() {
+        fun code(name: String) = java.io.File("src/main/java/com/beamio/app/$name").readLines()
+            .filterNot { val t = it.trim(); t.startsWith("*") || t.startsWith("/*") || t.startsWith("//") }
+            .joinToString("\n")
+        for (name in listOf("VoiceV4HostSession.kt", "VoiceV4AnswerIntent.kt", "VoiceV4NativeAccept.kt")) {
+            assertFalse(name, code(name).contains("passcode", ignoreCase = true))
+        }
+        val main = code("MainActivity.kt")
+        val wiring = main.substringAfter("override fun answerNativelyAllowed()").substringBefore("callerRelays =")
+        assertTrue(wiring.contains("VoiceV4NativeAccept.allowed(uiVisible)"))
+        assertTrue(wiring.contains("isDeviceKeyguardLocked"))
+        assertFalse(wiring.contains("passcode", ignoreCase = true))
+        assertEquals("both page endings go through the guarded entry", 2,
+            Regex("voiceV4\\.pageEnd\\(callId, sessionId\\)").findAll(main).count())
     }
 }
