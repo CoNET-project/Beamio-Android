@@ -167,9 +167,11 @@ internal class VoiceV4HostSession(
     companion object {
         /** iOS 134: unlock requests are re-sent at these offsets after registration (1, 3, 6, 10 s). */
         private val UNLOCK_REPLAY_AT_MS = longArrayOf(1_000L, 3_000L, 6_000L, 10_000L)
+        /** H43 R1: how long a cancel after a local end waits for the caller's own end line. */
+        private const val CALLER_END_GRACE_MS = 1_000L
     }
 
-    private class Running(val call: VoiceV4BridgeLedger.Call, val deadline: Long) {
+    private class Running(val call: VoiceV4BridgeLedger.Call, val deadline: Long, val caller: String) {
         @Volatile var systemStarted = false
         @Volatile var active = false
         /** Set once the answer is registered with the answer intent; the page-takeover wait starts here. */
@@ -186,6 +188,10 @@ internal class VoiceV4HostSession(
         @Volatile var nativeAnswer = false
         /** H43: no accept could be built natively once; the page path keeps this call. */
         var nativeFailed = false
+        /** H43 R1: the native accept was handed to the sender; the page then sends no pre-connect cancel. */
+        @Volatile var nativeAcceptOut = false
+        /** H43 R1: the caller's own verified voice_end_v1 was seen, so none is sent back. */
+        var callerEnded = false
     }
 
     private class SystemEnd(val delivery: () -> Unit) {
@@ -193,6 +199,8 @@ internal class VoiceV4HostSession(
     }
 
     @Volatile private var current: Running? = null
+    /** H43 R1: the ended call whose cancel is still waiting out [CALLER_END_GRACE_MS]. */
+    private var heldCancel: Running? = null
     /** S6: each milestone literal is logged at most once per call; the marks of a call are removed when it finishes. */
     private val enumSeen: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private fun seenOnce(item: Running, mark: String): Boolean = enumSeen.add(item.call.callId + "|" + mark)
@@ -388,6 +396,7 @@ internal class VoiceV4HostSession(
      */
     @Synchronized fun peerRefusedLine(line: String, from: String,
                                       api: (String, String) -> JSONObject = VoiceV4Keys.shared::decryptInner): Boolean {
+        noteCallerEnd(line, from)
         val item = current ?: return false
         val offer = ledger.retainedOffer(item.call) ?: return false
         val action = VoiceV4OutgoingRefusal.decide(line, from, offer, item.call.callId, item.call.sessionId, item.call.eoa,
@@ -397,8 +406,22 @@ internal class VoiceV4HostSession(
         return true
     }
 
+    /**
+     * H43 R1: every chat line reaches [peerRefusedLine]. The caller's verified voice_end_v1 for a natively answered call
+     * that is not active marks it, so no cancel goes back. Nothing is ended here; the shell's own peer-end path does that.
+     */
+    private fun noteCallerEnd(line: String, from: String) {
+        for (item in listOfNotNull(current, heldCancel)) {
+            if (item.active || !item.nativeAnswer || item.caller != from.trim().lowercase()) continue
+            val inner = VoiceSignalTrust.verifiedInner(line, from) ?: return
+            if (inner.optString("type") == "voice_end_v1" && inner.optString("callId") == item.call.callId &&
+                inner.optString("sessionId") == item.call.sessionId) item.callerEnded = true
+        }
+    }
+
     private fun retain(call: VoiceV4BridgeLedger.Call, offer: JSONObject): Running {
-        val item = Running(call, minOf(offer.getLong("expiresAt"), offer.getLong("createdAt") + 60_000L))
+        val item = Running(call, minOf(offer.getLong("expiresAt"), offer.getLong("createdAt") + 60_000L),
+            offer.optString("from").lowercase())
         current = item
         platform.later((item.deadline - clock()).coerceAtLeast(0)) {
             synchronized(this) {
@@ -774,6 +797,7 @@ internal class VoiceV4HostSession(
     private fun sendNatively(item: Running, event: JSONObject) {
         val offer = ledger.retainedOffer(item.call) ?: return
         Log.i(TAG, "voiceV4 enum accept emit=native")
+        item.nativeAcceptOut = true
         platform.sendAccept(item.call, offer, event.getJSONObject("accept"),
             stillValid = { current === item && live(item) },
             done = { sent ->
@@ -801,6 +825,10 @@ internal class VoiceV4HostSession(
         (item.active || clock() < item.deadline) && platform.account() == item.call.eoa && ledger.retainedOffer(item.call) != null
 
     private fun finish(item: Running, cause: String, site: String, notify: Boolean = true, delivery: (() -> Unit)? = null) {
+        // H43 R1: after a native accept the page has sent nothing, so a hang-up or a loss before active is told to the
+        // caller from here. The offer is read before the call turns terminal. notify=false (logout, teardown) sends none.
+        val cancelOffer = if (current === item && notify && item.nativeAcceptOut && !item.active &&
+            (cause == "local_hangup" || cause == "connection_lost")) ledger.retainedOffer(item.call) else null
         if (current !== item || !ledger.terminal(item.call, cause)) return
         when (cause) {
             "local_hangup" -> Log.i(TAG, "voiceV4 enum finish cause=local_hangup")
@@ -814,6 +842,7 @@ internal class VoiceV4HostSession(
         terminalCall = item.call
         current = null
         answer.end(item.call)
+        if (cancelOffer != null) cancelCaller(item, cancelOffer, cause)
         val stopped = {
             if (notify) platform.event(binding(item.call, "voiceV4Terminal").put("cause", cause))
             platform.finishWork {
@@ -825,6 +854,30 @@ internal class VoiceV4HostSession(
             }
         }
         if (item.systemEnd?.stopped == true) stopped() else stopLocal(item.call, stopped)
+    }
+
+    /**
+     * H43 R1: the existing pre-connect end ([Platform.endPeerMailbox], voice_end_v1), once, off the host lock. A local end
+     * is also how the shell closes a call the caller ended, and that end line may be handled just after: the send waits
+     * [CALLER_END_GRACE_MS] for it.
+     */
+    private fun cancelCaller(item: Running, offer: JSONObject, cause: String) {
+        val send = {
+            if (!item.callerEnded && platform.account() == item.call.eoa) platform.work {
+                platform.endPeerMailbox(item.call, offer.getString("from"), offer)
+            }
+        }
+        if (cause != "local_hangup") {
+            send()
+            return
+        }
+        heldCancel = item
+        platform.later(CALLER_END_GRACE_MS) {
+            synchronized(this) {
+                if (heldCancel === item) heldCancel = null
+                send()
+            }
+        }
     }
 
     private fun stopLocal(call: VoiceV4BridgeLedger.Call, stopped: () -> Unit) {

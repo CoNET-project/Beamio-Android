@@ -25,6 +25,10 @@ class VoiceV4HostAcceptTest {
         var verdictWhenReady = "allow"
         var nativeAllowed = false
         var sendResult = true
+        /** H43 R1: the account signed out or changed. */
+        var signedOut = false
+        /** Recorded pre-connect ends the host sent: peer, callId, sessionId. */
+        val mailboxEnds = ArrayList<List<String>>()
         var prepares = 0
         /** The two fixture sids in turn; a refused prepare restarts the pair (production draws fresh random sids). */
         private var sidNext = 0
@@ -105,7 +109,10 @@ class VoiceV4HostAcceptTest {
             override fun close() = Unit
         }
         private val platform = object : VoiceV4HostSession.Platform {
-            override fun account() = me
+            override fun account() = if (signedOut) null else me
+            override fun endPeerMailbox(call: VoiceV4BridgeLedger.Call, peer: String, offer: JSONObject) {
+                mailboxEnds.add(listOf(peer, offer.getString("callId"), offer.getString("sessionId")))
+            }
             override fun event(body: JSONObject) { events.add(body) }
             override fun markActive(call: VoiceV4BridgeLedger.Call) { marks.add("active:" + call.callId) }
             override fun markEnded(call: VoiceV4BridgeLedger.Call) { marks.add("ended:" + call.callId) }
@@ -188,6 +195,30 @@ class VoiceV4HostAcceptTest {
         fun accepts() = events.count { it.optString("action") == "voiceV4AcceptReady" }
         fun terminals() = events.filter { it.optString("action") == "voiceV4Terminal" }.map { it.getString("cause") }
         fun unlockRequests() = events.count { it.optString("action") == "incomingCallUnlockRequest" }
+
+        /** H43 R1: a natively answered call whose accept was handed to the sender, not active yet. */
+        fun nativelyAnswered() {
+            nativeAllowed = true
+            answerRegistered()
+            bothListens()
+            check(nativeSends.size == 1)
+        }
+
+        /** The native screen's hang-up and the shell's end of a call both arrive here. */
+        fun hangUp() = session.localEnd(offer.getString("callId"), offer.getString("sessionId"), false)
+
+        fun expectedEnd() = listOf(listOf(offer.getString("from"), offer.getString("callId"), offer.getString("sessionId")))
+
+        /** The caller's signed voice_end_v1 chat line, as the chat observer hands it to the host. */
+        fun callerEndLine(callId: String = offer.getString("callId"), signer: String = "11".repeat(32)) {
+            val from = offer.getString("from").lowercase()
+            val inner = JSONObject().put("type", "voice_end_v1").put("proto", 4).put("callId", callId)
+                .put("sessionId", offer.getString("sessionId")).put("from", from).put("to", me)
+                .put("createdAt", now).put("timestamp", now).put("expiresAt", offer.getLong("expiresAt")).toString()
+            val line = JSONObject().put("text", inner).put("from", from)
+                .put("signMessage", BeamioNativeEthSigner.signEip191(signer, inner)!!).toString()
+            session.peerRefusedLine(line, from) { _, _ -> JSONObject() }
+        }
 
     }
 
@@ -738,5 +769,109 @@ class VoiceV4HostAcceptTest {
         assertFalse(wiring.contains("passcode", ignoreCase = true))
         assertEquals("both page endings go through the guarded entry", 2,
             Regex("voiceV4\\.pageEnd\\(callId, sessionId\\)").findAll(main).count())
+    }
+    /** H43 R1: the page never sent the accept, so it sends no cancel either; the host tells the caller, once. */
+    @Test fun nativeHangUpBeforeActiveTellsTheCallerOnce() {
+        val rig = Rig()
+        rig.nativelyAnswered()
+        rig.hangUp()
+        rig.hangUp()
+        rig.advanceTo(rig.now + 1_000L)
+        assertEquals(listOf("local_hangup"), rig.terminals())
+        assertEquals(rig.expectedEnd(), rig.mailboxEnds)
+        rig.advanceTo(rig.created + 70_000L)
+        assertEquals(rig.expectedEnd(), rig.mailboxEnds)
+    }
+
+    @Test fun nativeConnectionLossBeforeActiveTellsTheCallerOnce() {
+        val rig = Rig()
+        rig.nativelyAnswered()
+        rig.terminalCb!!.invoke("connection_lost")
+        rig.terminalCb!!.invoke("connection_lost")
+        assertEquals(listOf("connection_lost"), rig.terminals())
+        assertEquals(rig.expectedEnd(), rig.mailboxEnds)
+    }
+
+    /** A post that reported failure may still have arrived, and a caller it did not reach is still ringing. */
+    @Test fun nativeAcceptThatDidNotPostStillTellsTheCallerAtTheDeadline() {
+        val rig = Rig()
+        rig.sendResult = false
+        rig.nativelyAnswered()
+        rig.advanceTo(rig.created + 60_000L)
+        assertEquals(listOf("connection_lost"), rig.terminals())
+        assertEquals(rig.expectedEnd(), rig.mailboxEnds)
+    }
+
+    @Test fun nativeHangUpAfterActiveSendsNoCancel() {
+        val rig = Rig()
+        rig.nativelyAnswered()
+        rig.activeCb!!.invoke()
+        rig.hangUp()
+        rig.advanceTo(rig.now + 5_000L)
+        assertEquals(listOf("local_hangup"), rig.terminals())
+        assertEquals(emptyList<List<String>>(), rig.mailboxEnds)
+    }
+
+    @Test fun pagePathLeavesTheCancelToThePage() {
+        val rig = Rig()
+        rig.answerAndResume()
+        rig.bothListens()
+        assertEquals(1, rig.accepts())
+        rig.hangUp()
+        rig.advanceTo(rig.now + 5_000L)
+        assertEquals(listOf("local_hangup"), rig.terminals())
+        assertEquals(emptyList<List<String>>(), rig.mailboxEnds)
+    }
+
+    @Test fun logoutOrAccountChangeSendsNoCancel() {
+        val teardown = Rig()
+        teardown.nativelyAnswered()
+        teardown.session.invalidate()
+        teardown.advanceTo(teardown.now + 5_000L)
+        assertNull(teardown.session.busyCall())
+        assertEquals(emptyList<List<String>>(), teardown.mailboxEnds)
+
+        val switched = Rig()
+        switched.nativelyAnswered()
+        switched.hangUp()
+        switched.signedOut = true
+        switched.advanceTo(switched.now + 5_000L)
+        assertEquals(emptyList<List<String>>(), switched.mailboxEnds)
+    }
+
+    /** The shell closes a call the caller ended through the same local end; that caller gets nothing back. */
+    @Test fun callerThatEndedFirstGetsNothingBack() {
+        val lineFirst = Rig()
+        lineFirst.nativelyAnswered()
+        lineFirst.callerEndLine()
+        assertNotNull("the line alone ends nothing", lineFirst.session.busyCall())
+        lineFirst.hangUp()
+        lineFirst.advanceTo(lineFirst.now + 5_000L)
+        assertEquals(emptyList<List<String>>(), lineFirst.mailboxEnds)
+
+        val endFirst = Rig()
+        endFirst.nativelyAnswered()
+        endFirst.hangUp()
+        endFirst.callerEndLine()
+        endFirst.advanceTo(endFirst.now + 5_000L)
+        assertEquals(emptyList<List<String>>(), endFirst.mailboxEnds)
+
+        val verifiedPeerEnd = Rig()
+        verifiedPeerEnd.nativelyAnswered()
+        verifiedPeerEnd.terminalCb!!.invoke("authenticated_peer_end")
+        verifiedPeerEnd.advanceTo(verifiedPeerEnd.now + 5_000L)
+        assertEquals(listOf("authenticated_peer_end"), verifiedPeerEnd.terminals())
+        assertEquals(emptyList<List<String>>(), verifiedPeerEnd.mailboxEnds)
+    }
+
+    /** Only the caller's own signed end of this call holds the cancel back. */
+    @Test fun foreignEndLineDoesNotHoldTheCancel() {
+        val rig = Rig()
+        rig.nativelyAnswered()
+        rig.callerEndLine(callId = "another-call")
+        rig.callerEndLine(signer = "33".repeat(32))
+        rig.hangUp()
+        rig.advanceTo(rig.now + 1_000L)
+        assertEquals(rig.expectedEnd(), rig.mailboxEnds)
     }
 }
