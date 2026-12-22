@@ -387,9 +387,9 @@ internal class VoiceV4HttpPort(
                 logPick(PickCause.OWN_BASIS_MISSING)
                 return null
             }
-            val peerMailbox = verifiedPeerMailbox ?: synchronized(this) {
-                verifiedPeerMailbox ?: BeamioAddressPgp.searchKey(peer)?.also { verifiedPeerMailbox = it }
-            } ?: run {
+            // No network under this lock: the fresh cached keys only. A miss starts a background lookup for the next pick.
+            val peerMailbox = verifiedPeerMailbox ?: BeamioAddressPgp.peek(peer)?.also { verifiedPeerMailbox = it } ?: run {
+                BeamioAddressPgp.prefetch(peer)
                 logPick(PickCause.PEER_MAILBOX_MISSING)
                 return null
             }

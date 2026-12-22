@@ -803,7 +803,7 @@ object BeamioNativeVoiceChannel {
         val peerRoute = if (live.role == BeamioNativeVoiceSignaling.Role.CALLEE) {
             live.offer.callerRouteArmored
         } else {
-            BeamioAddressPgp.searchKey(peer)?.routePublicKeyArmored.orEmpty()
+            BeamioAddressPgp.searchKeyOnce(peer)?.routePublicKeyArmored.orEmpty()
         }
         val excludedIps = buildSet {
             own?.let { add(it) }

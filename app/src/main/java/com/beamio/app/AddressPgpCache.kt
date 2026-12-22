@@ -2,6 +2,7 @@ package com.beamio.app
 
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.TimeUnit
 
 /**
  * In-memory results of a public per-address lookup. A value is served for less than [ttlMs] after its lookup started,
@@ -19,6 +20,8 @@ internal class AddressPgpCache<V : Any>(
     companion object {
         const val TTL_MS = 600_000L
         const val MAX_ENTRIES = 32
+        /** Longest a joining caller waits for another caller's lookup; a single lookup runs to its own budget. */
+        const val FOLLOWER_WAIT_MS = 12_000L
         private val ADDRESS = Regex("^0x[0-9a-f]{40}$")
 
         /** The one key form: trimmed lower case, or null when it is not an address. */
@@ -36,8 +39,11 @@ internal class AddressPgpCache<V : Any>(
     private val flights = HashMap<String, Flight<V>>()
     private val queued = HashSet<String>()
 
-    /** The fresh value, or the result of one lookup. Blocking; never call it on the main thread. */
-    fun get(address: String): V? {
+    /**
+     * The fresh value, or the result of one lookup. Blocking; never call it on the main thread. A caller that joins a lookup
+     * already in flight waits at most [followerWaitMs] and then gets null, never the other caller's longer wait.
+     */
+    fun get(address: String, source: ((String) -> V?)? = null, followerWaitMs: Long = FOLLOWER_WAIT_MS): V? {
         val key = keyOf(address) ?: return null
         var owner = false
         val flight = synchronized(lock) {
@@ -46,15 +52,14 @@ internal class AddressPgpCache<V : Any>(
         }
         if (!owner) {
             return try {
-                flight.done.await()
-                flight.value
+                if (flight.done.await(followerWaitMs, TimeUnit.MILLISECONDS)) flight.value else null
             } catch (_: InterruptedException) {
                 Thread.currentThread().interrupt()
                 null
             }
         }
         try {
-            flight.value = loadAndStore(key)
+            flight.value = loadAndStore(key, source ?: load)
             return flight.value
         } finally {
             synchronized(lock) { flights.remove(key) }
@@ -62,8 +67,14 @@ internal class AddressPgpCache<V : Any>(
         }
     }
 
+    /** The fresh stored value only. Never asks the source. */
+    fun peek(address: String): V? {
+        val key = keyOf(address) ?: return null
+        return synchronized(lock) { freshLocked(key) }
+    }
+
     /** Always asks the source. A complete result also refreshes the stored one. Blocking. */
-    fun latest(address: String): V? = keyOf(address)?.let { loadAndStore(it) }
+    fun latest(address: String): V? = keyOf(address)?.let { loadAndStore(it, load) }
 
     /**
      * Fills the cache ahead of need through [execute]. It returns at once and never throws. Nothing is queued when a
@@ -91,9 +102,9 @@ internal class AddressPgpCache<V : Any>(
         return null
     }
 
-    private fun loadAndStore(key: String): V? {
+    private fun loadAndStore(key: String, source: (String) -> V?): V? {
         val startedAt = clock()
-        val value = load(key) ?: return null
+        val value = source(key) ?: return null
         if (complete(value)) synchronized(lock) {
             // A slow older lookup never replaces the result of a later one.
             val stored = entries[key]

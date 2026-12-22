@@ -114,7 +114,7 @@ internal object VoiceV4CalleeRelays {
         val ownRoute = BeamioChatPgpStore.publicRouteForCallee(app, callerEoa.trim().lowercase())
         ?: run { Log.i(TAG, "voiceV4 enum offerSub cause=route_own_missing"); return null }
         val secrets = BeamioChatPgpStore.load(app) ?: return null
-        val calleeRoute = BeamioAddressPgp.searchKey(calleeEoa)?.routePublicKeyArmored.orEmpty()
+        val calleeRoute = BeamioAddressPgp.searchKeyDial(calleeEoa)?.routePublicKeyArmored.orEmpty()
         if (calleeRoute.isBlank()) {
             Log.i(TAG, "voiceV4 enum offerSub cause=callee_route_missing")
             return null
