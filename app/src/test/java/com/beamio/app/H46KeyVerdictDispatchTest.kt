@@ -131,6 +131,7 @@ class H46KeyVerdictDispatchTest {
         shell.beginSubmit(rig.offer)
         check(rig.tap())
         shell.verdict(rig.offer, "unconfirmed")
+        assertEquals("a kept call keeps its system window", emptyList<String>(), shell.dismissed)
         assertEquals(emptyList<String>(), shell.quiet)
         assertEquals(emptyList<String>(), shell.refused)
         assertNotNull(rig.session.busyCall())
@@ -158,6 +159,7 @@ class H46KeyVerdictDispatchTest {
         val shell = Shell(rig.session)
         shell.beginSubmit(rig.offer)
         shell.verdict(rig.offer, "unconfirmed")
+        assertEquals("a kept call keeps its system window", emptyList<String>(), shell.dismissed)
         assertEquals(emptyList<String>(), shell.quiet)
         assertNotNull(rig.session.busyCall())
     }
@@ -167,6 +169,7 @@ class H46KeyVerdictDispatchTest {
         val shell = Shell(rig.session)
         check(rig.tap())
         shell.verdict(rig.offer, "unconfirmed")
+        assertEquals("a kept call keeps its system window", emptyList<String>(), shell.dismissed)
         assertEquals(emptyList<String>(), shell.quiet)
         assertNotNull(rig.session.busyCall())
     }
@@ -297,6 +300,7 @@ class H46KeyVerdictDispatchTest {
         shell.beginSubmit(rig.offer)
         check(rig.tap())
         shell.verdict(rig.offer, "unconfirmed")
+        assertEquals("a kept call keeps its system window", emptyList<String>(), shell.dismissed)
         rig.nativeAllowed = true
         rig.session.replayUnlock()
         rig.bothListens()
@@ -357,6 +361,7 @@ class H46KeyVerdictDispatchTest {
         val shell = Shell(rig.session)
         check(rig.tap())
         shell.verdict(rig.offer, "unconfirmed")
+        assertNotNull("the call is still held when the account changes", rig.session.busyCall())
         val other = "0x" + "9".repeat(40)
         rig.switchedTo = other
         check(rig.session.ready(other))
