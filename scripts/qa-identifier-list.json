@@ -111,7 +111,7 @@
       },
       {
         "path": "app/src/test/java/com/beamio/app/ChatSdkLockTest.kt",
-        "sha256": "745734d4b67e66960c5e0eb8b39cc706ab7b7d8720c16c4c5daed6e313c07b44",
+        "sha256": "c8d4d1bfab68d10439812405e345e7c7434e8456d64ba80866249982ad02359a",
         "reason": "negative assertion test: chat SDK lock path must not accept chat_sdk_qa",
         "entries": [
           {

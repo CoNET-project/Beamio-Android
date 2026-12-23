@@ -1,12 +1,13 @@
 # Chat SDK pin. The build resolves network.conet:chat:<chat_sdk_version> and fails unless that AAR's
 # SHA-256 equals chat_sdk_aar_sha256. The local maven directory stays a build parameter (-PchatSdkLocalRepo), never here.
 #
-# Pinned 2026-12-20: network.conet:chat:0.2.61, from chat-sdk-android formal source commit
-# 7dfd691300d9017bd04568bdfdbce08ff566d9d6 (code commit = git rev-parse <source>:chat →
-# c8259665170596ddd889311b64eafdd5733f1460). The AAR was built from that formal source and
-# checked against its published SHA-256. SDK_VERSION in that source equals 0.2.61.
-# Published POM SHA-256: b7d044a79ffeea548728ee3740a001864da7ef8b4da9cc3e3e79acac69f3551b.
-chat_sdk_version=0.2.61
-chat_sdk_aar_sha256=8795dd83e6e855753a54624070b85b9d7af206dfd336cf1447abc79b5c7c763e
-chat_sdk_source_commit=7dfd691300d9017bd04568bdfdbce08ff566d9d6
-chat_sdk_code_commit=c8259665170596ddd889311b64eafdd5733f1460
+# Pinned 2026-12-22: network.conet:chat:0.2.62, from chat-sdk-android formal source commit
+# 312e5054c942556d26ebd14ad71db4254810799e (the tagged v0.2.62 maven-artifact commit; its parent
+# dc3074cdd09760a39f0f4661324b4d9573bda4ff carries the source; code commit = git rev-parse <source>:chat →
+# 67246d15cda5c89e26fe2c3b8e5c7ba6a4387e95). The AAR was built from that formal source and
+# checked against its published SHA-256. SDK_VERSION in that source equals 0.2.62.
+# Published POM SHA-256: 71a4d9b750b7f78c25d21afabaa2610d889a83b47ffa4a2ee11b5b9d7cf9b6d4.
+chat_sdk_version=0.2.62
+chat_sdk_aar_sha256=66bb3934f66471a58f9b37b2b28c95507e88b1425e7f8b6ead475e36db25c12e
+chat_sdk_source_commit=312e5054c942556d26ebd14ad71db4254810799e
+chat_sdk_code_commit=67246d15cda5c89e26fe2c3b8e5c7ba6a4387e95
