@@ -151,7 +151,11 @@ internal class VoiceV4AndroidMedia(
 
     fun start() {
         // Fixed enum only (SEAM §4): whether the SDK audio object came up at all.
-        Log.i("BeamioVoiceCall", "voiceV4 enum opusInit=${if (link.stats().opusInitOk) "ok" else "fail"}")
+        if (link.stats().opusInitOk) {
+            Log.i("BeamioVoiceCall", "voiceV4 enum opusInit result=ok")
+        } else {
+            Log.i("BeamioVoiceCall", "voiceV4 enum opusInit result=fail")
+        }
         link.activate(System.currentTimeMillis())
         scheduleTicks()
         thread("play", ::play)
