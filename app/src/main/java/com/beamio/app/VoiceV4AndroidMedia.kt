@@ -44,6 +44,17 @@ internal fun interface VoiceV4MediaSender {
 /** Counts of one call's playout path. */
 internal data class VoiceV4PlayoutStats(val interrupt: Int, val evict: Int)
 
+/** Count tiers of the hangup summary: one fixed word per range. */
+internal enum class VoiceV4CountTier { NONE, FEW, MANY, HEAVY }
+
+/** none: 0 and below; few: 1 to 9; many: 10 to 99; heavy: 100 and above. */
+internal fun voiceV4CountTier(n: Int): VoiceV4CountTier = when {
+    n <= 0 -> VoiceV4CountTier.NONE
+    n < 10 -> VoiceV4CountTier.FEW
+    n < 100 -> VoiceV4CountTier.MANY
+    else -> VoiceV4CountTier.HEAVY
+}
+
 /** Android device boundary for the PWA's BPCM and BJPG media payloads, and the Opus path when caps agree. */
 internal class VoiceV4AndroidMedia(
     private val runtime: VoiceV4MediaSender,
@@ -284,8 +295,16 @@ internal class VoiceV4AndroidMedia(
                 // The negotiated codec, logged when it changes (Opus needs both caps): fixed enums only.
                 val codecNow = if (link.opusActive()) 1 else 0
                 if (codecLogged.getAndSet(codecNow) != codecNow) {
-                    Log.i("BeamioVoiceCall", "voiceV4 enum codec=${if (codecNow == 1) "opus" else "bpcm"} " +
-                        "rxSource=${rxSourceName(link.rxSource())}")
+                    if (codecNow == 1) {
+                        Log.i("BeamioVoiceCall", "voiceV4 enum codecChange codec=opus")
+                    } else {
+                        Log.i("BeamioVoiceCall", "voiceV4 enum codecChange codec=bpcm")
+                    }
+                    when (link.rxSource()) {
+                        VoiceV4RxSource.NONE -> Log.i("BeamioVoiceCall", "voiceV4 enum codecChange rxSource=none")
+                        VoiceV4RxSource.OPUS -> Log.i("BeamioVoiceCall", "voiceV4 enum codecChange rxSource=opus")
+                        VoiceV4RxSource.BPCM -> Log.i("BeamioVoiceCall", "voiceV4 enum codecChange rxSource=bpcm")
+                    }
                 }
             }
             1 -> {
@@ -398,12 +417,43 @@ internal class VoiceV4AndroidMedia(
 
     fun close() {
         if (!closed.compareAndSet(false, true)) return
-        // One summary line per call, read before the Opus object is revoked (counts and fixed enums only).
+        // Six fixed lines per call, read before the Opus object is revoked: enums and count tiers only.
         val opus = link.stats()
         val playout = playoutStats()
-        Log.i("BeamioVoiceCall", "voiceV4 enum hangup codec=${if (opus.usedOpus) "opus" else "bpcm"} " +
-            "rxSource=${rxSourceName(opus.rxSource)} fec=${opus.fec} plc=${opus.plc} " +
-            "interrupt=${playout.interrupt} evict=${playout.evict}")
+        if (opus.usedOpus) {
+            Log.i("BeamioVoiceCall", "voiceV4 enum hangup codec=opus")
+        } else {
+            Log.i("BeamioVoiceCall", "voiceV4 enum hangup codec=bpcm")
+        }
+        when (opus.rxSource) {
+            VoiceV4RxSource.NONE -> Log.i("BeamioVoiceCall", "voiceV4 enum hangup rxSource=none")
+            VoiceV4RxSource.OPUS -> Log.i("BeamioVoiceCall", "voiceV4 enum hangup rxSource=opus")
+            VoiceV4RxSource.BPCM -> Log.i("BeamioVoiceCall", "voiceV4 enum hangup rxSource=bpcm")
+        }
+        when (voiceV4CountTier(opus.fec)) {
+            VoiceV4CountTier.NONE -> Log.i("BeamioVoiceCall", "voiceV4 enum hangup fec=none")
+            VoiceV4CountTier.FEW -> Log.i("BeamioVoiceCall", "voiceV4 enum hangup fec=few")
+            VoiceV4CountTier.MANY -> Log.i("BeamioVoiceCall", "voiceV4 enum hangup fec=many")
+            VoiceV4CountTier.HEAVY -> Log.i("BeamioVoiceCall", "voiceV4 enum hangup fec=heavy")
+        }
+        when (voiceV4CountTier(opus.plc)) {
+            VoiceV4CountTier.NONE -> Log.i("BeamioVoiceCall", "voiceV4 enum hangup plc=none")
+            VoiceV4CountTier.FEW -> Log.i("BeamioVoiceCall", "voiceV4 enum hangup plc=few")
+            VoiceV4CountTier.MANY -> Log.i("BeamioVoiceCall", "voiceV4 enum hangup plc=many")
+            VoiceV4CountTier.HEAVY -> Log.i("BeamioVoiceCall", "voiceV4 enum hangup plc=heavy")
+        }
+        when (voiceV4CountTier(playout.interrupt)) {
+            VoiceV4CountTier.NONE -> Log.i("BeamioVoiceCall", "voiceV4 enum hangup interrupt=none")
+            VoiceV4CountTier.FEW -> Log.i("BeamioVoiceCall", "voiceV4 enum hangup interrupt=few")
+            VoiceV4CountTier.MANY -> Log.i("BeamioVoiceCall", "voiceV4 enum hangup interrupt=many")
+            VoiceV4CountTier.HEAVY -> Log.i("BeamioVoiceCall", "voiceV4 enum hangup interrupt=heavy")
+        }
+        when (voiceV4CountTier(playout.evict)) {
+            VoiceV4CountTier.NONE -> Log.i("BeamioVoiceCall", "voiceV4 enum hangup evict=none")
+            VoiceV4CountTier.FEW -> Log.i("BeamioVoiceCall", "voiceV4 enum hangup evict=few")
+            VoiceV4CountTier.MANY -> Log.i("BeamioVoiceCall", "voiceV4 enum hangup evict=many")
+            VoiceV4CountTier.HEAVY -> Log.i("BeamioVoiceCall", "voiceV4 enum hangup evict=heavy")
+        }
         // Revoke the Opus object first: late callbacks return nothing after this point.
         link.close()
         // H44: no camera repeat and no peer picture of this call survives it.
@@ -452,13 +502,6 @@ internal class VoiceV4AndroidMedia(
     }
 
     /** Counts of the playout path: times it ran dry, and queued blocks dropped. Not for the audio threads. */
-    /** Fixed log names of the receive source (none, opus, bpcm); never free text. */
-    private fun rxSourceName(source: VoiceV4RxSource): String = when (source) {
-        VoiceV4RxSource.NONE -> "none"
-        VoiceV4RxSource.OPUS -> "opus"
-        VoiceV4RxSource.BPCM -> "bpcm"
-    }
-
     /** Last codec written to the log: -1 none yet, 0 bpcm, 1 opus. */
     private val codecLogged = java.util.concurrent.atomic.AtomicInteger(-1)
 
