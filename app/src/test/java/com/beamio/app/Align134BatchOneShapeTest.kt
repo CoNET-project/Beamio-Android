@@ -15,7 +15,8 @@ class Align134BatchOneShapeTest {
     @Test
     fun calleeTakesRelayTableBeforeGeneratingKeys() {
         val accept = source("VoiceV4CalleeAccept.kt")
-        val route = accept.indexOf("relays(offer) ?: run")
+        // H46: the table is read during the verdict wait; this is where the accept takes it.
+        val route = accept.indexOf("val (evRelay, eVRelay) = waited.route ?: run")
         val keys = accept.indexOf("val ev = prepare()")
         assertTrue("relay table must come first", route >= 0 && keys > route)
     }

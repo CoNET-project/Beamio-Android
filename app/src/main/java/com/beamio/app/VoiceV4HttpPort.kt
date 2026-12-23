@@ -30,6 +30,10 @@ internal class VoiceV4HttpPort(
         this(listenerEoa, routing, { kind, payload, _, _ -> onMedia(kind, payload) }, onActive, onTerminal, {}, backoffMs)
 
     interface Routing {
+        /** Waits, bounded, until the peer's mailbox keys are cached. Only ever called on a background worker. Default: no wait. */
+        fun awaitPeerMailbox(budgetMs: Long): Boolean = true
+        /** The call has ended: drops per-call state (the dial deadline). Default: nothing to drop. */
+        fun release() {}
         fun candidates(): List<BeamioVoiceV3.Relay>
         /** Latest current infrastructure candidates after caller exclusions are applied. */
         fun eligibleEntries(exclude: Set<String>): List<BeamioVoiceV3.Relay> = candidates().filter {
@@ -167,6 +171,9 @@ internal class VoiceV4HttpPort(
                         onReady: () -> Unit, onDrop: () -> Unit, onRelayFailed: () -> Unit,
                         onBlob: (ByteArray) -> Unit): Boolean {
         if (closed.get()) return false
+        // CONFIRM-r3 item 3: listen() runs on the call's background worker (MainActivity.voiceV4Worker), never under a lock.
+        // The peer mailbox must be cached before the first pick, or the listen is refused; wait here, bounded to 8 s.
+        routing.awaitPeerMailbox(8_000L)
         val target = handleOf(relay) ?: return false
         synchronized(this) {
             if (closed.get() || sid in workers) return false
@@ -314,7 +321,12 @@ internal class VoiceV4HttpPort(
         // it touches routing alone, never this port's closed handles.
         val pick = routing.entryPick(target)
         return { literal ->
-            val entry = pick.warm() ?: pick.probe()
+            // PLAN-H46-r3 §4 / r2 §2.3: on the terminal worker, outside the host lock, a frame whose exclusion table is not cached
+            // yet waits up to 8 s, polling the pick, before it is dropped. Exclusion rules are not relaxed.
+            // PLAN-H46 M5: the pick re-reads the peer's exclusion on every poll, so a table that becomes known in time is used.
+            val entry = DeferredEntryWait.within(8_000L, 250L, System::currentTimeMillis, { Thread.sleep(it) }) {
+                pick.warm() ?: pick.probe()
+            }
             if (entry != null) {
                 val armor = routing.sealLiteral(entry, target, literal)
                 if (armor != null) VoiceV4RelayHttp.post(entry.domain, armor, routing::connect)
@@ -329,6 +341,7 @@ internal class VoiceV4HttpPort(
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
+        routing.release()
         val listeners = synchronized(this) {
             val detached = handles.values.toList()
             workers.values.forEach(Thread::interrupt)
@@ -349,6 +362,24 @@ internal class VoiceV4HttpPort(
     private class AndroidRouting(private val app: Context, private val account: String, private val peer: String,
                                  private val callId: String, private val callee: Boolean) : Routing {
         @Volatile private var verifiedPeerMailbox: BeamioAddressPgp.Keys? = null
+
+        override fun awaitPeerMailbox(budgetMs: Long): Boolean {
+            // The caller's listen shares its dial's deadline; a callee starts its own bounded wait.
+            val deadline = if (callee) VoiceV4DialDeadlineRegistry.shared.start(peer, budgetMs)
+                else VoiceV4DialDeadlineRegistry.shared.getOrStart(peer, budgetMs)
+            return PeerMailboxWait.awaitWithin(deadline, 250L, { Thread.sleep(it) },
+                peek = { peerMailboxNow() },
+                prefetch = { BeamioAddressPgp.prefetch(peer) }) != null
+        }
+
+        override fun release() {
+            VoiceV4DialDeadlineRegistry.shared.release(peer)
+        }
+
+        /** The peer's mailbox: the kept value, else the fresh cache, else the one this call's dial looked up (PLAN-H46 M4). Cache only. */
+        private fun peerMailboxNow(): BeamioAddressPgp.Keys? = verifiedPeerMailbox
+            ?: BeamioAddressPgp.peek(peer)?.also { verifiedPeerMailbox = it }
+            ?: VoiceV4DialDeadlineRegistry.shared.mailboxOf(peer)?.also { verifiedPeerMailbox = it }
         /** The caller's own group route, read once per transport and kept. Every use is still behind [secrets]' account check. */
         @Volatile private var verifiedOwnRoute: String? = null
         /** The enumerated pick failure is logged at most once per transport. */
@@ -379,17 +410,22 @@ internal class VoiceV4HttpPort(
             return VoiceV4CalleeRelays.ownBasisIps(BeamioVoiceV3.RelayNodes.all(), route.orEmpty(), sec.mailboxIp)
         }
 
-        private fun excluded(sec: BeamioChatPgpStore.Secrets): Set<String>? {
+        /** The own basis, read now from local state only. Null (and logged) when it is missing. */
+        private fun ownBasisNow(sec: BeamioChatPgpStore.Secrets): Set<String>? {
             // A callee transport takes only the same-call basis; a caller transport takes only its group-route basis. Either refuses when empty.
-            val own: Set<String> = VoiceV4CalleeRelays.ownBasis(callee,
+            return VoiceV4CalleeRelays.ownBasis(callee,
                 if (callee) VoiceV4CalleeRelays.CallOwnBasis.basisFor(callId, account.trim().lowercase()) else null,
                 if (callee) null else callerOwnIps(sec)) ?: run {
                 logPick(PickCause.OWN_BASIS_MISSING)
-                return null
+                null
             }
-            val peerMailbox = verifiedPeerMailbox ?: synchronized(this) {
-                verifiedPeerMailbox ?: BeamioAddressPgp.searchKey(peer)?.also { verifiedPeerMailbox = it }
-            } ?: run {
+        }
+
+        /** The peer's exclusion IPs from the fresh cache only (no network). A miss starts one background lookup. */
+        private fun peerExclusionNow(sec: BeamioChatPgpStore.Secrets): Set<String>? {
+            // No network under this lock: the fresh cached keys only. A miss starts a background lookup for the next pick.
+            val peerMailbox = peerMailboxNow() ?: run {
+                BeamioAddressPgp.prefetch(peer)
                 logPick(PickCause.PEER_MAILBOX_MISSING)
                 return null
             }
@@ -400,6 +436,12 @@ internal class VoiceV4HttpPort(
                 logPick(PickCause.PEER_MAILBOX_MISSING)
                 return null
             }
+            return peerIps
+        }
+
+        private fun excluded(sec: BeamioChatPgpStore.Secrets): Set<String>? {
+            val own = ownBasisNow(sec) ?: return null
+            val peerIps = peerExclusionNow(sec) ?: return null
             return peerIps + own
         }
 
@@ -487,26 +529,34 @@ internal class VoiceV4HttpPort(
         }
 
         /**
-         * Snapshot only: the account's exclusions and the eligible roster are read now, nothing is probed. The send
-         * later takes a warm entry, and only when none is warm probes once (hangup delivery).
+         * Snapshot now: the callee's own basis is read here, once, because the host clears it before delivery. Each poll of
+         * the returned pick re-reads only the peer's exclusion, from the cache, so a table that becomes known in time is used
+         * (PLAN-H46 M5). Nothing is probed or read from the network under a lock.
          */
         override fun entryPick(relay: BeamioVoiceV3.Relay): Routing.EntryPick {
             val sec = secrets()
-            val blocked = sec?.let { excluded(it) }
-            if (sec == null || blocked == null) return object : Routing.EntryPick {
+            val own = sec?.let { ownBasisNow(it) }
+            if (sec == null || own == null) return object : Routing.EntryPick {
                 override fun warm(): BeamioVoiceV3.Relay? = null
                 override fun probe(): BeamioVoiceV3.Relay? = null
             }
-            val (routes, eligible) = eligibleRoster(sec, blocked)
-            val avoid = blocked + relay.ip
-            val warmSet = eligible.map { it.ip }.toSet()
+            /** The blocked set and the eligible roster as of this poll; null while the peer's table is not cached. */
+            fun snapshotNow(): Pair<Set<String>, Pair<Map<String, BeamioVoiceV3.Relay>, List<BeamioChatPgpStore.SiNode>>>? {
+                val blocked = peerExclusionNow(sec)?.plus(own) ?: return null
+                return blocked to eligibleRoster(sec, blocked)
+            }
             return object : Routing.EntryPick {
                 override fun warm(): BeamioVoiceV3.Relay? {
-                    val ip = network.conet.chat.BeamioEntryPool.take(warmSet, avoid) ?: return null
+                    val (blocked, roster) = snapshotNow() ?: return null
+                    val (routes, eligible) = roster
+                    val ip = network.conet.chat.BeamioEntryPool.take(eligible.map { it.ip }.toSet(), blocked + relay.ip) ?: return null
                     return routes[ip]
                 }
-                override fun probe(): BeamioVoiceV3.Relay? =
-                    BeamioSiCipherPost.getRandomNode(eligible, avoid)?.let { routes[it.ip] }
+                override fun probe(): BeamioVoiceV3.Relay? {
+                    val (blocked, roster) = snapshotNow() ?: return null
+                    val (routes, eligible) = roster
+                    return BeamioSiCipherPost.getRandomNode(eligible, blocked + relay.ip)?.let { routes[it.ip] }
+                }
             }
         }
 

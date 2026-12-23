@@ -53,6 +53,9 @@ internal fun postDeclineFrame(
 object BeamioNativeVoiceSignaling {
     private const val TAG = "BeamioNativeVoice"
     private val io = Executors.newSingleThreadExecutor()
+    /** Late mailbox frames (keys not cached at send time): one background thread, never the [io] thread. See [CallThreadMailbox]. */
+    private val mailboxLater = Executors.newSingleThreadExecutor { task -> Thread(task, "voice-mailbox-later").apply { isDaemon = true } }
+    private val mailboxLaterGate = MailboxLaterGate()
     private val main = Handler(Looper.getMainLooper())
     private val cache = ConcurrentHashMap<String, BeamioVoiceOfferIdentity.ResolvedIdentity>()
     private val inFlightDecline = ConcurrentHashMap.newKeySet<String>()
@@ -514,6 +517,9 @@ object BeamioNativeVoiceSignaling {
             localEoa = localEoa,
             mediaEnabled = false,
         )
+        // Old-style (v3) call setup, not an audio thread: prefetch the peer's keys now, so the uplink exclusion table is cached
+        // before the first control frame. Non-blocking.
+        BeamioAddressPgp.prefetch(peer)
         activeCall.set(active)
         dropDialerCancel(null, null)
         val attachedAt = System.currentTimeMillis()
@@ -1197,7 +1203,7 @@ object BeamioNativeVoiceSignaling {
                     if (!ok) {
                         // The channel frame did not go (we may not know the peer's relay yet,
                         // or its channel is gone): tell its mailbox instead, as Decline does.
-                        val sent = postHangupToMailbox(app, live, body.toString())
+                        val sent = postHangupToMailbox(app, live, body.toString(), nowMs)
                         Log.i(TAG, "v3 hangup mailbox fallback callId=${live.offer.callId.take(12)} ok=$sent")
                     }
                 } finally {
@@ -1217,19 +1223,34 @@ object BeamioNativeVoiceSignaling {
      * channel frame cannot be sent. Callee: the caller's keys came in the offer;
      * caller: the callee's keys from the chain. Two tries. Blocking.
      */
-    private fun postHangupToMailbox(app: Context, live: ActiveCall, text: String): Boolean {
-        val keys = HangupMailboxKeys.pick(
-            role = live.role,
-            offerPgp = live.offer.callerPgpArmored,
-            offerRoute = live.offer.callerRouteArmored,
-            lookup = { BeamioAddressPgp.searchKeyLatest(live.peerEoa)?.let { it.userPublicKeyArmored to it.routePublicKeyArmored } },
-        ) ?: return false
-        repeat(2) { attempt ->
-            if (attempt > 0) runCatching { Thread.sleep(600L) }
-            if (BeamioVoiceV3.postChatMessage(app, text, live.localEoa, keys.first, keys.second, noPush = true)) return true
+    private fun postHangupToMailbox(app: Context, live: ActiveCall, text: String, issuedAtMs: Long): Boolean {
+        // Call thread: cached keys only, one send. A miss or a failed send goes to the background task (CallThreadMailbox).
+        fun keysOf(lookup: () -> BeamioAddressPgp.Keys?): Pair<String, String>? {
+            val k = lookup() ?: return null
+            return (k.userPublicKeyArmored to k.routePublicKeyArmored)
         }
-        return false
+        fun pickFrom(lookup: () -> BeamioAddressPgp.Keys?): Pair<String, String>? =
+            HangupMailboxKeys.pick(role = live.role, offerPgp = live.offer.callerPgpArmored,
+                offerRoute = live.offer.callerRouteArmored, lookup = { keysOf(lookup) })
+        val outcome = CallThreadMailbox.deliver(
+            callKey = "hangup|${live.offer.callId}|${live.offer.sessionId}", issuedAtMs = issuedAtMs,
+            gate = mailboxLaterGate, submit = { mailboxLater.execute(it) },
+            peek = { pickFrom { BeamioAddressPgp.peek(live.peerEoa) } },
+            sendOnce = { k -> BeamioVoiceV3.postChatMessage(app, text, live.localEoa, k.first, k.second, noPush = true) },
+            fullLookup = { pickFrom { BeamioAddressPgp.searchKeyLatest(live.peerEoa) } },
+            sendRetrying = { k -> sendTwice(app, text, live.localEoa, k) },
+        )
+        return outcome == CallThreadMailbox.Outcome.SENT
     }
+
+    /** Background task only: a second send after 600 ms. Never called on a call thread. */
+    private fun sendTwice(app: Context, text: String, localEoa: String, k: Pair<String, String>) {
+        for (attempt in 0 until 2) {
+            if (attempt > 0) runCatching { Thread.sleep(600L) }
+            if (BeamioVoiceV3.postChatMessage(app, text, localEoa, k.first, k.second, noPush = true)) return
+        }
+    }
+
 
     /**
      * F7: this device's relay handle was lost during a V4 call. Tells the peer's mailbox with the pre-connect cancel
@@ -1241,16 +1262,21 @@ object BeamioNativeVoiceSignaling {
         val nowMs = System.currentTimeMillis()
         val expiresAtMs = VoicePeerEndFrame.expiresAtFor(nowMs)
         val text = VoicePeerEndFrame.build(localEoa, peerEoa, callId, sessionId, expiresAtMs, nowMs).toString()
-        val keys = BeamioAddressPgp.searchKeyLatest(peerEoa)
-            ?.let { it.userPublicKeyArmored to it.routePublicKeyArmored }
-            ?.takeIf { it.first.contains("BEGIN PGP PUBLIC KEY") && it.second.contains("BEGIN PGP PUBLIC KEY") }
-            ?: return false
-        repeat(2) { attempt ->
-            if (attempt > 0) runCatching { Thread.sleep(600L) }
-            if (BeamioVoiceV3.postChatMessage(app, text, localEoa, keys.first, keys.second, noPush = true)) return true
-        }
-        return false
+        val outcome = CallThreadMailbox.deliver(
+            callKey = "f7|$callId|$sessionId", issuedAtMs = nowMs,
+            gate = mailboxLaterGate, submit = { mailboxLater.execute(it) },
+            peek = { BeamioAddressPgp.peek(peerEoa)?.let { mailboxPair(it) } },
+            sendOnce = { k -> BeamioVoiceV3.postChatMessage(app, text, localEoa, k.first, k.second, noPush = true) },
+            fullLookup = { BeamioAddressPgp.searchKeyLatest(peerEoa)?.let { mailboxPair(it) } },
+            sendRetrying = { k -> sendTwice(app, text, localEoa, k) },
+        )
+        return outcome == CallThreadMailbox.Outcome.SENT
     }
+
+    /** The mailbox keys of a lookup result, or null when either key is not a PGP public key. */
+    private fun mailboxPair(k: BeamioAddressPgp.Keys): Pair<String, String>? =
+        (k.userPublicKeyArmored to k.routePublicKeyArmored)
+            .takeIf { it.first.contains("BEGIN PGP PUBLIC KEY") && it.second.contains("BEGIN PGP PUBLIC KEY") }
 
     /** Telecom Answer: voice v3 accept to the caller's mailbox; starts our channels. */
     fun sendAccept(context: Context, callId: String, sessionId: String) {

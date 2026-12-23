@@ -27,6 +27,8 @@ internal class VoiceV4CalleeAccept(
     },
     /** The callee's receiving nodes for ev (voice) and eV (video) for this offer; null when none may be used (B6 §3, §5.1). */
     private val relays: (JSONObject) -> Pair<String, String>?,
+    /** The last key verdict of this call (pass, deny or unconfirmed), or null when none yet. Null here: no wait at all. */
+    private val verdictOf: ((String, String) -> String?)? = null,
 ) {
     interface Api {
         fun prepare(sid: String): JSONObject
@@ -45,10 +47,25 @@ internal class VoiceV4CalleeAccept(
     private val saved = HashMap<VoiceV4BridgeLedger.Call, Saved>()
     private val building = HashSet<VoiceV4BridgeLedger.Call>()
 
+    /**
+     * Route selection with the verdict wait (RULING §二). Without a verdict source the selection runs alone, as before.
+     * With one, it runs beside the wait and the two share the 8 s deadline; see [AcceptRouteWait].
+     */
+    private fun routeWait(call: VoiceV4BridgeLedger.Call, offer: JSONObject,
+                          authorized: () -> Boolean): AcceptRouteWait.Outcome<Pair<String, String>> {
+        val verdict = verdictOf ?: return AcceptRouteWait.Outcome(relays(offer), null, false)
+        return AcceptRouteWait<Pair<String, String>>().run(
+            route = { relays(offer) },
+            verdict = { verdict(call.callId, call.sessionId) },
+            cancelled = { !authorized() },
+        )
+    }
+
     /** Returns null on any missing authorization or signature; no event may be emitted then. */
-    fun build(call: VoiceV4BridgeLedger.Call, nowMs: Long, authorized: () -> Boolean): JSONObject? {
+    fun build(call: VoiceV4BridgeLedger.Call, nowMs: Long, onRejected: (String) -> Unit = {}, authorized: () -> Boolean): JSONObject? {
         fun reject(category: String): Nothing? {
             VoiceV4DiagLog.line("voiceV4 accept rejected class=$category")
+            onRejected(category)
             return null
         }
         synchronized(this) {
@@ -79,7 +96,9 @@ internal class VoiceV4CalleeAccept(
             // S4 (iOS 134 order): take the relay table first, then generate the two channels, then sign the accept.
             if (!authorized()) return reject("AUTH_PRE_ROUTE")
             if (ledger.retainedOffer(call)?.toString() != offer.toString()) return reject("RETAINED_PRE_ROUTE")
-            val (evRelay, eVRelay) = relays(offer) ?: run {
+            val waited = routeWait(call, offer, authorized)
+            if (waited.cancelled) return reject("AUTH_ROUTE_WAIT")
+            val (evRelay, eVRelay) = waited.route ?: run {
                 // B6 §3: no usable node (own or caller mailbox excluded, or the caller's route unreadable). Nothing is announced.
                 lastFailureClass = VoiceV4RelayErrorClass.HOST_CHANNEL
                 return reject("ROUTE")
