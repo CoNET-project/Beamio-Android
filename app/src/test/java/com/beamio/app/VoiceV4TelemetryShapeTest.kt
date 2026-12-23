@@ -32,6 +32,10 @@ class VoiceV4TelemetryShapeTest {
             .map { it.groupValues[1].removePrefix("voiceV4 enum ") }
             .toList()
 
+    /** Every source line that carries a sink stage. */
+    private fun sinkLines(text: String): List<String> =
+        text.lines().filter { it.contains("voiceV4 enum opusInit") || it.contains("voiceV4 enum codecChange") || it.contains("voiceV4 enum hangup") }
+
     @Test
     fun sinkSentencesAreTheClosedSetEachWrittenOnce() {
         val found = sinkLiterals(media())
@@ -41,20 +45,20 @@ class VoiceV4TelemetryShapeTest {
 
     @Test
     fun sinkLiteralsHaveNoTemplateAndNoNumber() {
-        val text = media()
-        for (line in text.lines().filter { it.contains("voiceV4 enum opusInit") || it.contains("voiceV4 enum codecChange") || it.contains("voiceV4 enum hangup") }) {
-            assertFalse("template in telemetry line: $line", line.contains("\$"))
+        val fixedCall = Regex("""(?:(?:VoiceV4RxSource|VoiceV4CountTier)\.[A-Z]+ -> )?Log\.i\("BeamioVoiceCall", "voiceV4 enum (?:opusInit|codecChange|hangup) [A-Za-z]+=[a-z]+"\)""")
+        for (line in sinkLines(media())) {
+            assertTrue("not one fixed-literal call: $line", fixedCall.matches(line.trim()))
         }
-        for (s in sinkLiterals(text)) {
+        for (s in sinkLiterals(media())) {
             assertFalse("number in telemetry literal: $s", s.any { it.isDigit() })
         }
     }
 
     @Test
     fun telemetryLiteralsNameOnlyFixedEnumsAndTiers() {
-        for (s in sinkLiterals(media())) {
+        for (line in sinkLines(media())) {
             for (word in forbidden) {
-                assertFalse("telemetry literal must not mention '$word': $s", s.split(" ", "=").contains(word))
+                assertFalse("telemetry line must not mention '$word': $line", line.contains(word))
             }
         }
     }
@@ -74,8 +78,11 @@ class VoiceV4TelemetryShapeTest {
     @Test
     fun rxSourceIsWrittenWithFixedNamesOnly() {
         val text = media()
-        assertTrue(text.contains("VoiceV4RxSource.NONE -> Log.i(\"BeamioVoiceCall\", \"voiceV4 enum codecChange rxSource=none\")"))
-        assertTrue(text.contains("VoiceV4RxSource.OPUS -> Log.i(\"BeamioVoiceCall\", \"voiceV4 enum hangup rxSource=opus\")"))
-        assertTrue(text.contains("VoiceV4RxSource.BPCM -> Log.i(\"BeamioVoiceCall\", \"voiceV4 enum hangup rxSource=bpcm\")"))
+        for (sink in listOf("codecChange", "hangup")) for (s in VoiceV4RxSource.values()) {
+            assertTrue(text.contains("VoiceV4RxSource.${s.name} -> Log.i(\"BeamioVoiceCall\", \"voiceV4 enum $sink rxSource=${s.name.lowercase()}\")"))
+        }
+        for (key in listOf("fec", "plc", "interrupt", "evict")) for (t in VoiceV4CountTier.values()) {
+            assertTrue(text.contains("VoiceV4CountTier.${t.name} -> Log.i(\"BeamioVoiceCall\", \"voiceV4 enum hangup $key=${t.name.lowercase()}\")"))
+        }
     }
 }
