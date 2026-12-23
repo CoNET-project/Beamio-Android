@@ -63,4 +63,11 @@ class H46AcceptVerdictWiringTest {
         assertNotNull(accept)
         assertTrue("the create ran after the verdict arrived", api.created == 1 && !api.createdBeforeVerdict)
     }
+
+    /** Source check only: the production session gives the accept the recorded verdict. Removing that line is red here. */
+    @Test fun theProductionAcceptReadsTheColdVerdictRecord() {
+        val activity = java.io.File("src/main/java/com/beamio/app/MainActivity.kt").readText()
+        val host = activity.substringAfter("private val voiceV4: VoiceV4HostSession by lazy").substringBefore("VoiceV4AnswerIntent(")
+        assertTrue(host.contains("verdictOf = { callId, sessionId -> VoiceV4ColdOffer.verdictOf(callId, sessionId) }"))
+    }
 }

@@ -365,8 +365,7 @@ internal object VoiceV4ColdOffer {
      * The host session took this call over: see the slot. The prepared decline stays, because the call is still ringing;
      * it is dropped when the call ends.
      */
-    fun releaseToHost(callId: String, sessionId: String): Boolean? =
-        slot.releaseToHost(callId, sessionId)?.also { handed.add(callId, sessionId) }
+    fun releaseToHost(callId: String, sessionId: String): Boolean? = slot.releaseToHost(callId, sessionId)?.also { handed.add(callId, sessionId) }
 
     /** True when this exact call's cold slot was released to the host session (RULING-H46-B1-r3 R1). Read-only. */
     fun handedToHost(callId: String, sessionId: String): Boolean = handed.contains(callId, sessionId)

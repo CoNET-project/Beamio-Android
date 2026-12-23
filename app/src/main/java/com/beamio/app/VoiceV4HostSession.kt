@@ -657,6 +657,25 @@ internal class VoiceV4HostSession(
         return true
     }
 
+    /** True when the held call is this exact incoming call. An outgoing call's offer is signed by this account. */
+    @Synchronized fun holdsIncoming(callId: String, sessionId: String): Boolean {
+        val item = current?.takeIf { owns(callId, sessionId) } ?: return false
+        return !item.caller.equals(item.call.eoa, ignoreCase = true)
+    }
+
+    /**
+     * A caller key verdict refused this incoming call (RULING-H46 R1): the held call ends here, so the slot is free for the
+     * next call at once. Nothing goes to the caller from this shell. The page is told as for any end, except when an accept
+     * may already be out and the call is not connected: told of a loss then, the page would send the caller a cancel.
+     * An outgoing call is left alone.
+     */
+    @Synchronized fun endRefusedIncoming(callId: String, sessionId: String, cause: String): Boolean {
+        if (!holdsIncoming(callId, sessionId)) return false
+        val item = current ?: return false
+        finish(item, cause, "key_verdict", notify = item.active || !(item.pageTookOver || item.nativeAcceptOut))
+        return true
+    }
+
     /** True while this call's answer is already registered and waiting for the page, so a repeated tap is a no-op. */
     @Synchronized fun answerWaiting(callId: String, sessionId: String): Boolean {
         val item = current?.takeIf { owns(callId, sessionId) } ?: return false

@@ -48,12 +48,24 @@ class H46HandedVerdictTest {
         assertTrue(handed.contains("c3", "s"))
     }
 
-    @Test fun aMismatchIsAnnouncedOnceThroughTheSubmitGate() {
+    @Test fun aMismatchBeforeSubmitIsAnnouncedOnceThroughTheSubmitGate() {
+        val gate = AnswerSubmitGate()
+        val key = AnswerSubmitGate.keyOf("call", "sess")
+        assertTrue(gate.begin(key))
+        assertTrue("the first failure is announced", gate.fail(key))
+        assertFalse("a repeated failure is not announced again", gate.fail(key))
+    }
+
+    /**
+     * After the answer was submitted the gate stays SUBMITTED and its own note is silent; the submitted path
+     * (MainActivity.noteSubmittedAnswerFailed, pinned in AnswerEntryShapeTest) announces that failure once.
+     */
+    @Test fun aMismatchAfterSubmitIsLeftToTheSubmittedPath() {
         val gate = AnswerSubmitGate()
         val key = AnswerSubmitGate.keyOf("call", "sess")
         assertTrue(gate.begin(key))
         assertTrue(gate.succeed(key))
-        assertTrue("the first failure is announced", gate.fail(key))
-        assertFalse("a repeated failure is not announced again", gate.fail(key))
+        assertFalse(gate.fail(key))
+        assertEquals(AnswerSubmitGate.Phase.SUBMITTED, gate.phase(key))
     }
 }

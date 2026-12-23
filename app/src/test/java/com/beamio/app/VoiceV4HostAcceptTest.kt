@@ -14,8 +14,9 @@ import org.junit.rules.ExternalResource
 class VoiceV4HostAcceptTest {
     @get:Rule val fixtures: ExternalResource = VoiceV4RelayTestFixtures.rule()
 
-    private class Rig(private val failListen: Boolean = false,
-                      private val relayFor: ((JSONObject) -> Pair<String, String>?)? = null) {
+    internal class Rig(private val failListen: Boolean = false,
+                       private val relayFor: ((JSONObject) -> Pair<String, String>?)? = null,
+                       private val verdictOf: ((String, String) -> String?)? = null) {
         /**
          * H43: the SDK readings, never forced. A session that is not ready (cold process, no page init) answers
          * needs_unlock and not_ready, as chat SDK 0.2.61 does; [signable] false is a ready session that still cannot build.
@@ -27,6 +28,10 @@ class VoiceV4HostAcceptTest {
         var sendResult = true
         /** H43 R1: the account signed out or changed. */
         var signedOut = false
+        /** H46: the account the shell reads after a switch; null keeps the rig's own. */
+        var switchedTo: String? = null
+        /** H46: callIds the host asked the platform to ring, in order. */
+        val rings = ArrayList<String>()
         /** Recorded pre-connect ends the host sent: peer, callId, sessionId. */
         val mailboxEnds = ArrayList<List<String>>()
         var prepares = 0
@@ -109,14 +114,14 @@ class VoiceV4HostAcceptTest {
             override fun close() = Unit
         }
         private val platform = object : VoiceV4HostSession.Platform {
-            override fun account() = if (signedOut) null else me
+            override fun account() = switchedTo ?: if (signedOut) null else me
             override fun endPeerMailbox(call: VoiceV4BridgeLedger.Call, peer: String, offer: JSONObject) {
                 mailboxEnds.add(listOf(peer, offer.getString("callId"), offer.getString("sessionId")))
             }
             override fun event(body: JSONObject) { events.add(body) }
             override fun markActive(call: VoiceV4BridgeLedger.Call) { marks.add("active:" + call.callId) }
             override fun markEnded(call: VoiceV4BridgeLedger.Call) { marks.add("ended:" + call.callId) }
-            override fun ring(call: VoiceV4BridgeLedger.Call, peer: String) = Unit
+            override fun ring(call: VoiceV4BridgeLedger.Call, peer: String) { rings.add(call.callId) }
             override fun dial(call: VoiceV4BridgeLedger.Call, peer: String, prepareId: String) = Unit
             override fun promote(call: VoiceV4BridgeLedger.Call, peer: String, runtime: VoiceV4CallRuntime) = Unit
             override fun onDeviceThread(action: () -> Unit) = action()
@@ -147,7 +152,7 @@ class VoiceV4HostAcceptTest {
         val acceptArmors =
             sample.getJSONObject("ev").getString("relayArmor") to sample.getJSONObject("eV").getString("relayArmor")
         val session = VoiceV4HostSession(VoiceV4RelayTestFixtures.admission(), ledger, VoiceV4CallerOffer(VoiceV4RelayTestFixtures.admission(), ledger),
-            VoiceV4CalleeAccept(VoiceV4RelayTestFixtures.admission(), ledger, api, { sids[sidNext++ % sids.size] }, relayFor ?: { _ -> acceptArmors }),
+            VoiceV4CalleeAccept(VoiceV4RelayTestFixtures.admission(), ledger, api, { sids[sidNext++ % sids.size] }, relayFor ?: { _ -> acceptArmors }, verdictOf),
             VoiceV4AnswerIntent(ledger, { _, _ -> true },
                 { _, _ -> if (sessionReady) verdictWhenReady else "needs_unlock" }, {}),
             platform, { now }, { _, _ -> JSONObject() },

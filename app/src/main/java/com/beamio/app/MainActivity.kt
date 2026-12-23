@@ -236,7 +236,8 @@ class MainActivity : ComponentActivity() {
             val kept = VoiceV4ColdOffer.keptAnswerHeld()
             val body = VoiceV4ColdOffer.takeUnadoptedAnswer(null) ?: return
             val passSeen = VoiceV4ColdOffer.passSeenFor(body.optString("callId"), body.optString("sessionId"))
-            if (HeldDeadlineAction.decide(kept, passSeen) == HeldDeadlineAction.Action.REFUSED_END) {
+            val hostHolds = managesVoiceV4(body.optString("callId"), body.optString("sessionId"))
+            if (HeldDeadlineAction.decide(kept, passSeen, hostHolds) == HeldDeadlineAction.Action.REFUSED_END) {
                 val activity = activeInstance
                 if (activity != null) activity.runOnUiThread { endRefusedAnswer(context, body) }
                 else endRefusedAnswer(context, body)
@@ -260,11 +261,21 @@ class MainActivity : ComponentActivity() {
 
         internal fun outgoingVoiceV4Session(callId: String): String? = activeInstance?.voiceV4?.outgoingSession(callId)
 
-        /**
-         * A tapped answer refused by a definite key mismatch (PLAN-H46 M1): the failure text once, then a quiet local end.
-         * No frame is sent to the caller. A host-managed call never reaches here (its slot was released to the host).
-         */
-        /** A handed-over call whose tapped answer a mismatch verdict refused: one explicit end, once, no frame (RULING R1). */
+        /** Whether the host session holds this exact incoming call (read-only). */
+        internal fun holdsIncomingVoiceV4(callId: String, sessionId: String): Boolean =
+            activeInstance?.voiceV4?.holdsIncoming(callId, sessionId) == true
+
+        /** Whether an answer was registered with the host session for this exact call (read-only). */
+        internal fun answerRegisteredVoiceV4(callId: String, sessionId: String): Boolean =
+            activeInstance?.voiceV4?.answerRegistered(callId, sessionId) == true
+
+        /** An unanswered incoming call a key verdict refused: host session and system call end quietly (RULING R1). */
+        internal fun endHandedUnanswered(context: Context, callId: String, sessionId: String) {
+            activeInstance?.voiceV4?.endRefusedIncoming(callId, sessionId, "local_hangup")
+            BeamioTelecomService.endVoiceV4(context, callId, sessionId)
+        }
+
+        /** A host-held call whose tapped answer a mismatch verdict refused: one explicit end, once, no frame (RULING R1). */
         internal fun endHandedRefused(context: Context, callId: String, sessionId: String) {
             val activity = activeInstance
             if (activity == null) {
@@ -272,9 +283,17 @@ class MainActivity : ComponentActivity() {
                 BeamioTelecomService.endVoiceV4(context, callId, sessionId)
                 return
             }
-            activity.runOnUiThread { activity.endAnswerExplicitly(callId, sessionId, AnswerFailure.INCOMING_REJECTED) }
+            activity.runOnUiThread {
+                // The host end first: it decides whether the page may be told without sending the caller a cancel.
+                activity.voiceV4.endRefusedIncoming(callId, sessionId, AnswerFailure.INCOMING_REJECTED.cause)
+                activity.endAnswerExplicitly(callId, sessionId, AnswerFailure.INCOMING_REJECTED)
+            }
         }
 
+        /**
+         * A tapped answer refused by a definite key mismatch while the cold slot holds it (PLAN-H46 M1): the failure text
+         * once, then a quiet local end. No frame is sent to the caller.
+         */
         internal fun endRefusedAnswer(context: Context, body: JSONObject) {
             val callId = body.optString("callId")
             val sessionId = body.optString("sessionId")
@@ -717,6 +736,9 @@ class MainActivity : ComponentActivity() {
             }
             override fun ring(call: VoiceV4BridgeLedger.Call, peer: String) {
                 mainHandler.post {
+                    // A non-pass verdict already on record: the call never rings, so it does not stay held.
+                    if (VoiceV4ColdOffer.verdictBlocks(call.callId, call.sessionId))
+                        BeamioNativeChatHooks.endUnringable(applicationContext, call.callId, call.sessionId)
                     if (voiceV4.identity(call.callId, call.sessionId) == call && voiceV4Account() == call.eoa &&
                         !VoiceV4ColdOffer.owns(call.callId, call.sessionId) &&
                         !VoiceV4ColdOffer.verdictBlocks(call.callId, call.sessionId)) {
@@ -1080,7 +1102,8 @@ class MainActivity : ComponentActivity() {
         // A kept tap ends without a frame, as at its deadline (RULING-H46-B1-r3 item 3).
         val kept = VoiceV4ColdOffer.keptAnswerHeld()
         val body = VoiceV4ColdOffer.takeUnadoptedAnswer(account) ?: return
-        if (kept) {
+        val hostHolds = managesVoiceV4(body.optString("callId"), body.optString("sessionId"))
+        if (HeldDeadlineAction.decide(kept, passSeen = false, hostHolds) == HeldDeadlineAction.Action.REFUSED_END) {
             endRefusedAnswer(applicationContext, body)
             return
         }
@@ -2659,7 +2682,9 @@ class MainActivity : ComponentActivity() {
                     if (error == null) {
                         voiceV4.heldOffer(c.args.optString("callId"), c.args.optString("sessionId"))
                             ?.let { VoiceV4PreconnectRejects.presealRinging(applicationContext, it) }
-                    } else if (error == "busy") {
+                    } else if (error == "busy" &&
+                        !VoiceV4ColdOffer.verdictBlocks(c.args.optString("callId"), c.args.optString("sessionId"))) {
+                        // A call a key verdict refused gets no frame, not even a busy reply when it is reported again.
                         c.args.optJSONObject("offer")?.let { VoiceV4PreconnectRejects.rejectBusy(applicationContext, it) }
                     }
                     return if (error == null) ack.put("ok", true) else ack.put("ok", false).put("error", error)

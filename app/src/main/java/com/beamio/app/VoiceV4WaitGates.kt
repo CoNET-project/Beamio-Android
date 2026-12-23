@@ -170,17 +170,11 @@ internal object DeferredEntryWait {
 }
 
 /**
- * What a non-pass key verdict does to a held incoming offer (PLAN-H46 M1). Pass verdicts never touch it.
- * - [SILENT_END]: not tapped. Quiet local end, no frame to the caller.
- * - [REFUSED_END]: tapped, and the verdict is a definite mismatch. Local end now, no frame, the failure text once.
- * - [KEEP_INTENT]: tapped, and the verdict is unconfirmed. The tap is kept; the accept gate checks again, and the
- *   offer's own deadline ends it locally if the check still fails.
- */
-/**
- * A non-pass verdict for a call the host session already holds (handed over from the cold slot, RULING-H46-B1-r3 R1).
+ * A non-pass verdict for an incoming call the host session holds, or that the cold slot handed over (RULING-H46 R1). The
+ * same rule whichever way the call got there.
  * - [KEEP_CONNECTION]: the user tapped Answer. The system connection stays; the SDK re-check decides (not_approved ends it).
  * - [EXPLICIT_END]: the user tapped Answer and the verdict is a definite mismatch. One explicit end, no frame.
- * - [QUIET_END]: not tapped. The call is cleared quietly: ring, foreground service, busy state (no frame).
+ * - [QUIET_END]: not tapped. The call is cleared quietly: ring, foreground service, host session, busy state (no frame).
  * Keyed by the call the caller passes in; another call's verdict never reaches this decision.
  */
 internal object IncomingVerdictAction {
@@ -213,11 +207,22 @@ internal class HandedCalls(private val maxEntries: Int = 64) {
 internal object HeldDeadlineAction {
     enum class Action { NONE, REFUSED_END }
 
-    /** [kept]: an unconfirmed verdict was kept for the tap. [passSeen]: a pass is the last verdict recorded for the call. */
-    fun decide(kept: Boolean, passSeen: Boolean): Action =
-        if (kept && !passSeen) Action.REFUSED_END else Action.NONE
+    /**
+     * [kept]: an unconfirmed verdict was kept for the tap. [passSeen]: a pass is the last verdict recorded for the call.
+     * [hostHolds]: the host session holds this call. The SDK does not announce a re-check that passed at create, so the
+     * recorded verdict stays unconfirmed; such a call is the host's to end, never this deadline's.
+     */
+    fun decide(kept: Boolean, passSeen: Boolean, hostHolds: Boolean = false): Action =
+        if (kept && !passSeen && !hostHolds) Action.REFUSED_END else Action.NONE
 }
 
+/**
+ * What a non-pass key verdict does to a held incoming offer (PLAN-H46 M1). Pass verdicts never touch it.
+ * - [SILENT_END]: not tapped. Quiet local end, no frame to the caller.
+ * - [REFUSED_END]: tapped, and the verdict is a definite mismatch. Local end now, no frame, the failure text once.
+ * - [KEEP_INTENT]: tapped, and the verdict is unconfirmed. The tap is kept; the accept gate checks again, and the
+ *   offer's own deadline ends it locally if the check still fails.
+ */
 internal object HeldVerdictAction {
     enum class Action { NONE, SILENT_END, REFUSED_END, KEEP_INTENT }
 

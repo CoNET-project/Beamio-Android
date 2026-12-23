@@ -119,7 +119,7 @@ class VoiceV4SetupTerminalReportTest {
         fun terminals() = events.filter { it.optString("action") == "voiceV4Terminal" }.map { it.getString("cause") }
     }
 
-    private class CallerRig {
+    internal class CallerRig {
         val wire = JSONObject(javaClass.classLoader!!.getResource("voice-v4/vectors/wire/offer-accept.json")!!.readText())
         val sample: JSONObject = wire.getJSONObject("offer")
         val accept: JSONObject = wire.getJSONObject("accept")

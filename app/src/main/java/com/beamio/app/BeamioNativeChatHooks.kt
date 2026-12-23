@@ -49,38 +49,87 @@ object BeamioNativeChatHooks {
         }
         // A caller key verdict that is not a pass closes this call's incoming window silently.
         // No decline is sent and the SDK is not changed.
+        val verdictPorts = shellVerdictPorts(app)
         BeamioConetChatModule.callKeyVerdictObserver = { callId, sessionId, _, verdict ->
-            // Read before the cold slot acts on the verdict (RULING-H46-B1-r3 R1): whether this call was tapped, and
-            // whether the host session already holds it.
-            val coldTapped = VoiceV4ColdOffer.isAnsweredHeld(callId, sessionId)
-            val handed = VoiceV4ColdOffer.handedToHost(callId, sessionId)
-            val phase = BeamioTelecomService.answerSubmitGate.phase(AnswerSubmitGate.keyOf(callId, sessionId))
-            val tapped = phase == AnswerSubmitGate.Phase.SUBMITTING || phase == AnswerSubmitGate.Phase.SUBMITTED
-            VoiceV4ColdOffer.onKeyVerdict(callId, sessionId, verdict)
-            closeIncomingOnKeyVerdict(callId, sessionId, verdict) { c, s ->
-                when {
-                    handed -> applyHandedVerdict(app, c, s, verdict, tapped)
-                    // A held tap on the cold slot is decided by the slot (PLAN-H46 M1); no connection is touched here.
-                    coldTapped -> false
-                    else -> BeamioTelecomService.dismissIncomingLocal(app, c, s)
-                }
-            }
+            onCallKeyVerdict(verdictPorts, callId, sessionId, verdict)
         }
         trackAppForeground(app)
     }
 
+    /** What the key verdict decision reads and does. Every pair is (callId, sessionId). */
+    internal class KeyVerdictPorts(
+        val coldTapped: (String, String) -> Boolean,
+        val handedToHost: (String, String) -> Boolean,
+        val hostHoldsIncoming: (String, String) -> Boolean,
+        val hostAnswerRegistered: (String, String) -> Boolean,
+        val submitGate: AnswerSubmitGate,
+        val coldSlot: (String, String, String) -> Unit,
+        val endQuietly: (String, String) -> Unit,
+        val endRefused: (String, String) -> Unit,
+        val dismissWindow: (String, String) -> Boolean,
+    )
+
+    private fun shellVerdictPorts(app: Context) = KeyVerdictPorts(
+        coldTapped = { c, s -> VoiceV4ColdOffer.isAnsweredHeld(c, s) },
+        handedToHost = { c, s -> VoiceV4ColdOffer.handedToHost(c, s) },
+        hostHoldsIncoming = { c, s -> MainActivity.holdsIncomingVoiceV4(c, s) },
+        hostAnswerRegistered = { c, s -> MainActivity.answerRegisteredVoiceV4(c, s) },
+        submitGate = BeamioTelecomService.answerSubmitGate,
+        coldSlot = { c, s, v -> VoiceV4ColdOffer.onKeyVerdict(c, s, v) },
+        endQuietly = { c, s -> MainActivity.endHandedUnanswered(app, c, s) },
+        endRefused = { c, s -> MainActivity.endHandedRefused(app, c, s) },
+        dismissWindow = { c, s -> BeamioTelecomService.dismissIncomingLocal(app, c, s) },
+    )
+
+    /** Answer was tapped for this exact call: on the cold slot, at the submit gate, or registered with the host. */
+    private fun isAnswered(ports: KeyVerdictPorts, callId: String, sessionId: String): Boolean {
+        val phase = ports.submitGate.phase(AnswerSubmitGate.keyOf(callId, sessionId))
+        return ports.coldTapped(callId, sessionId) || ports.hostAnswerRegistered(callId, sessionId) ||
+            phase == AnswerSubmitGate.Phase.SUBMITTING || phase == AnswerSubmitGate.Phase.SUBMITTED
+    }
+
     /**
-     * A non-pass verdict for a call the host session holds (RULING-H46-B1-r3 R1). A tapped call keeps its connection
-     * while the re-check runs; a definite mismatch ends it once; an untapped call is cleared quietly. No frame is sent.
+     * RULING-H46 R1, one rule for every way a call reached its holder: does the host session hold this incoming call (or
+     * did the cold slot hand it over), was Answer tapped, and what is the verdict. A tapped call keeps its connection while
+     * the re-check runs; a definite mismatch ends it once; an untapped one is cleared quietly. No frame is sent.
      */
-    internal fun applyHandedVerdict(app: Context, callId: String, sessionId: String, verdict: String, tapped: Boolean): Boolean {
-        when (IncomingVerdictAction.forHandedCall(verdict, tapped)) {
-            IncomingVerdictAction.Action.KEEP_CONNECTION -> Unit
-            IncomingVerdictAction.Action.EXPLICIT_END -> MainActivity.endHandedRefused(app, callId, sessionId)
-            IncomingVerdictAction.Action.QUIET_END -> BeamioTelecomService.endVoiceV4(app, callId, sessionId)
+    internal fun onCallKeyVerdict(ports: KeyVerdictPorts, callId: String, sessionId: String, verdict: String) {
+        // Read before the cold slot acts on the verdict: a refused tap is taken out of it.
+        val coldTapped = ports.coldTapped(callId, sessionId)
+        val held = ports.hostHoldsIncoming(callId, sessionId) || ports.handedToHost(callId, sessionId)
+        val answered = isAnswered(ports, callId, sessionId)
+        ports.coldSlot(callId, sessionId, verdict)
+        closeIncomingOnKeyVerdict(callId, sessionId, verdict) { c, s ->
+            when {
+                held -> {
+                    when (IncomingVerdictAction.forHandedCall(verdict, answered)) {
+                        IncomingVerdictAction.Action.KEEP_CONNECTION -> Unit
+                        IncomingVerdictAction.Action.EXPLICIT_END -> ports.endRefused(c, s)
+                        IncomingVerdictAction.Action.QUIET_END -> ports.endQuietly(c, s)
+                    }
+                    true
+                }
+                // A held tap on the cold slot is decided by the slot (PLAN-H46 M1); no connection is touched here.
+                coldTapped -> false
+                else -> ports.dismissWindow(c, s)
+            }
         }
+    }
+
+    /**
+     * A non-pass verdict can be on record before the host holds the call (the page reports it afterwards). Such a call
+     * never rings, so it is ended quietly instead of holding the busy slot to its deadline. An answered call is left alone.
+     * The verdict is not handed to the cold slot again. True when the call was ended.
+     */
+    internal fun endUnringable(ports: KeyVerdictPorts, callId: String, sessionId: String): Boolean {
+        if (!ports.hostHoldsIncoming(callId, sessionId) || isAnswered(ports, callId, sessionId)) return false
+        ports.endQuietly(callId, sessionId)
         return true
     }
+
+    /** [endUnringable] with the shell's own ports. */
+    internal fun endUnringable(app: Context, callId: String, sessionId: String): Boolean =
+        endUnringable(shellVerdictPorts(app), callId, sessionId)
 
     /**
      * Only `deny_mismatch` and `unconfirmed` close the window. Every pass verdict leaves it open.
