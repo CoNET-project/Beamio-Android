@@ -43,7 +43,8 @@ class VoiceV4SiHttpLoopbackTest {
             val causes = ArrayList<String>()
             val handles = ArrayList<VoiceV4RelayHttp.ListenHandle>()
             override fun choose(exclude: Set<String>): String? = listOf("TESTRELAY1", "TESTRELAY2").firstOrNull { it !in exclude }
-            override fun isKnown(relay: String): Boolean = relay.startsWith("TESTRELAY")
+            override fun isKnown(relay: String): Boolean =
+                VoiceV4RelayTestFixtures.hostRelays.any { it.domain.equals(relay, ignoreCase = true) }
             override fun cancel(sid: String) = Unit
             override fun listen(sid: String, relay: String, channel: JSONObject, nextPay: (Boolean) -> JSONObject?,
                                 onReady: () -> Unit, onDrop: () -> Unit, onRelayFailed: () -> Unit, onBlob: (ByteArray) -> Unit): Boolean {
@@ -76,6 +77,7 @@ class VoiceV4SiHttpLoopbackTest {
 
         val callerPort = HttpEnd(offer.getString("from"))
         val calleePort = HttpEnd(offer.getString("to"))
+        fun endCauses(end: HttpEnd): List<String> = synchronized(end.causes) { end.causes.toList() }
         val caller = checkNotNull(VoiceV4CallRuntime.create(offer, accept, offer.getString("from"), now,
             offer.getLong("createdAt"), callerPort, { BeamioNativeEthSigner.signEip191("11".repeat(32), it) }, { now }, admission = VoiceV4RelayTestFixtures.admission(), readySender = VoiceV4RelayTestFixtures.inlineReadySender))
         val callee = checkNotNull(VoiceV4CallRuntime.create(offer, accept, offer.getString("to"), now,
@@ -89,8 +91,10 @@ class VoiceV4SiHttpLoopbackTest {
                 caller.tick(now + i * 50L)
                 callee.tick(now + i * 50L)
             }
-            assertTrue("caller active", callerPort.ready.await(2, TimeUnit.SECONDS))
-            assertTrue("callee active", calleePort.ready.await(2, TimeUnit.SECONDS))
+            val callerActive = callerPort.ready.await(2, TimeUnit.SECONDS)
+            assertTrue("caller active caller=${endCauses(callerPort)} callee=${endCauses(calleePort)}", callerActive)
+            val calleeActive = calleePort.ready.await(2, TimeUnit.SECONDS)
+            assertTrue("callee active caller=${endCauses(callerPort)} callee=${endCauses(calleePort)}", calleeActive)
             assertTrue(caller.sendMedia(0, byteArrayOf(1, 0, 2), now))
             assertTrue(callee.sendMedia(0, byteArrayOf(3, 0, 4), now))
             assertTrue(callerPort.media.await(2, TimeUnit.SECONDS))
