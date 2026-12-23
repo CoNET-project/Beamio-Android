@@ -102,7 +102,7 @@ class AddressPgpCacheTest {
 
     private fun waitUntilParked(thread: Thread) {
         val limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
-        while (thread.state != Thread.State.WAITING) {
+        while (thread.state != Thread.State.TIMED_WAITING || thread.stackTrace.map { "${it.className}.${it.methodName}" }.let { s -> "java.util.concurrent.CountDownLatch.await" !in s || "com.beamio.app.AddressPgpCache.get" !in s || s.any { it.endsWith(".loadAndStore") } }) {
             assertTrue("the second lookup did not wait for the first", System.nanoTime() < limit && thread.isAlive)
             Thread.sleep(1)
         }
