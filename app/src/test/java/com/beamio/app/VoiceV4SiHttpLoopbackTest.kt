@@ -34,7 +34,8 @@ class VoiceV4SiHttpLoopbackTest {
             channel.getString("sid") to (i + 3).toString(16).repeat(64)
         }.toMap()
 
-        class HttpEnd : VoiceV4CallRuntime.Port {
+        // The payer of a listen is the endpoint's own EOA: the caller signs its pay with offer.from, the callee with offer.to.
+        class HttpEnd(private val localEoa: String) : VoiceV4CallRuntime.Port {
             val ready = CountDownLatch(1)
             val terminal = CountDownLatch(1)
             val media = CountDownLatch(1)
@@ -47,7 +48,7 @@ class VoiceV4SiHttpLoopbackTest {
             override fun listen(sid: String, relay: String, channel: JSONObject, nextPay: (Boolean) -> JSONObject?,
                                 onReady: () -> Unit, onDrop: () -> Unit, onRelayFailed: () -> Unit, onBlob: (ByteArray) -> Unit): Boolean {
             val pay = nextPay(false) ?: return false
-                val command = VoiceV4RelayWire.listenCommand(channel, pay, accept.getString("from"),
+                val command = VoiceV4RelayWire.listenCommand(channel, pay, localEoa,
                     "ABCDEF1234567890", now / 1000L) { localSid, text ->
                     tempKeys[localSid]?.let { BeamioNativeEthSigner.signEip191(it, text) }
                 } ?: return false
@@ -73,8 +74,8 @@ class VoiceV4SiHttpLoopbackTest {
             override fun close() { synchronized(handles) { handles.forEach(VoiceV4RelayHttp.ListenHandle::cancel) } }
         }
 
-        val callerPort = HttpEnd()
-        val calleePort = HttpEnd()
+        val callerPort = HttpEnd(offer.getString("from"))
+        val calleePort = HttpEnd(offer.getString("to"))
         val caller = checkNotNull(VoiceV4CallRuntime.create(offer, accept, offer.getString("from"), now,
             offer.getLong("createdAt"), callerPort, { BeamioNativeEthSigner.signEip191("11".repeat(32), it) }, { now }, admission = VoiceV4RelayTestFixtures.admission(), readySender = VoiceV4RelayTestFixtures.inlineReadySender))
         val callee = checkNotNull(VoiceV4CallRuntime.create(offer, accept, offer.getString("to"), now,
